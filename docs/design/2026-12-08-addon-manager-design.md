@@ -23,10 +23,10 @@ Platform teams with hundreds of clusters install the same addons on each one (ac
 **Goals:** onboard a cluster with one idempotent call; install, upgrade, reconfigure and uninstall addons from a catalog of approved versions through API, UI or CLI; track version and health of every instance and answer capability queries; support many ArgoCD instances; keep every outside system behind a public interface, so any platform can plug in without a fork.
 
 **Non-goals (v1)**
-- Creating clusters; network access from ArgoCD to the cluster; installing ArgoCD; workload deployment; mesh lifecycle.
+- Creating clusters, ArgoCD-to-cluster networking, installing ArgoCD, workloads, mesh lifecycle.
 - Rollout waves. A bulk upgrade is a script or `addonctl apply`.
 - Secret values: a chart refers to a Secret by name and the user creates it. `SecretResolver` is the extension point.
-- Chart registry credentials (configured on each ArgoCD instance) and per-cluster ownership (v1 has global `admin` and `user`).
+- Chart registry credentials (set on each ArgoCD instance); per-cluster ownership.
 
 ## 3. Concepts
 
@@ -35,7 +35,7 @@ Platform teams with hundreds of clusters install the same addons on each one (ac
 | Addon / version | A catalog component with a `category` and a driver `type`; each approved version carries its artifact, defaults, schema and status |
 | Overlay | Admin values for one addon, applied to clusters that match a label selector |
 | Instance | One installed copy of an addon on one cluster, and one ArgoCD Application. A cluster can run the same addon more than once; the instance name defaults to the addon name. |
-| Operation | A long-running task: install, update, uninstall, adopt, offboard |
+| Operation | A long-running task: install, update, uninstall, adopt, offboard, update-endpoint |
 | Management mode | `MANAGED` (the service owns it) or `IMPORTED` (recorded only; another tool still owns it) |
 
 ## 4. Architecture
@@ -56,7 +56,7 @@ Platform teams with hundreds of clusters install the same addons on each one (ac
 ```
 
 - 2 or more replicas serve API and UI; the advisory lock holder runs the reconciler. It is level-triggered: DB changes (`LISTEN/NOTIFY`) plus a timer.
-- Each ArgoCD instance has its own worker, queue, status stream and error state, so one instance down only makes its clusters `UNKNOWN`.
+- Each ArgoCD instance has its own worker and status stream, so one instance down only makes its clusters `UNKNOWN`.
 - Outside onboarding and offboarding, the service reaches clusters only through ArgoCD.
 
 ## 5. Where state lives
@@ -117,6 +117,7 @@ POST  /v1/clusters                            onboard (sync, idempotent)
 DELETE /v1/clusters/{c}?mode=orphan|uninstall offboard (Operation)
 POST  /v1/clusters/{c}:rotate-token           serviceaccount-token strategy
 PUT   /v1/clusters/{c}/argocd-auth            new cert or token (client-cert, provided-token)
+PATCH /v1/clusters/{c}/argocd-endpoint        new server, CA, serverName, proxy, client cert (Operation)
 GET   /v1/clusters/{c}/capabilities           healthy instances by category
 
 # instances on a cluster
@@ -155,15 +156,17 @@ Steps, each idempotent (a retry continues from the first step not done):
 4. Create AppProject `addons-<cluster>`: this cluster as the only destination, catalog repos as the only sources.
 5. Set `READY`; queue installs for addons whose `install_selector` matches the cluster labels (onboarding only).
 
-**Offboard** (`DELETE /v1/clusters/{c}`, an Operation, approval gate applies). `mode=orphan` (default) deletes every Application without cascade, so all objects stay on the cluster. `mode=uninstall` removes each instance with its own `uninstall_policy`, in reverse `depends_on` order. Then the service deletes the AppProject and unregisters the cluster from ArgoCD. For `serviceaccount-token` it deletes the ServiceAccount if the access provider still gives a kubeconfig, or reports that it stays. The row becomes `OFFBOARDED`; the name can be onboarded again.
+**Offboard** (`DELETE /v1/clusters/{c}`, an Operation, approval gate applies). `mode=orphan` (default) deletes every Application without cascade, so all objects stay on the cluster. `mode=uninstall` removes each instance with its own `uninstall_policy`, in reverse `depends_on` order. Then the service deletes the AppProject and unregisters the cluster from ArgoCD. For `serviceaccount-token` it deletes the ServiceAccount if the access provider still gives a kubeconfig, or reports that it stays. The row becomes `OFFBOARDED`; the name can be onboarded again. `:rotate-token` and this cleanup need the access provider to still reach the API server (a private or gateway path once the public endpoint is closed); otherwise the step is reported as skipped.
 
 **Retire an ArgoCD instance.** `draining` refuses new onboarding; its clusters keep working. `DELETE` is refused while a cluster that is not `OFFBOARDED` uses it. To move a cluster in v1: offboard with `mode=orphan`, onboard elsewhere, adopt.
 
+**Change endpoint or certificate.** `PATCH .../argocd-endpoint` saves the current config, updates the ArgoCD cluster record under the same name (delete and create if `server` cannot change in place), waits up to 2 minutes for `connectionState: Successful`, and restores the old config on failure. Applications use `destination.name`, so none of them change. When `caData` or the client cert is a `CredentialStore` ref, the reconciler re-reads it every hour and pushes a changed value the same way, so certificate renewal needs no call.
+
 **Delete catalog entries.** Refused while any instance uses the addon, version or overlay. Deprecate first, move clusters off, then delete.
 
-**Install or update.** Validate, write the row, increase `generation`, return an Operation. If an approval policy matches, the Operation waits in `WAITING_APPROVAL`. The reconciler waits until every `depends_on` addon has a `HEALTHY` instance, then upserts the Application (chart, version, `valuesObject`, `releaseName`, the version's `argocd` options, automated sync with `selfHeal` and `prune`). The Operation fails after a timeout per addon (default 15 min) with the ArgoCD message.
+**Install or update.** Validate, write the row, increase `generation`, return an Operation. If an approval policy matches, the Operation waits in `WAITING_APPROVAL`. After every `depends_on` addon has a `HEALTHY` instance, the reconciler upserts the Application (chart, version, `valuesObject`, `releaseName`, `argocd` options, auto-sync with `selfHeal` and `prune`). A timeout per addon (default 15 min) fails the Operation.
 
-**Approval.** The gate is polled every 2 minutes; `:approval-callback` answers at once. `rejected`, or `:cancel` while `WAITING_APPROVAL`, ends the Operation and restores the previous generation. The gate covers install, update, uninstall, adopt, namespace delete and offboard; onboarding is never gated.
+**Approval.** The gate is polled every 2 minutes; `:approval-callback` answers at once. `rejected`, or `:cancel` while `WAITING_APPROVAL`, ends the Operation and restores the previous generation. The gate covers install, update, uninstall, adopt, namespace delete, offboard and endpoint change; onboarding is never gated.
 
 **Uninstall.** Refused while another enabled addon depends on it. `cascade` deletes the objects too; `orphan` keeps them (for CRDs that hold user data). The row stays as `disabled`.
 
@@ -171,7 +174,7 @@ Steps, each idempotent (a retry continues from the first step not done):
 
 **Import and adopt.** Import records caller-supplied data (chart, version, release name, namespace, values, often from the old repo or `helm get values`) and applies nothing. To adopt, the old owner removes its Application without cascade; the service creates the new one with auto-sync off and the same `releaseName`, and stops on `SharedResourceWarning` or any diff beyond tracking metadata. A clean diff turns auto-sync on and sets `MANAGED`.
 
-**Drift and rotation.** ArgoCD fixes drift in the cluster. The reconciler compares each Application with the DB every few minutes and upserts it again. `:rotate-token` runs onboarding steps 2 and 3 with a new token, then deletes the old one. The Kubernetes version is read from ArgoCD cluster info every hour; instances outside their range get the `incompatible` warning.
+**Drift and rotation.** ArgoCD fixes cluster drift; the reconciler upserts any Application that differs from the DB. `:rotate-token` runs onboarding steps 2 and 3 with a new token, then deletes the old one. The Kubernetes version is read from ArgoCD cluster info every hour; instances outside their range get the `incompatible` warning.
 
 ## 10. Catalog sources
 
@@ -218,27 +221,19 @@ p, role:addon-manager, applications, *,                 addons-*/*, allow
 
 ## 12. UI and CLI
 
-The UI is React + Vite + TypeScript (Tailwind, Radix, TanStack Query), built into the binary. Pages:
+The UI (React + Vite + TypeScript, built into the binary) has 5 pages: clusters with onboarding, cluster detail, install or upgrade (form from the JSON Schema, YAML only for free-form, required Secrets, preview), Operation detail, and admin (catalog, overlays, ArgoCD instances).
 
-- **Clusters:** list with health counts; onboarding form (inventory pick or in-memory kubeconfig upload).
-- **Cluster detail:** instances, namespaces, recent Operations.
-- **Install or upgrade:** version pick, form from the JSON Schema, YAML only when free-form is allowed, required Secrets, preview.
-- **Operation detail:** state, messages, approval, cancel.
-- **Admin:** addons, versions, overlays, ArgoCD instances.
+Login: server-side OIDC (code + PKCE), HttpOnly `SameSite=Lax` session cookie stored in Postgres, CSRF header on changes; bearer tokens for `addonctl` and services.
 
-Login: the server runs OIDC (authorization code + PKCE) and sets an HttpOnly session cookie (`SameSite=Lax`, sessions in Postgres). Every change request needs a CSRF header. The API also accepts bearer tokens for `addonctl` and services.
-
-`addonctl` is a thin client generated from the same spec: `clusters`, `addons`, `operations`, and `apply -f` for bulk changes.
+`addonctl` is a thin generated client with `apply -f` for bulk changes.
 
 ## 13. Errors and safety
 
 | Failure | Behaviour |
 |---|---|
 | ArgoCD instance down | That worker retries with backoff (max 5 min); its clusters show `UNKNOWN`; writes are still accepted and queued |
-| Sync fails or registry down | Operation `FAILED` after the timeout, with the ArgoCD message |
-| Onboarding stops halfway | Retry continues from the first step not done |
-| Two writers | `If-Match` refuses the stale write; a newer `PUT` marks the running Operation `SUPERSEDED` |
-| Replica crash | Another replica takes the advisory lock and continues from Postgres |
+| Two writers | `If-Match` refuses stale writes; a newer `PUT` supersedes the running Operation |
+| Replica crash | Another replica takes the lock and continues |
 
 Delete guards: an Application is deleted only by an explicit uninstall or offboard Operation; an unknown Application in `addons-*` is reported as `orphan` and left alone; above 10 deletes per minute per instance the reconciler stops and alerts.
 
@@ -249,7 +244,7 @@ Kubeconfigs stay in memory; stored credentials are never returned; logs mask tok
 - One YAML config file, secrets from env vars. Postgres is the only dependency; migrations are numbered SQL files in the binary. Installed with the project's Helm chart.
 - `/healthz`, `/readyz` and `/metrics` on a separate port: reconcile duration, Operations by state, ArgoCD errors per instance, orphans. Optional OpenTelemetry.
 - Stack: Go (stdlib `net/http`, `pgx`, `go-oidc`, `client-go`), oapi-codegen, React + Vite in `web/`, chart in `charts/`.
-- Tests: unit (validation, value layering, state machine, golden Application JSON); one public conformance suite per adapter; integration with real Postgres and a fake ArgoCD API (timeouts, 5xx, broken stream); Vitest for the UI; kind e2e with one ArgoCD cluster and 2 targets (onboard, 2 instances of one chart, upgrade, approval and cancel, uninstall, import and adopt, offboard, ArgoCD down).
+- Tests: unit, one conformance suite per adapter, integration (Postgres, fake ArgoCD API), Vitest, and kind e2e (one ArgoCD cluster, 2 targets) covering every flow in section 9.
 - GitHub Actions on every PR. Release `vX.Y.Z`: image and charts (OCI) to `ghcr.io/zufardhiyaulhaq/`.
 
 ## 15. Decisions and rejected options
@@ -257,10 +252,11 @@ Kubeconfigs stay in memory; stored credentials are never returned; logs mask tok
 | Decision | Rejected | Reason |
 |---|---|---|
 | Postgres holds per-cluster state | Git or a Git server | Writes in seconds, no merge queue; the audit log keeps history |
+| `destination.name` in every Application | `destination.server` | An endpoint change edits one cluster record |
 | One plain Application per instance | ApplicationSet with a generator | A bad generator result can delete addons on many clusters at the same time |
 | ArgoCD API only | Kubernetes API of the ArgoCD cluster | One scoped credential per instance; ArgoCD RBAC applies |
 | Secret values out of scope | ESO, plugin, or values | Values leak into ArgoCD; the others add a dependency everywhere |
-| REST + OpenAPI | Proto with gRPC + REST | The UI and most users want REST; a platform gets gRPC from its inbound adapter |
+| REST + OpenAPI | Proto with gRPC + REST | The UI and most users want REST; gRPC fits an inbound adapter |
 | No rollout waves, no rollback endpoint | Waves and a rollback call | One write path; bulk work is a script |
 
 ## 16. Open questions
