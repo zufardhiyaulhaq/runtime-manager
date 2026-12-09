@@ -1,6 +1,6 @@
 # addon-manager: design
 
-**Summary:** one service, with an API, a small UI and a CLI, that onboards Kubernetes clusters to ArgoCD and manages the full lifecycle (day 0, day 1, day 2) of cluster addons on many clusters across many ArgoCD instances, with every outside system behind a public adapter interface.
+**Summary:** one service, with an API and a small UI, that onboards Kubernetes clusters to ArgoCD and manages the full lifecycle (day 0, day 1, day 2) of cluster addons on many clusters across many ArgoCD instances, with every outside system behind a public adapter interface.
 
 | | |
 |-|-|
@@ -20,11 +20,11 @@ Platform teams with hundreds of clusters install the same addons on each one (ac
 
 ## 2. Goals and non-goals
 
-**Goals:** onboard a cluster with one idempotent call; install, upgrade, reconfigure and uninstall addons from a catalog of approved versions through API, UI or CLI; track version and health of every instance and answer capability queries; support many ArgoCD instances; keep every outside system behind a public interface, so any platform can plug in without a fork.
+**Goals:** onboard a cluster with one idempotent call; install, upgrade, reconfigure and uninstall addons from a catalog of approved versions through the API or the UI; track version and health of every instance and answer capability queries; support many ArgoCD instances; keep every outside system behind a public interface, so any platform can plug in without a fork.
 
 **Non-goals (v1)**
 - Creating clusters, ArgoCD-to-cluster networking, installing ArgoCD, workloads, mesh lifecycle.
-- Rollout waves. A bulk upgrade is a script or `addonctl apply`.
+- Rollout waves. A bulk upgrade is a script.
 - Secret values: a chart refers to a Secret by name and the user creates it. `SecretResolver` is the extension point.
 - Chart registry credentials (set on each ArgoCD instance); per-cluster ownership.
 
@@ -41,7 +41,7 @@ Platform teams with hundreds of clusters install the same addons on each one (ac
 ## 4. Architecture
 
 ```
- browser (UI)   addonctl   platform inbound adapter (separate service)
+ browser (UI)   scripts    platform inbound adapter (separate service)
         \          |          /
          REST /v1 (OpenAPI 3.1)
  +---------------------------------+
@@ -219,13 +219,13 @@ p, role:addon-manager, projects,     create|get|update|delete, addons-*, allow
 p, role:addon-manager, applications, *,                 addons-*/*, allow
 ```
 
-## 12. UI and CLI
+## 12. UI
 
 The UI (React + Vite + TypeScript, built into the binary) has 5 pages: clusters with onboarding, cluster detail, install or upgrade (form from the JSON Schema, YAML only for free-form, required Secrets, preview), Operation detail, and admin (catalog, overlays, ArgoCD instances).
 
-Login: server-side OIDC (code + PKCE), HttpOnly `SameSite=Lax` session cookie stored in Postgres, CSRF header on changes; bearer tokens for `addonctl` and services.
+Login: server-side OIDC (code + PKCE), HttpOnly `SameSite=Lax` session cookie stored in Postgres, CSRF header on changes; bearer tokens for scripts and services.
 
-`addonctl` is a thin generated client with `apply -f` for bulk changes.
+There is no CLI. Scripts call the REST API with a bearer token.
 
 ## 13. Errors and safety
 
@@ -258,6 +258,7 @@ Kubeconfigs stay in memory; stored credentials are never returned; logs mask tok
 | Secret values out of scope | ESO, plugin, or values | Values leak into ArgoCD; the others add a dependency everywhere |
 | REST + OpenAPI | Proto with gRPC + REST | The UI and most users want REST; gRPC fits an inbound adapter |
 | No rollout waves, no rollback endpoint | Waves and a rollback call | One write path; bulk work is a script |
+| No CLI | A CLI | The REST API and the OpenAPI spec are enough |
 
 ## 16. Open questions
 
