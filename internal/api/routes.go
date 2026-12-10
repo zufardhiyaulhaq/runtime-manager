@@ -1,0 +1,177 @@
+package api
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+)
+
+// route is one operation of api/openapi.yaml.
+type route struct {
+	method, template, opID string
+	action                 adapter.Action
+}
+
+const (
+	read  = adapter.ActionRead
+	write = adapter.ActionWriteInstance
+	admin = adapter.ActionAdmin
+)
+
+var routes = []route{
+	{"GET", "/v1/argocd-instances", "listArgoCDInstances", read},
+	{"POST", "/v1/argocd-instances", "createArgoCDInstance", admin},
+	{"GET", "/v1/argocd-instances/{i}", "getArgoCDInstance", read},
+	{"PATCH", "/v1/argocd-instances/{i}", "updateArgoCDInstance", admin},
+	{"DELETE", "/v1/argocd-instances/{i}", "deleteArgoCDInstance", admin},
+	{"PUT", "/v1/argocd-instances/{i}/credentials", "putArgoCDCredentials", admin},
+	{"GET", "/v1/addons", "listAddons", read},
+	{"POST", "/v1/addons", "createAddon", admin},
+	{"GET", "/v1/addons/{a}", "getAddon", read},
+	{"PATCH", "/v1/addons/{a}", "updateAddon", admin},
+	{"DELETE", "/v1/addons/{a}", "deleteAddon", admin},
+	{"GET", "/v1/addons/{a}/versions", "listAddonVersions", read},
+	{"POST", "/v1/addons/{a}/versions", "createAddonVersion", admin},
+	{"GET", "/v1/addons/{a}/versions/{v}", "getAddonVersion", read},
+	{"PATCH", "/v1/addons/{a}/versions/{v}", "updateAddonVersion", admin},
+	{"DELETE", "/v1/addons/{a}/versions/{v}", "deleteAddonVersion", admin},
+	{"GET", "/v1/addons/{a}/overlays", "listOverlays", read},
+	{"POST", "/v1/addons/{a}/overlays", "createOverlay", admin},
+	{"GET", "/v1/addons/{a}/overlays/{o}", "getOverlay", read},
+	{"PATCH", "/v1/addons/{a}/overlays/{o}", "updateOverlay", admin},
+	{"DELETE", "/v1/addons/{a}/overlays/{o}", "deleteOverlay", admin},
+	{"GET", "/v1/clusters", "listClusters", read},
+	{"POST", "/v1/clusters", "onboardCluster", admin},
+	{"GET", "/v1/clusters/{c}", "getCluster", read},
+	{"GET", "/v1/clusters/{c}/instances", "listInstances", read},
+	{"GET", "/v1/clusters/{c}/instances/{n}", "getInstance", read},
+	{"PUT", "/v1/clusters/{c}/instances/{n}", "putInstance", write},
+	{"DELETE", "/v1/clusters/{c}/instances/{n}", "deleteInstance", write},
+	{"POST", "/v1/clusters/{c}/instances/{n}:preview", "previewInstance", write},
+	{"GET", "/v1/operations", "listOperations", read},
+	{"GET", "/v1/operations/{id}", "getOperation", read},
+	{"GET", "/v1/audit", "listAudit", read},
+}
+
+// Actions maps every operationId to the action it needs.
+func Actions() map[string]adapter.Action {
+	out := make(map[string]adapter.Action, len(routes))
+	for _, rt := range routes {
+		out[rt.opID] = rt.action
+	}
+	return out
+}
+
+// splitAction splits ".../{n}:preview" into ".../{n}", "n", "preview".
+func splitAction(template string) (base, param, action string) {
+	i := strings.LastIndex(template, "/")
+	last := template[i+1:]
+	if !strings.HasPrefix(last, "{") {
+		return template, "", ""
+	}
+	end := strings.Index(last, "}")
+	if end == len(last)-1 || last[end+1] != ':' {
+		return template, "", ""
+	}
+	return template[:i+1] + last[:end+1], last[1:end], last[end+2:]
+}
+
+// dispatcher serves one ServeMux pattern: the plain route and its ":action" routes.
+type dispatcher struct {
+	param   string
+	plain   http.Handler
+	actions map[string]http.Handler
+}
+
+func (d *dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if d.param != "" {
+		v := r.PathValue(d.param)
+		if i := strings.LastIndex(v, ":"); i >= 0 {
+			h, ok := d.actions[v[i+1:]]
+			if !ok {
+				WriteProblem(w, http.StatusNotFound, "", "unknown action "+v[i:])
+				return
+			}
+			r.SetPathValue(d.param, v[:i])
+			h.ServeHTTP(w, r)
+			return
+		}
+	}
+	if d.plain == nil {
+		WriteProblem(w, http.StatusNotFound, "", "")
+		return
+	}
+	d.plain.ServeHTTP(w, r)
+}
+
+// buildMux registers every route; h gives the handler of an operationId.
+func buildMux(h func(route) http.Handler) *http.ServeMux {
+	mux := http.NewServeMux()
+	ds := map[string]*dispatcher{}
+	var order []string
+	for _, rt := range routes {
+		base, param, action := splitAction(rt.template)
+		key := rt.method + " " + base
+		d, ok := ds[key]
+		if !ok {
+			d = &dispatcher{actions: map[string]http.Handler{}}
+			ds[key] = d
+			order = append(order, key)
+		}
+		if action != "" {
+			d.param = param
+			d.actions[action] = h(rt)
+		} else {
+			d.plain = h(rt)
+		}
+	}
+	for _, key := range order {
+		d := ds[key]
+		if len(d.actions) > 0 && d.param == "" {
+			panic("route " + key + " has actions but no param")
+		}
+		mux.Handle(key, d)
+	}
+	return mux
+}
+
+var matchMux = func() *http.ServeMux {
+	return buildMux(func(rt route) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Op", rt.opID)
+			for _, p := range []string{"i", "a", "v", "o", "c", "n", "id"} {
+				if v := r.PathValue(p); v != "" {
+					w.Header().Set("X-Param-"+p, v)
+				}
+			}
+		})
+	})
+}()
+
+// Match resolves a method and path to its operationId and path params.
+func Match(method, path string) (opID string, params map[string]string, ok bool) {
+	rec := &headerRecorder{h: http.Header{}}
+	r, err := http.NewRequest(method, path, nil)
+	if err != nil {
+		return "", nil, false
+	}
+	matchMux.ServeHTTP(rec, r)
+	opID = rec.h.Get("X-Op")
+	if opID == "" {
+		return "", nil, false
+	}
+	params = map[string]string{}
+	for k, v := range rec.h {
+		if p, found := strings.CutPrefix(k, "X-Param-"); found {
+			params[strings.ToLower(p)] = v[0]
+		}
+	}
+	return opID, params, true
+}
+
+type headerRecorder struct{ h http.Header }
+
+func (h *headerRecorder) Header() http.Header       { return h.h }
+func (h *headerRecorder) Write(b []byte) (int, error) { return len(b), nil }
+func (h *headerRecorder) WriteHeader(int)            {}

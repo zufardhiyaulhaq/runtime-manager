@@ -1,0 +1,46 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+)
+
+// WriteProblem writes an RFC 9457 problem. An empty title uses the status text.
+func WriteProblem(w http.ResponseWriter, status int, title, detail string) {
+	if title == "" {
+		title = http.StatusText(status)
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"type": "about:blank", "title": title, "status": status, "detail": detail})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// storeErr maps store errors to problems.
+func (s *Server) storeErr(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		WriteProblem(w, http.StatusNotFound, "", err.Error())
+	case errors.Is(err, store.ErrExists):
+		WriteProblem(w, http.StatusConflict, "Already exists", err.Error())
+	case errors.Is(err, store.ErrConflict):
+		WriteProblem(w, http.StatusPreconditionFailed, "", "the object changed; read it again and retry with its new ETag")
+	case errors.Is(err, store.ErrInUse):
+		WriteProblem(w, http.StatusConflict, "In use", err.Error())
+	default:
+		s.internal(w, r, err)
+	}
+}
+
+func (s *Server) internal(w http.ResponseWriter, r *http.Request, err error) {
+	s.log.Error("internal error", "method", r.Method, "path", r.URL.Path, "err", err)
+	WriteProblem(w, http.StatusInternalServerError, "", "internal error")
+}

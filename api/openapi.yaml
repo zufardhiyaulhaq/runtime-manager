@@ -1,0 +1,589 @@
+openapi: 3.1.0
+info:
+  title: addon-manager
+  version: v1
+  description: |
+    Onboards Kubernetes clusters to ArgoCD and manages cluster addons.
+    Errors are RFC 9457 problem details. Writes to an existing object need
+    If-Match with the object's ETag. Lists use limit and cursor.
+  license: {name: Apache-2.0, identifier: Apache-2.0}
+security:
+  - bearer: []
+paths:
+  /v1/argocd-instances:
+    get:
+      operationId: listArgoCDInstances
+      tags: [argocd]
+      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      responses:
+        "200": {$ref: '#/components/responses/ArgoCDInstanceList'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createArgoCDInstance
+      tags: [argocd]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ArgoCDInstance'}}}}
+      responses:
+        "201": {$ref: '#/components/responses/ArgoCDInstance'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/argocd-instances/{i}:
+    parameters: [{name: i, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: getArgoCDInstance
+      tags: [argocd]
+      responses:
+        "200": {$ref: '#/components/responses/ArgoCDInstance'}
+        default: {$ref: '#/components/responses/Problem'}
+    patch:
+      operationId: updateArgoCDInstance
+      tags: [argocd]
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        "200": {$ref: '#/components/responses/ArgoCDInstance'}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: deleteArgoCDInstance
+      tags: [argocd]
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      responses:
+        "204": {description: Deleted}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/argocd-instances/{i}/credentials:
+    parameters: [{name: i, in: path, required: true, schema: {type: string}}]
+    put:
+      operationId: putArgoCDCredentials
+      tags: [argocd]
+      description: Stores the ArgoCD token after a test call. The token is never returned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties: {token: {type: string, minLength: 1}}
+      responses:
+        "204": {description: Stored}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/addons:
+    get:
+      operationId: listAddons
+      tags: [catalog]
+      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      responses:
+        "200": {$ref: '#/components/responses/AddonList'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createAddon
+      tags: [catalog]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Addon'}}}}
+      responses:
+        "201": {$ref: '#/components/responses/Addon'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/addons/{a}:
+    parameters: [{name: a, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: getAddon
+      tags: [catalog]
+      responses:
+        "200": {$ref: '#/components/responses/Addon'}
+        default: {$ref: '#/components/responses/Problem'}
+    patch:
+      operationId: updateAddon
+      tags: [catalog]
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        "200": {$ref: '#/components/responses/Addon'}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: deleteAddon
+      tags: [catalog]
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      responses:
+        "204": {description: Deleted}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/addons/{a}/versions:
+    parameters: [{name: a, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: listAddonVersions
+      tags: [catalog]
+      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      responses:
+        "200": {$ref: '#/components/responses/AddonVersionList'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createAddonVersion
+      tags: [catalog]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AddonVersion'}}}}
+      responses:
+        "201": {$ref: '#/components/responses/AddonVersion'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/addons/{a}/versions/{v}:
+    parameters:
+      - {name: a, in: path, required: true, schema: {type: string}}
+      - {name: v, in: path, required: true, schema: {type: string}}
+    get:
+      operationId: getAddonVersion
+      tags: [catalog]
+      responses:
+        "200": {$ref: '#/components/responses/AddonVersion'}
+        default: {$ref: '#/components/responses/Problem'}
+    patch:
+      operationId: updateAddonVersion
+      tags: [catalog]
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        "200": {$ref: '#/components/responses/AddonVersion'}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: deleteAddonVersion
+      tags: [catalog]
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      responses:
+        "204": {description: Deleted}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/addons/{a}/overlays:
+    parameters: [{name: a, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: listOverlays
+      tags: [catalog]
+      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      responses:
+        "200": {$ref: '#/components/responses/OverlayList'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createOverlay
+      tags: [catalog]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Overlay'}}}}
+      responses:
+        "201": {$ref: '#/components/responses/Overlay'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/addons/{a}/overlays/{o}:
+    parameters:
+      - {name: a, in: path, required: true, schema: {type: string}}
+      - {name: o, in: path, required: true, schema: {type: string}}
+    get:
+      operationId: getOverlay
+      tags: [catalog]
+      responses:
+        "200": {$ref: '#/components/responses/Overlay'}
+        default: {$ref: '#/components/responses/Problem'}
+    patch:
+      operationId: updateOverlay
+      tags: [catalog]
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        "200": {$ref: '#/components/responses/Overlay'}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: deleteOverlay
+      tags: [catalog]
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      responses:
+        "204": {description: Deleted}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters:
+    get:
+      operationId: listClusters
+      tags: [clusters]
+      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      responses:
+        "200": {$ref: '#/components/responses/ClusterList'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: onboardCluster
+      tags: [clusters]
+      description: Onboards a cluster. Idempotent; the same request on a READY cluster returns 200.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OnboardRequest'}}}}
+      responses:
+        "200": {$ref: '#/components/responses/Cluster'}
+        "201": {$ref: '#/components/responses/Cluster'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}:
+    parameters: [{name: c, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: getCluster
+      tags: [clusters]
+      responses:
+        "200": {$ref: '#/components/responses/Cluster'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}/instances:
+    parameters: [{name: c, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: listInstances
+      tags: [instances]
+      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      responses:
+        "200": {$ref: '#/components/responses/InstanceList'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}/instances/{n}:
+    parameters:
+      - {name: c, in: path, required: true, schema: {type: string}}
+      - {name: n, in: path, required: true, schema: {type: string}}
+    get:
+      operationId: getInstance
+      tags: [instances]
+      responses:
+        "200": {$ref: '#/components/responses/Instance'}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: putInstance
+      tags: [instances]
+      description: Creates or changes an instance. A changed spec returns an Operation; the same spec returns 200 with no Operation.
+      parameters: [{$ref: '#/components/parameters/ifMatchOptional'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/InstancePut'}}}}
+      responses:
+        "200": {$ref: '#/components/responses/InstanceWrite'}
+        "201": {$ref: '#/components/responses/InstanceWrite'}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: deleteInstance
+      tags: [instances]
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      responses:
+        "202": {$ref: '#/components/responses/Operation'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}/instances/{n}:preview:
+    parameters:
+      - {name: c, in: path, required: true, schema: {type: string}}
+      - {name: n, in: path, required: true, schema: {type: string}}
+    post:
+      operationId: previewInstance
+      tags: [instances]
+      description: Runs the write rules for a PUT body and returns the result. Writes nothing.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/InstancePut'}}}}
+      responses:
+        "200":
+          description: Preview
+          content: {application/json: {schema: {$ref: '#/components/schemas/Preview'}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/operations:
+    get:
+      operationId: listOperations
+      tags: [operations]
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/cursor'}
+        - {name: cluster, in: query, schema: {type: string}}
+        - {name: state, in: query, schema: {$ref: '#/components/schemas/OperationState'}}
+      responses:
+        "200": {$ref: '#/components/responses/OperationList'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/operations/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+    get:
+      operationId: getOperation
+      tags: [operations]
+      responses:
+        "200": {$ref: '#/components/responses/Operation'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/audit:
+    get:
+      operationId: listAudit
+      tags: [audit]
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/cursor'}
+        - {name: object, in: query, description: '"<kind>/<key>", for example "addon/cert-manager"', schema: {type: string}}
+        - {name: actor, in: query, schema: {type: string}}
+      responses:
+        "200": {$ref: '#/components/responses/AuditList'}
+        default: {$ref: '#/components/responses/Problem'}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+  parameters:
+    limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 50}}
+    cursor: {name: cursor, in: query, schema: {type: string}}
+    ifMatch: {name: If-Match, in: header, required: true, description: The ETag of the object, schema: {type: string}}
+    ifMatchOptional: {name: If-Match, in: header, description: Required when the object exists, schema: {type: string}}
+  headers:
+    ETag: {description: Resource version, schema: {type: string}}
+  responses:
+    Problem:
+      description: RFC 9457 problem details
+      content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+    ArgoCDInstance:
+      description: ArgoCD instance
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/ArgoCDInstance'}}}
+    ArgoCDInstanceList:
+      description: ArgoCD instances
+      content: {application/json: {schema: {$ref: '#/components/schemas/ArgoCDInstanceList'}}}
+    Addon:
+      description: Addon
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/Addon'}}}
+    AddonList:
+      description: Addons
+      content: {application/json: {schema: {$ref: '#/components/schemas/AddonList'}}}
+    AddonVersion:
+      description: Addon version
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/AddonVersion'}}}
+    AddonVersionList:
+      description: Addon versions
+      content: {application/json: {schema: {$ref: '#/components/schemas/AddonVersionList'}}}
+    Overlay:
+      description: Overlay
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/Overlay'}}}
+    OverlayList:
+      description: Overlays
+      content: {application/json: {schema: {$ref: '#/components/schemas/OverlayList'}}}
+    Cluster:
+      description: Cluster
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/Cluster'}}}
+    ClusterList:
+      description: Clusters
+      content: {application/json: {schema: {$ref: '#/components/schemas/ClusterList'}}}
+    Instance:
+      description: Instance
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/Instance'}}}
+    InstanceWrite:
+      description: The instance and the Operation that applies it (null when nothing changed)
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/InstanceWrite'}}}
+    InstanceList:
+      description: Instances
+      content: {application/json: {schema: {$ref: '#/components/schemas/InstanceList'}}}
+    Operation:
+      description: Operation
+      content: {application/json: {schema: {$ref: '#/components/schemas/Operation'}}}
+    OperationList:
+      description: Operations
+      content: {application/json: {schema: {$ref: '#/components/schemas/OperationList'}}}
+    AuditList:
+      description: Audit rows, newest first
+      content: {application/json: {schema: {$ref: '#/components/schemas/AuditList'}}}
+  schemas:
+    Problem:
+      type: object
+      required: [title, status]
+      properties:
+        type: {type: string}
+        title: {type: string}
+        status: {type: integer}
+        detail: {type: string}
+        instance: {type: string}
+    Values: {type: object, additionalProperties: true}
+    Timestamps:
+      type: object
+      properties:
+        created_at: {type: string, format: date-time, readOnly: true}
+        updated_at: {type: string, format: date-time, readOnly: true}
+    ArgoCDInstance:
+      allOf:
+        - $ref: '#/components/schemas/Timestamps'
+        - type: object
+          required: [name, url]
+          properties:
+            name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}
+            url: {type: string, format: uri}
+            namespace: {type: string, description: Where its Applications live, default: argocd}
+            status: {type: string, enum: [active, draining]}
+            has_credentials: {type: boolean, readOnly: true}
+    Addon:
+      allOf:
+        - $ref: '#/components/schemas/Timestamps'
+        - type: object
+          required: [name, target_namespace]
+          properties:
+            name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}
+            category: {type: string}
+            type: {type: string, default: argocd-helm}
+            target_namespace: {type: string}
+            depends_on: {type: [array, "null"], items: {type: string}}
+            allow_freeform_values: {type: boolean}
+            install_selector: {type: string}
+            uninstall_policy: {type: string, enum: [cascade, orphan]}
+            source: {type: string, readOnly: true}
+    Artifact:
+      type: object
+      required: [repo_url, chart, target_revision]
+      properties:
+        repo_url: {type: string}
+        chart: {type: string}
+        target_revision: {type: string}
+    SecretRef:
+      type: object
+      required: [name, namespace]
+      properties:
+        name: {type: string}
+        namespace: {type: string}
+        keys: {type: array, items: {type: string}}
+    AddonVersion:
+      allOf:
+        - $ref: '#/components/schemas/Timestamps'
+        - type: object
+          required: [version, artifact]
+          properties:
+            addon: {type: string, readOnly: true}
+            version: {type: string}
+            artifact: {$ref: '#/components/schemas/Artifact'}
+            default_values: {$ref: '#/components/schemas/Values'}
+            values_schema: {type: object, description: JSON Schema of the final values}
+            k8s_min: {type: string, examples: ["1.30"]}
+            k8s_max: {type: string}
+            argocd:
+              type: object
+              properties:
+                sync_options: {type: array, items: {type: string}}
+                ignore_differences: {type: array, items: {type: object}}
+                sync_wave: {type: integer}
+            requires_secrets: {type: [array, "null"], items: {$ref: '#/components/schemas/SecretRef'}}
+            status: {type: string, enum: [available, default, deprecated, blocked, missing]}
+    Overlay:
+      allOf:
+        - $ref: '#/components/schemas/Timestamps'
+        - type: object
+          required: [name]
+          properties:
+            addon: {type: string, readOnly: true}
+            name: {type: string}
+            selector: {type: string, description: Kubernetes label selector, examples: ["env=prod"]}
+            priority: {type: integer}
+            values: {$ref: '#/components/schemas/Values'}
+            source: {type: string, readOnly: true}
+    Endpoint:
+      type: object
+      required: [server]
+      properties:
+        server: {type: string, format: uri}
+        ca_data: {type: string, description: Base64 PEM}
+        server_name: {type: string}
+        proxy_url: {type: string}
+        client_cert_ref: {type: string}
+    OnboardRequest:
+      type: object
+      required: [name, argocd_instance, argocd_endpoint, auth]
+      properties:
+        name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}
+        env: {type: string}
+        provider: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
+        argocd_instance: {type: string}
+        argocd_endpoint: {$ref: '#/components/schemas/Endpoint'}
+        auth:
+          type: object
+          required: [strategy]
+          properties:
+            strategy: {type: string, examples: [serviceaccount-token]}
+            config: {type: object}
+        access:
+          type: object
+          properties:
+            provider: {type: string, default: inline}
+            kubeconfig: {type: string, description: 'Base64 kubeconfig; used in memory only, never stored'}
+            kubeconfig_ref: {type: string}
+    Cluster:
+      allOf:
+        - $ref: '#/components/schemas/Timestamps'
+        - type: object
+          properties:
+            name: {type: string}
+            env: {type: string}
+            provider: {type: string}
+            labels: {type: object, additionalProperties: {type: string}}
+            argocd_instance: {type: string}
+            argocd_endpoint: {$ref: '#/components/schemas/Endpoint'}
+            auth_strategy: {type: string}
+            access_provider: {type: string}
+            state: {type: string, enum: [ONBOARDING, READY, OFFBOARDING, OFFBOARDED]}
+            k8s_version: {type: string}
+    InstancePut:
+      type: object
+      required: [addon]
+      properties:
+        addon: {type: string}
+        version: {type: string, description: Defaults to the addon's default version}
+        namespace: {type: string, description: Defaults to the addon's target namespace}
+        values: {$ref: '#/components/schemas/Values'}
+        approval_ref: {type: string}
+    Instance:
+      allOf:
+        - $ref: '#/components/schemas/Timestamps'
+        - type: object
+          properties:
+            cluster: {type: string}
+            instance: {type: string}
+            addon: {type: string}
+            namespace: {type: string}
+            version: {type: string}
+            values: {$ref: '#/components/schemas/Values'}
+            freeform: {type: boolean}
+            desired: {type: boolean}
+            management_mode: {type: string, enum: [MANAGED, IMPORTED]}
+            generation: {type: integer}
+            observed_generation: {type: integer}
+            state: {type: string, enum: [PENDING, APPLYING, READY, UNKNOWN, DISABLED]}
+            health: {type: string}
+            last_error: {type: string}
+            warnings: {type: array, items: {type: string}}
+    InstanceWrite:
+      type: object
+      properties:
+        instance: {$ref: '#/components/schemas/Instance'}
+        operation:
+          oneOf:
+            - $ref: '#/components/schemas/Operation'
+            - type: "null"
+    Preview:
+      type: object
+      properties:
+        values: {$ref: '#/components/schemas/Values'}
+        application: {type: object}
+        required_secrets: {type: array, items: {$ref: '#/components/schemas/SecretRef'}}
+        warnings: {type: array, items: {type: string}}
+    OperationState: {type: string, enum: [RUNNING, WAITING_APPROVAL, SUCCEEDED, FAILED, SUPERSEDED, CANCELLED]}
+    Operation:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [install, update, uninstall]}
+        cluster: {type: string}
+        instance: {type: string}
+        target_generation: {type: integer}
+        state: {$ref: '#/components/schemas/OperationState'}
+        approval_ref: {type: string}
+        message: {type: string}
+        actor: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        finished_at: {type: [string, "null"], format: date-time}
+    AuditEntry:
+      type: object
+      properties:
+        id: {type: integer}
+        at: {type: string, format: date-time}
+        actor: {type: string}
+        action: {type: string}
+        object_kind: {type: string}
+        object_key: {type: string}
+        before: {}
+        after: {}
+    Page:
+      type: object
+      properties:
+        next_cursor: {type: string, description: Empty on the last page}
+    ArgoCDInstanceList:
+      allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/ArgoCDInstance'}}}}]
+    AddonList:
+      allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Addon'}}}}]
+    AddonVersionList:
+      allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/AddonVersion'}}}}]
+    OverlayList:
+      allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Overlay'}}}}]
+    ClusterList:
+      allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Cluster'}}}}]
+    InstanceList:
+      allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Instance'}}}}]
+    OperationList:
+      allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Operation'}}}}]
+    AuditList:
+      allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/AuditEntry'}}}}]
