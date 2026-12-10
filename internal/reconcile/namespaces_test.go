@@ -74,3 +74,18 @@ func TestNamespacesErrorKeepsForeignError(t *testing.T) {
 		t.Errorf("last_error = %q, want the foreign error kept", got)
 	}
 }
+
+// The namespaces Application never prunes, whatever the chart or driver: a
+// namespace removed from the service must stay on the cluster.
+func TestNamespacesAppNeverPrunes(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	e.addon("system-namespaces", "orphan")
+	e.nsRow("team-a")
+	e.start()
+	waitFor(t, 5*time.Second, "the Application", func() bool { _, ok := e.app("c1-namespaces"); return ok })
+	app, _ := e.app("c1-namespaces")
+	sp := app.Spec.SyncPolicy
+	if sp == nil || sp.Automated == nil || sp.Automated.Prune {
+		t.Errorf("syncPolicy = %+v, want automated sync with prune=false", sp)
+	}
+}

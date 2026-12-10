@@ -5,7 +5,11 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -89,6 +93,12 @@ func (s *Server) putNamespace(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	// One bad key or value would break the sync of every namespace of the
+	// cluster (they share one Application), so the syntax is checked here.
+	if msg := metadataProblem(req.Labels, req.Annotations); msg != "" {
+		WriteProblem(w, http.StatusUnprocessableEntity, "", msg)
+		return
 	}
 	cur, err := s.d.Store.GetNamespace(r.Context(), cluster, name)
 	exists := err == nil
@@ -218,4 +228,32 @@ func (s *Server) deleteNamespace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// metadataProblem checks label keys and values and annotation keys as
+// Kubernetes does. It returns "" when they are valid.
+func metadataProblem(labels, annotations map[string]string) string {
+	for _, k := range sortedKeys(labels) {
+		if errs := validation.IsQualifiedName(k); len(errs) > 0 {
+			return "label key " + strconv.Quote(k) + " is not valid: " + strings.Join(errs, "; ")
+		}
+		if errs := validation.IsValidLabelValue(labels[k]); len(errs) > 0 {
+			return "value of label " + strconv.Quote(k) + " is not valid: " + strings.Join(errs, "; ")
+		}
+	}
+	for _, k := range sortedKeys(annotations) {
+		if errs := validation.IsQualifiedName(k); len(errs) > 0 {
+			return "annotation key " + strconv.Quote(k) + " is not valid: " + strings.Join(errs, "; ")
+		}
+	}
+	return ""
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

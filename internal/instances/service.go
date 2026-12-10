@@ -573,6 +573,16 @@ func (s *Service) NamespacesApp(ctx context.Context, cl store.Cluster, rows []st
 	}
 	vals["namespaces"] = list
 	app.Spec.Source.Helm.ValuesObject = vals
+	// Namespace safety must not depend on the chart or the driver: this
+	// Application never prunes, so a namespace removed from the service
+	// stays on the cluster.
+	if sp := app.Spec.SyncPolicy; sp != nil && sp.Automated != nil {
+		auto := *sp.Automated
+		auto.Prune = false
+		policy := *sp
+		policy.Automated = &auto
+		app.Spec.SyncPolicy = &policy
+	}
 	return app, nil
 }
 

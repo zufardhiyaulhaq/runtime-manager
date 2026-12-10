@@ -344,6 +344,7 @@ paths:
         system-namespaces addon (its default version must be in the catalog). The chart adds the annotation
         argocd.argoproj.io/sync-options=Prune=false,Delete=false to every namespace; a given annotation of that
         key does not change it. A new namespace needs no If-Match; an existing one needs it.
+        Label keys, label values and annotation keys must be valid Kubernetes syntax, or the call is 422.
       parameters: [{$ref: '#/components/parameters/ifMatchOptional'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NamespacePut'}}}}
       responses:

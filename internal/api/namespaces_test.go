@@ -206,3 +206,34 @@ func TestNamespaceReservedAnnotations422(t *testing.T) {
 		t.Errorf("a harmless annotation: %d %s", r.Code, r.Body)
 	}
 }
+
+// One bad label or annotation would break the sync of every namespace on
+// the cluster, so its syntax is checked at PUT.
+func TestNamespaceLabelSyntax422(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.nsAddon()
+	bad := []map[string]any{
+		{"labels": map[string]any{"bad key!": "x"}},
+		{"labels": map[string]any{"team": "has space"}},
+		{"labels": map[string]any{"team": strings.Repeat("a", 64)}},
+		{"labels": map[string]any{"-team": "x"}},
+		{"annotations": map[string]any{"bad key!": "x"}},
+		{"annotations": map[string]any{"example.com/": "x"}},
+	}
+	for _, body := range bad {
+		if r := putNS(h, "team-a", body); r.Code != 422 {
+			t.Errorf("%v: %d %s, want 422", body, r.Code, r.Body)
+		}
+	}
+	if r := h.do("GET", "/v1/clusters/c1/namespaces/team-a", nil); r.Code != 404 {
+		t.Errorf("a refused PUT left a row: %d", r.Code)
+	}
+	good := map[string]any{
+		"labels":      map[string]any{"example.com/team": "a-b.c_d", "empty": ""},
+		"annotations": map[string]any{"example.com/note": "any text, with spaces: ok"},
+	}
+	if r := putNS(h, "team-a", good); r.Code != 201 {
+		t.Errorf("good body: %d %s", r.Code, r.Body)
+	}
+}
