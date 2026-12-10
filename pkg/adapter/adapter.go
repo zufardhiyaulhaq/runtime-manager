@@ -1,0 +1,145 @@
+// Package adapter holds the public interfaces between the addon-manager core
+// and outside systems. A private build implements them and passes them to
+// server.Run with the server.With... options.
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+)
+
+// ClusterInfo is what adapters know about a cluster.
+type ClusterInfo struct {
+	Name         string
+	Env          string
+	Provider     string
+	Labels       map[string]string
+	Endpoint     Endpoint
+	AuthConfig   json.RawMessage
+	AccessConfig json.RawMessage
+	// BootstrapKubeconfig is set only during a request and never stored.
+	BootstrapKubeconfig []byte
+}
+
+// Endpoint is where ArgoCD reaches the cluster's API server.
+type Endpoint struct {
+	Server        string `json:"server"`
+	CAData        string `json:"ca_data,omitempty"`
+	ServerName    string `json:"server_name,omitempty"`
+	ProxyURL      string `json:"proxy_url,omitempty"`
+	ClientCertRef string `json:"client_cert_ref,omitempty"`
+}
+
+// CredentialStore keeps secret bytes under refs of the form "<scheme>://<path>".
+type CredentialStore interface {
+	Scheme() string
+	Get(ctx context.Context, ref string) ([]byte, error)
+	Put(ctx context.Context, ref string, v []byte) error
+	Delete(ctx context.Context, ref string) error
+}
+
+// ClusterAccessProvider gives an admin kubeconfig for setup steps. The result
+// is held in memory only.
+type ClusterAccessProvider interface {
+	Name() string
+	AdminKubeconfig(ctx context.Context, c ClusterInfo) ([]byte, error)
+}
+
+// LoginInput is what a ClusterAuthStrategy gets.
+type LoginInput struct {
+	Cluster     ClusterInfo
+	Kubeconfig  []byte // nil unless NeedsBootstrap
+	Credentials CredentialStore
+}
+
+// ClusterAuthStrategy produces the login material ArgoCD uses for a cluster.
+type ClusterAuthStrategy interface {
+	Name() string
+	NeedsBootstrap() bool
+	Login(ctx context.Context, in LoginInput) (argocd.ClusterConfig, error)
+}
+
+// ArgoCDInstance is a resolved ArgoCD instance with its token.
+type ArgoCDInstance struct {
+	Name      string
+	URL       string
+	Namespace string
+	Token     string
+	Status    string
+}
+
+// ArgoCDRegistry lists the ArgoCD instances.
+type ArgoCDRegistry interface {
+	List(ctx context.Context) ([]ArgoCDInstance, error)
+	Get(ctx context.Context, name string) (ArgoCDInstance, error)
+}
+
+// Artifact is where a chart lives.
+type Artifact struct {
+	RepoURL        string
+	Chart          string
+	TargetRevision string
+}
+
+// ArgoCDOptions are per-version Application settings.
+type ArgoCDOptions struct {
+	SyncOptions       []string
+	IgnoreDifferences []map[string]any
+	SyncWave          *int
+}
+
+// AddonVersion is the part of a catalog version a Driver needs.
+type AddonVersion struct {
+	Addon    string
+	Version  string
+	Artifact Artifact
+	ArgoCD   ArgoCDOptions
+}
+
+// DriverInput is everything a Driver needs to build one Application.
+type DriverInput struct {
+	Cluster      ClusterInfo
+	Instance     string
+	Namespace    string
+	AppNamespace string
+	Version      AddonVersion
+	Values       map[string]any
+	Generation   int64
+}
+
+// Driver turns an instance into an ArgoCD Application. Selected by addons.type.
+type Driver interface {
+	Type() string
+	Application(in DriverInput) (argocd.Application, error)
+}
+
+// Principal is an authenticated caller.
+type Principal struct {
+	Subject string
+	Groups  []string
+}
+
+// Authenticator recognises a caller. ok=false means "not mine": the next
+// Authenticator in the chain is tried.
+type Authenticator interface {
+	Name() string
+	Authenticate(r *http.Request) (p Principal, ok bool, err error)
+}
+
+// Action is what a caller wants to do.
+type Action string
+
+const (
+	ActionRead          Action = "read"
+	ActionWriteInstance Action = "write-instance"
+	ActionAdmin         Action = "admin"
+	ActionFreeform      Action = "freeform"
+)
+
+// Authorizer decides whether a principal may do an action.
+type Authorizer interface {
+	Allow(p Principal, a Action) bool
+}
