@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -240,5 +241,57 @@ func TestInstallSelectorFailureListed(t *testing.T) {
 	}
 	if got["a"]["error"] == nil || got["a"]["operation_id"] != nil || got["c"]["operation_id"] == nil {
 		t.Fatalf("auto_installs = %v", got)
+	}
+}
+
+func TestInstallSelectorConcurrentOnboardOnce(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	h.selectorCatalog([4]string{"a", "env=prod", "", ""})
+	// Both calls pass step 0 while the row is ONBOARDING, then wait for each
+	// other before they go on to READY.
+	var arrived sync.WaitGroup
+	arrived.Add(2)
+	*h.beforeLogin = func() {
+		arrived.Done()
+		done := make(chan struct{})
+		go func() { arrived.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	out := make(chan resp, 2)
+	for i := 0; i < 2; i++ {
+		go func() { out <- h.do("POST", "/v1/clusters", onboardBody("c1", "a1")) }()
+	}
+	var installed, empty int
+	for i := 0; i < 2; i++ {
+		select {
+		case r := <-out:
+			if r.Code != 200 && r.Code != 201 {
+				t.Fatalf("onboard: %d %s", r.Code, r.Body)
+			}
+			ai := autoInstalls(t, r)
+			switch {
+			case len(ai) == 1 && ai[0]["operation_id"] != nil && ai[0]["error"] == nil:
+				installed++
+			case len(ai) == 0:
+				empty++
+			default:
+				t.Errorf("auto_installs = %v", ai)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatal("onboarding did not return")
+		}
+	}
+	if installed != 1 || empty != 1 {
+		t.Errorf("installed %d empty %d, want 1 and 1", installed, empty)
+	}
+	var instN, opN int
+	_ = h.store.Pool().QueryRow(context.Background(), `SELECT count(*) FROM instances`).Scan(&instN)
+	_ = h.store.Pool().QueryRow(context.Background(), `SELECT count(*) FROM operations WHERE kind = 'install'`).Scan(&opN)
+	if instN != 1 || opN != 1 {
+		t.Errorf("instances %d install operations %d, want 1 and 1", instN, opN)
 	}
 }

@@ -219,8 +219,22 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		return row, false, fail(http.StatusBadGateway, "ArgoCD project upsert: %v", err)
 	}
 
-	// Step 5: READY.
+	// Step 5: READY. The row is locked first: when a parallel call got here
+	// before us, the cluster is READY already and this call did not make it so.
+	created := false
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+		created = false
+		cur, err := tx.GetClusterForUpdate(req.Name)
+		if err != nil {
+			return err
+		}
+		if cur.State == store.ClusterReady {
+			row = cur
+			return nil
+		}
+		if cur.State != store.ClusterOnboarding {
+			return fail(http.StatusConflict, "cluster %s is %s", req.Name, cur.State)
+		}
 		if _, err := tx.SetClusterLogin(req.Name, row.Endpoint, row.AuthConfig, login.RefsHash); err != nil {
 			return err
 		}
@@ -228,9 +242,10 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		if err != nil {
 			return err
 		}
+		created = true
 		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "onboard", ObjectKind: "cluster", ObjectKey: req.Name, After: row})
 	})
-	return row, err == nil, err
+	return row, err == nil && created, err
 }
 
 // Project is the AppProject of a cluster: this cluster is the only

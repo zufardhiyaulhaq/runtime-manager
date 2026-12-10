@@ -103,6 +103,9 @@ type harness struct {
 	creds adapter.CredentialStore
 	// kubeVersion is what onboarding reads from the cluster ("" = unknown).
 	kubeVersion *string
+	// beforeLogin, when set, runs inside onboarding after step 0 and before
+	// the cluster is marked READY (it is the kube version read).
+	beforeLogin *func()
 	// logs holds everything the API logged, at debug level and up.
 	logs *syncBuffer
 	// rdeps are the reconciler's dependencies; startReconciler runs it.
@@ -152,10 +155,16 @@ func newHarness(t *testing.T) *harness {
 	reg := registry.NewBuiltin(st, creds)
 	newArgo := func(i adapter.ArgoCDInstance) *argocd.Client { return argocd.New(i, http.DefaultClient) }
 	kubeVersion := new(string)
+	beforeLogin := new(func())
 	ob := &onboard.Service{
-		KubeVersion: func(context.Context, []byte) (string, error) { return *kubeVersion, nil },
-		Store:       st,
-		Registry:    reg,
+		KubeVersion: func(context.Context, []byte) (string, error) {
+			if *beforeLogin != nil {
+				(*beforeLogin)()
+			}
+			return *kubeVersion, nil
+		},
+		Store:    st,
+		Registry: reg,
 		Login: clusterlogin.Deps{
 			Strategies: map[string]adapter.ClusterAuthStrategy{
 				"serviceaccount-token": satoken.New(satoken.Options{
@@ -187,7 +196,7 @@ func newHarness(t *testing.T) *harness {
 	rlogs := &syncBuffer{}
 	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, Login: ob.Login, NewArgoCD: newArgo,
 		Logger: slog.New(slog.NewTextHandler(rlogs, nil)), LeaderRetry: 100 * time.Millisecond}
-	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, logs: logs, rdeps: rdeps, rlogs: rlogs}
+	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs}
 }
 
 // startReconciler runs the reconciler against the harness until the test
