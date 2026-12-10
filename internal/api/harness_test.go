@@ -27,6 +27,7 @@ import (
 	"github.com/zufardhiyaulhaq/addon-manager/internal/api"
 	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd/argocdfake"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/addon-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/addon-manager/internal/registry"
 	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
@@ -38,6 +39,7 @@ import (
 	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/authz/roles"
 	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/credential"
 	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/credential/db"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/driver/argocdhelm"
 )
 
 var specDoc = func() *openapi3.T {
@@ -100,6 +102,8 @@ func newHarness(t *testing.T) *harness {
 		Creds:     creds,
 		NewArgoCD: newArgo,
 	}
+	authz := roles.New([]string{"admins"}, []string{"ops"}, []string{"view"})
+	inst := &instances.Service{Store: st, Drivers: map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}, Authorizer: authz}
 	h := api.NewHandler(api.Deps{
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Store:  st,
@@ -108,8 +112,8 @@ func newHarness(t *testing.T) *harness {
 			{Name: "ops", Token: "ops-token", Groups: []string{"ops"}},
 			{Name: "viewer", Token: "viewer-token", Groups: []string{"view"}},
 		})},
-		Authorizer: roles.New([]string{"admins"}, []string{"ops"}, []string{"view"}),
-		Services:   api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob},
+		Authorizer: authz,
+		Services:   api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst},
 	})
 	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds}
 }

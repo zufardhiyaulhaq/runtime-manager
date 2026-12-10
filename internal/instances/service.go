@@ -1,0 +1,421 @@
+// Package instances holds the write rules for addon instances (spec §8) and
+// turns accepted writes into Operations for the reconciler.
+package instances
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/values"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/driver/argocdhelm"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+)
+
+// Error is a refused write with its HTTP status.
+type Error struct {
+	Status int
+	Msg    string
+}
+
+func (e *Error) Error() string { return e.Msg }
+
+func fail(status int, format string, a ...any) error {
+	return &Error{Status: status, Msg: fmt.Sprintf(format, a...)}
+}
+
+// PutRequest is the body of PUT and :preview.
+type PutRequest struct {
+	Addon       string         `json:"addon"`
+	Version     string         `json:"version"`
+	Namespace   string         `json:"namespace"`
+	Values      map[string]any `json:"values"`
+	ApprovalRef string         `json:"approval_ref"`
+}
+
+// Preview is what :preview returns.
+type Preview struct {
+	Values          map[string]any     `json:"values"`
+	Application     argocd.Application `json:"application"`
+	RequiredSecrets []store.SecretRef  `json:"required_secrets"`
+	Warnings        []string           `json:"warnings"`
+}
+
+// Service applies the write rules.
+type Service struct {
+	Store      *store.Store
+	Drivers    map[string]adapter.Driver
+	Authorizer adapter.Authorizer
+	// AppNamespace gives the namespace Applications live in for an ArgoCD instance.
+	AppNamespace func(ctx context.Context, argocdInstance string) (string, error)
+}
+
+// plan is a checked write.
+type plan struct {
+	cluster  store.Cluster
+	addon    store.Addon
+	version  store.AddonVersion
+	existing *store.Instance
+	next     store.Instance
+	values   map[string]any
+	app      argocd.Application
+}
+
+var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// check runs every write rule in order and builds the result. It writes nothing.
+func (s *Service) check(ctx context.Context, p adapter.Principal, clusterName, name string, req PutRequest) (*plan, error) {
+	cl, err := s.Store.GetCluster(ctx, clusterName)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, fail(http.StatusNotFound, "cluster %s does not exist", clusterName)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if cl.State != store.ClusterReady {
+		return nil, fail(http.StatusConflict, "cluster %s is %s, not READY", clusterName, cl.State)
+	}
+	if len(name) > 63 || !dnsLabel.MatchString(name) {
+		return nil, fail(http.StatusUnprocessableEntity, "instance name %q must be a DNS label", name)
+	}
+	ad, err := s.Store.GetAddon(ctx, req.Addon)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, fail(http.StatusUnprocessableEntity, "addon %q does not exist", req.Addon)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ver store.AddonVersion
+	if req.Version == "" {
+		ver, err = s.Store.GetDefaultVersion(ctx, ad.Name)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, fail(http.StatusUnprocessableEntity, "addon %s has no default version; give a version", ad.Name)
+		}
+	} else {
+		ver, err = s.Store.GetAddonVersion(ctx, ad.Name, req.Version)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, fail(http.StatusUnprocessableEntity, "addon %s has no version %s", ad.Name, req.Version)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if ver.Status != "available" && ver.Status != "default" {
+		return nil, fail(http.StatusUnprocessableEntity, "version %s of %s is %s; it takes no new installs", ver.Version, ad.Name, ver.Status)
+	}
+	if err := k8sFits(ver, cl.K8sVersion); err != nil {
+		return nil, err
+	}
+	all, err := s.Store.ClusterInstances(ctx, cl.Name)
+	if err != nil {
+		return nil, err
+	}
+	var existing *store.Instance
+	enabled := map[string]bool{}
+	for i := range all {
+		if all[i].Instance == name {
+			existing = &all[i]
+			continue
+		}
+		if all[i].Desired {
+			enabled[all[i].Addon] = true
+		}
+	}
+	for _, dep := range ad.DependsOn {
+		if !enabled[dep] {
+			return nil, fail(http.StatusUnprocessableEntity, "addon %s depends on %q, which has no enabled instance on cluster %s", ad.Name, dep, cl.Name)
+		}
+	}
+	ns := req.Namespace
+	if ns == "" {
+		ns = ad.TargetNamespace
+		if existing != nil {
+			ns = existing.Namespace
+		}
+	}
+	if !dnsLabel.MatchString(ns) {
+		return nil, fail(http.StatusUnprocessableEntity, "namespace %q must be a DNS label", ns)
+	}
+	if existing != nil && existing.ManagementMode == "IMPORTED" {
+		return nil, fail(http.StatusConflict, "instance %s is IMPORTED; adopt first", name)
+	}
+	if existing != nil && existing.Desired && (existing.Addon != ad.Name || existing.Namespace != ns) {
+		return nil, fail(http.StatusConflict, "instance %s runs addon %s in namespace %s; changing the addon or namespace would move the release: uninstall first",
+			name, existing.Addon, existing.Namespace)
+	}
+	sch, err := values.CompileSchema(ver.ValuesSchema)
+	if err != nil {
+		return nil, fail(http.StatusUnprocessableEntity, "version %s has a bad values_schema: %v", ver.Version, err)
+	}
+	outside := sch.Outside(req.Values)
+	freeform := len(outside) > 0
+	if freeform && !ad.AllowFreeformValues && !s.Authorizer.Allow(p, adapter.ActionFreeform) {
+		return nil, fail(http.StatusUnprocessableEntity, "values %s are outside the addon's schema; free-form values need the addon flag or an admin", strings.Join(outside, ", "))
+	}
+	overlays, err := s.Store.AllOverlays(ctx, ad.Name)
+	if err != nil {
+		return nil, err
+	}
+	var layers []values.Overlay
+	for _, o := range overlays {
+		ok, err := values.Matches(o.Selector, cl.Labels)
+		if err != nil {
+			return nil, fail(http.StatusUnprocessableEntity, "overlay %s: %v", o.Name, err)
+		}
+		if ok {
+			layers = append(layers, values.Overlay{Name: o.Name, Priority: o.Priority, Values: o.Values})
+		}
+	}
+	final, err := values.Build(values.BuildInput{
+		Defaults: ver.DefaultValues, Overlays: layers, Instance: req.Values, Schema: sch,
+		Vars: values.Vars{Cluster: values.ClusterVars{Name: cl.Name, Env: cl.Env, Provider: cl.Provider, Labels: cl.Labels}, Instance: name, Namespace: ns},
+	})
+	if err != nil {
+		return nil, fail(http.StatusUnprocessableEntity, "values: %v", err)
+	}
+	drv, ok := s.Drivers[ad.Type]
+	if !ok {
+		return nil, fail(http.StatusUnprocessableEntity, "addon type %q has no driver", ad.Type)
+	}
+	gen := int64(1)
+	if existing != nil {
+		gen = existing.Generation + 1
+	}
+	appNS := "argocd"
+	if s.AppNamespace != nil {
+		if appNS, err = s.AppNamespace(ctx, cl.ArgoCDInstance); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := argocdhelm.ApplicationName(cl.Name, name); err != nil {
+		return nil, fail(http.StatusUnprocessableEntity, "%v", err)
+	}
+	app, err := drv.Application(DriverInput(cl, name, ns, appNS, ver, final, gen))
+	if err != nil {
+		return nil, fail(http.StatusUnprocessableEntity, "%v", err)
+	}
+	vals := req.Values
+	if vals == nil {
+		vals = map[string]any{}
+	}
+	return &plan{
+		cluster: cl, addon: ad, version: ver, existing: existing, values: final, app: app,
+		next: store.Instance{Cluster: cl.Name, Instance: name, Addon: ad.Name, Namespace: ns, Version: ver.Version,
+			Values: vals, Freeform: freeform, Desired: true, Generation: gen},
+	}, nil
+}
+
+// DriverInput converts store rows into what a Driver needs.
+func DriverInput(cl store.Cluster, instance, ns, appNS string, v store.AddonVersion, vals map[string]any, gen int64) adapter.DriverInput {
+	return adapter.DriverInput{
+		Cluster: cl.Info(), Instance: instance, Namespace: ns, AppNamespace: appNS, Values: vals, Generation: gen,
+		Version: adapter.AddonVersion{
+			Addon: v.Addon, Version: v.Version,
+			Artifact: adapter.Artifact{RepoURL: v.Artifact.RepoURL, Chart: v.Artifact.Chart, TargetRevision: v.Artifact.TargetRevision},
+			ArgoCD:   adapter.ArgoCDOptions{SyncOptions: v.ArgoCD.SyncOptions, IgnoreDifferences: v.ArgoCD.IgnoreDifferences, SyncWave: v.ArgoCD.SyncWave},
+		},
+	}
+}
+
+// k8sFits checks the version's Kubernetes range against the cluster.
+func k8sFits(v store.AddonVersion, clusterVersion string) error {
+	if v.K8sMin == "" && v.K8sMax == "" {
+		return nil
+	}
+	cv, ok := minor(clusterVersion)
+	if !ok {
+		return fail(http.StatusUnprocessableEntity, "version %s needs Kubernetes %s..%s and the cluster's Kubernetes version is not known yet", v.Version, v.K8sMin, v.K8sMax)
+	}
+	if lo, ok := minor(v.K8sMin); ok && cv < lo {
+		return fail(http.StatusUnprocessableEntity, "version %s needs Kubernetes >= %s; the cluster runs %s", v.Version, v.K8sMin, clusterVersion)
+	}
+	if hi, ok := minor(v.K8sMax); ok && cv > hi {
+		return fail(http.StatusUnprocessableEntity, "version %s needs Kubernetes <= %s; the cluster runs %s", v.Version, v.K8sMax, clusterVersion)
+	}
+	return nil
+}
+
+// minor turns "v1.30.2" or "1.30" into 1*1000+30.
+func minor(s string) (int, bool) {
+	s = strings.TrimPrefix(strings.TrimSpace(s), "v")
+	parts := strings.SplitN(s, ".", 3)
+	if len(parts) < 2 {
+		return 0, false
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	mn, err2 := strconv.Atoi(strings.TrimRight(parts[1], "+"))
+	if err1 != nil || err2 != nil {
+		return 0, false
+	}
+	return maj*1000 + mn, true
+}
+
+// Fits reports whether a version's range allows the cluster version (for warnings).
+func Fits(v store.AddonVersion, clusterVersion string) bool {
+	return k8sFits(v, clusterVersion) == nil
+}
+
+func sameSpec(cur store.Instance, next store.Instance) bool {
+	norm := func(m map[string]any) any {
+		b, _ := json.Marshal(m)
+		var v any
+		_ = json.Unmarshal(b, &v)
+		return v
+	}
+	return cur.Desired && cur.Addon == next.Addon && cur.Namespace == next.Namespace && cur.Version == next.Version &&
+		reflect.DeepEqual(norm(cur.Values), norm(next.Values))
+}
+
+// Put creates or changes an instance. op is nil when nothing changed.
+func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name string, req PutRequest, ifMatch *int64) (inst store.Instance, op *store.Operation, created bool, err error) {
+	pl, err := s.check(ctx, p, cluster, name, req)
+	if err != nil {
+		return inst, nil, false, err
+	}
+	if pl.existing != nil {
+		if ifMatch == nil {
+			return inst, nil, false, fail(http.StatusPreconditionRequired, "instance %s exists; send If-Match with its ETag", name)
+		}
+		if *ifMatch != pl.existing.RV {
+			return inst, nil, false, store.ErrConflict
+		}
+		if sameSpec(*pl.existing, pl.next) {
+			return *pl.existing, nil, false, nil
+		}
+	} else if ifMatch != nil {
+		return inst, nil, false, store.ErrConflict
+	}
+	kind := "install"
+	if pl.existing != nil && pl.existing.Desired {
+		kind = "update"
+	}
+	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+		cur, err := tx.GetInstanceForUpdate(cluster, name)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			if pl.existing != nil {
+				return store.ErrConflict
+			}
+		case err != nil:
+			return err
+		case pl.existing == nil || cur.RV != pl.existing.RV:
+			return store.ErrConflict
+		}
+		if err := tx.SupersedeRunning(cluster, name); err != nil {
+			return err
+		}
+		if inst, err = tx.PutInstance(pl.next); err != nil {
+			return err
+		}
+		o, err := tx.CreateOperation(store.Operation{Kind: kind, Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, ApprovalRef: req.ApprovalRef, Actor: p.Subject})
+		if err != nil {
+			return err
+		}
+		op = &o
+		var before any
+		if pl.existing != nil {
+			before = pl.existing
+		}
+		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: kind, ObjectKind: "instance", ObjectKey: cluster + "/" + name, Before: before, After: inst})
+	})
+	return inst, op, pl.existing == nil, err
+}
+
+// Preview runs the rules for req and writes nothing.
+func (s *Service) Preview(ctx context.Context, p adapter.Principal, cluster, name string, req PutRequest) (Preview, error) {
+	pl, err := s.check(ctx, p, cluster, name, req)
+	if err != nil {
+		return Preview{}, err
+	}
+	secrets := pl.version.RequiresSecrets
+	if secrets == nil {
+		secrets = []store.SecretRef{}
+	}
+	return Preview{Values: pl.values, Application: pl.app, RequiredSecrets: secrets, Warnings: []string{}}, nil
+}
+
+// Delete disables an instance and starts its uninstall.
+func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, name string, ifMatch int64) (*store.Operation, error) {
+	cur, err := s.Store.GetInstance(ctx, cluster, name)
+	if err != nil {
+		return nil, err
+	}
+	if cur.ManagementMode == "IMPORTED" {
+		return nil, fail(http.StatusConflict, "instance %s is IMPORTED; adopt first", name)
+	}
+	if cur.RV != ifMatch {
+		return nil, store.ErrConflict
+	}
+	if !cur.Desired {
+		if op, err := s.Store.RunningOperation(ctx, cluster, name); err != nil || op != nil {
+			return op, err
+		}
+		return nil, fail(http.StatusConflict, "instance %s is already uninstalled", name)
+	}
+	all, err := s.Store.ClusterInstances(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
+	others := 0
+	for _, i := range all {
+		if i.Instance != name && i.Desired && i.Addon == cur.Addon {
+			others++
+		}
+	}
+	if others == 0 {
+		var dependents []string
+		for _, i := range all {
+			if i.Instance == name || !i.Desired {
+				continue
+			}
+			ad, err := s.Store.GetAddon(ctx, i.Addon)
+			if err != nil {
+				return nil, err
+			}
+			for _, d := range ad.DependsOn {
+				if d == cur.Addon {
+					dependents = append(dependents, i.Instance)
+				}
+			}
+		}
+		if len(dependents) > 0 {
+			return nil, fail(http.StatusConflict, "instances %s depend on addon %s; uninstall them first", strings.Join(dependents, ", "), cur.Addon)
+		}
+	}
+	var op store.Operation
+	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+		locked, err := tx.GetInstanceForUpdate(cluster, name)
+		if err != nil {
+			return err
+		}
+		if locked.RV != cur.RV {
+			return store.ErrConflict
+		}
+		if err := tx.SupersedeRunning(cluster, name); err != nil {
+			return err
+		}
+		next := locked
+		next.Desired = false
+		next.Generation++
+		after, err := tx.PutInstance(next)
+		if err != nil {
+			return err
+		}
+		if op, err = tx.CreateOperation(store.Operation{Kind: "uninstall", Cluster: cluster, Instance: name, TargetGeneration: after.Generation, Actor: p.Subject}); err != nil {
+			return err
+		}
+		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "uninstall", ObjectKind: "instance", ObjectKey: cluster + "/" + name, Before: cur, After: after})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &op, nil
+}

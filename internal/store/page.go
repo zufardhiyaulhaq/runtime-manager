@@ -48,3 +48,14 @@ func trim[T any](items []T, limit int, key func(T) string) ([]T, string) {
 	items = items[:limit]
 	return items, encodeCursor(key(items[limit-1]))
 }
+
+func cut(s string) (string, string, bool) {
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] == '|' {
+			return s[:i], s[i+1:], true
+		}
+	}
+	return s, "", false
+}
+
+func itoa(n int) string { return fmt.Sprint(n) }

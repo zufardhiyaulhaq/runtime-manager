@@ -1,0 +1,145 @@
+package store
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Operation states.
+const (
+	OpRunning         = "RUNNING"
+	OpWaitingApproval = "WAITING_APPROVAL"
+	OpSucceeded       = "SUCCEEDED"
+	OpFailed          = "FAILED"
+	OpSuperseded      = "SUPERSEDED"
+	OpCancelled       = "CANCELLED"
+)
+
+// Operation is a long-running task.
+type Operation struct {
+	ID               string     `db:"id" json:"id"`
+	Kind             string     `db:"kind" json:"kind"`
+	Cluster          string     `db:"cluster" json:"cluster"`
+	Instance         string     `db:"instance" json:"instance"`
+	TargetGeneration int64      `db:"target_generation" json:"target_generation"`
+	State            string     `db:"state" json:"state"`
+	ApprovalRef      string     `db:"approval_ref" json:"approval_ref"`
+	Message          string     `db:"message" json:"message"`
+	Actor            string     `db:"actor" json:"actor"`
+	CreatedAt        time.Time  `db:"created_at" json:"created_at"`
+	UpdatedAt        time.Time  `db:"updated_at" json:"updated_at"`
+	FinishedAt       *time.Time `db:"finished_at" json:"finished_at"`
+}
+
+const opCols = `id::text AS id, kind, cluster, instance, target_generation, state, approval_ref, message, actor, created_at, updated_at, finished_at`
+
+// OperationFilter narrows ListOperations.
+type OperationFilter struct {
+	Cluster string
+	State   string
+}
+
+// CreateOperation inserts an operation.
+func (t *Tx) CreateOperation(o Operation) (Operation, error) {
+	if o.State == "" {
+		o.State = OpRunning
+	}
+	rows, err := t.tx.Query(t.ctx, `INSERT INTO operations (kind, cluster, instance, target_generation, state, approval_ref, actor)
+		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+opCols, o.Kind, o.Cluster, o.Instance, o.TargetGeneration, o.State, o.ApprovalRef, o.Actor)
+	return one[Operation](rows, err)
+}
+
+// SupersedeRunning ends the unfinished operations of an instance.
+func (t *Tx) SupersedeRunning(cluster, instance string) error {
+	return t.Exec(`UPDATE operations SET state = 'SUPERSEDED', message = 'a newer change replaced it', finished_at = now(), updated_at = now()
+		WHERE cluster = $1 AND instance = $2 AND state IN ('RUNNING', 'WAITING_APPROVAL')`, cluster, instance)
+}
+
+// GetOperation reads one operation; a malformed id is ErrNotFound.
+func (s *Store) GetOperation(ctx context.Context, id string) (Operation, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+opCols+` FROM operations WHERE id::text = $1`, id)
+	return one[Operation](rows, err)
+}
+
+// RunningOperation returns the unfinished operation of an instance, if any.
+func (s *Store) RunningOperation(ctx context.Context, cluster, instance string) (*Operation, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+opCols+` FROM operations WHERE cluster = $1 AND instance = $2 AND state = 'RUNNING' ORDER BY created_at DESC LIMIT 1`, cluster, instance)
+	o, err := one[Operation](rows, err)
+	if err == ErrNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &o, nil
+}
+
+// ListOperations lists operations, newest first.
+func (s *Store) ListOperations(ctx context.Context, f OperationFilter, p Page) ([]Operation, string, error) {
+	after, err := p.after()
+	if err != nil {
+		return nil, "", err
+	}
+	// The cursor is "<created_at RFC3339Nano>|<id>".
+	q := `SELECT ` + opCols + ` FROM operations WHERE ($1 = '' OR cluster = $1) AND ($2 = '' OR state = $2)`
+	args := []any{f.Cluster, f.State}
+	if after != "" {
+		ts, id, _ := cut(after)
+		t, perr := time.Parse(time.RFC3339Nano, ts)
+		if perr != nil {
+			return nil, "", perr
+		}
+		q += ` AND (created_at, id::text) < ($3, $4)`
+		args = append(args, t, id)
+	}
+	q += ` ORDER BY created_at DESC, id::text DESC LIMIT ` + itoa(p.limit()+1)
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, "", err
+	}
+	items, err := pgx.CollectRows(rows, pgx.RowToStructByName[Operation])
+	if err != nil {
+		return nil, "", err
+	}
+	items, next := trim(items, p.limit(), func(o Operation) string { return o.CreatedAt.Format(time.RFC3339Nano) + "|" + o.ID })
+	return items, next, nil
+}
+
+// FinishOperation sets a final state and message.
+func (s *Store) FinishOperation(ctx context.Context, id, state, msg string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE operations SET state = $2, message = $3, finished_at = now(), updated_at = now() WHERE id::text = $1 AND state = 'RUNNING'`, id, state, msg)
+	return err
+}
+
+// SetOperationMessage updates a running operation's message.
+func (s *Store) SetOperationMessage(ctx context.Context, id, msg string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE operations SET message = $2, updated_at = now() WHERE id::text = $1 AND state = 'RUNNING' AND message <> $2`, id, msg)
+	return err
+}
+
+// PurgeOperations deletes finished operations older than before.
+func (s *Store) PurgeOperations(ctx context.Context, before time.Time) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM operations WHERE finished_at IS NOT NULL AND finished_at < $1`, before)
+	return tag.RowsAffected(), err
+}
+
+// CountOperations counts operations by state, for metrics.
+func (s *Store) CountOperations(ctx context.Context) (map[string]int, error) {
+	rows, err := s.pool.Query(ctx, `SELECT state, count(*) FROM operations GROUP BY state`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var st string
+		var n int
+		if err := rows.Scan(&st, &n); err != nil {
+			return nil, err
+		}
+		out[st] = n
+	}
+	return out, rows.Err()
+}

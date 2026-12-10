@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/addon-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
 	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
@@ -21,6 +22,7 @@ type Services struct {
 	Registry  adapter.ArgoCDRegistry
 	NewArgoCD func(adapter.ArgoCDInstance) *argocd.Client
 	Onboard   *onboard.Service
+	Instances *instances.Service
 }
 
 // handlers maps operationIds to their handlers; others answer 501.
@@ -51,6 +53,13 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"onboardCluster":       s.onboardCluster,
 		"getCluster":           s.getCluster,
 		"listAudit":            s.listAudit,
+		"listInstances":        s.listInstances,
+		"getInstance":          s.getInstance,
+		"putInstance":          s.putInstance,
+		"deleteInstance":       s.deleteInstance,
+		"previewInstance":      s.previewInstance,
+		"listOperations":       s.listOperations,
+		"getOperation":         s.getOperation,
 	}
 }
 

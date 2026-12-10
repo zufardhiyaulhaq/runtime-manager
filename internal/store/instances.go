@@ -1,0 +1,122 @@
+package store
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Instance states.
+const (
+	StatePending  = "PENDING"
+	StateApplying = "APPLYING"
+	StateReady    = "READY"
+	StateUnknown  = "UNKNOWN"
+	StateDisabled = "DISABLED"
+)
+
+// Instance is one installed copy of an addon on a cluster.
+type Instance struct {
+	Cluster            string         `db:"cluster" json:"cluster"`
+	Instance           string         `db:"instance" json:"instance"`
+	Addon              string         `db:"addon" json:"addon"`
+	Namespace          string         `db:"namespace" json:"namespace"`
+	Version            string         `db:"version" json:"version"`
+	Values             map[string]any `db:"values" json:"values"`
+	Freeform           bool           `db:"freeform" json:"freeform"`
+	Desired            bool           `db:"desired" json:"desired"`
+	ManagementMode     string         `db:"management_mode" json:"management_mode"`
+	Generation         int64          `db:"generation" json:"generation"`
+	ObservedGeneration int64          `db:"observed_generation" json:"observed_generation"`
+	State              string         `db:"state" json:"state"`
+	Health             string         `db:"health" json:"health"`
+	LastError          string         `db:"last_error" json:"last_error"`
+	Warnings           []string       `db:"warnings" json:"warnings"`
+	RV                 int64          `db:"rv" json:"-"`
+	CreatedAt          time.Time      `db:"created_at" json:"created_at"`
+	UpdatedAt          time.Time      `db:"updated_at" json:"updated_at"`
+}
+
+const instanceCols = `cluster, instance, addon, namespace, version, "values", freeform, desired, management_mode, generation, observed_generation, state, health, last_error, warnings, rv, created_at, updated_at`
+
+// GetInstanceForUpdate reads and locks an instance row.
+func (t *Tx) GetInstanceForUpdate(cluster, name string) (Instance, error) {
+	rows, err := t.tx.Query(t.ctx, `SELECT `+instanceCols+` FROM instances WHERE cluster = $1 AND instance = $2 FOR UPDATE`, cluster, name)
+	return one[Instance](rows, err)
+}
+
+// PutInstance inserts the instance or replaces its spec, desired flag and generation.
+func (t *Tx) PutInstance(i Instance) (Instance, error) {
+	if i.Values == nil {
+		i.Values = map[string]any{}
+	}
+	if i.State == "" {
+		i.State = StatePending
+	}
+	if i.ManagementMode == "" {
+		i.ManagementMode = "MANAGED"
+	}
+	rows, err := t.tx.Query(t.ctx, `INSERT INTO instances (cluster, instance, addon, namespace, version, "values", freeform, desired, management_mode, generation, state)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		ON CONFLICT (cluster, instance) DO UPDATE SET addon = EXCLUDED.addon, namespace = EXCLUDED.namespace, version = EXCLUDED.version,
+			"values" = EXCLUDED."values", freeform = EXCLUDED.freeform, desired = EXCLUDED.desired, generation = EXCLUDED.generation,
+			rv = instances.rv + 1, updated_at = now()
+		RETURNING `+instanceCols,
+		i.Cluster, i.Instance, i.Addon, i.Namespace, i.Version, i.Values, i.Freeform, i.Desired, i.ManagementMode, i.Generation, i.State)
+	return one[Instance](rows, err)
+}
+
+// GetInstance reads one instance.
+func (s *Store) GetInstance(ctx context.Context, cluster, name string) (Instance, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+instanceCols+` FROM instances WHERE cluster = $1 AND instance = $2`, cluster, name)
+	return one[Instance](rows, err)
+}
+
+// ListInstances lists a cluster's instances by name.
+func (s *Store) ListInstances(ctx context.Context, cluster string, p Page) ([]Instance, string, error) {
+	after, err := p.after()
+	if err != nil {
+		return nil, "", err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+instanceCols+` FROM instances WHERE cluster = $1 AND instance > $2 ORDER BY instance LIMIT $3`, cluster, after, p.limit()+1)
+	if err != nil {
+		return nil, "", err
+	}
+	items, err := pgx.CollectRows(rows, pgx.RowToStructByName[Instance])
+	if err != nil {
+		return nil, "", err
+	}
+	items, next := trim(items, p.limit(), func(i Instance) string { return i.Instance })
+	return items, next, nil
+}
+
+// ClusterInstances returns every instance of a cluster, unpaged.
+func (s *Store) ClusterInstances(ctx context.Context, cluster string) ([]Instance, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+instanceCols+` FROM instances WHERE cluster = $1 ORDER BY instance`, cluster)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[Instance])
+}
+
+// InstanceStatus is what the reconciler writes back.
+type InstanceStatus struct {
+	State              string
+	Health             string
+	LastError          string
+	ObservedGeneration int64
+	Warnings           []string
+}
+
+// SetInstanceStatus writes status fields. It does not bump rv: status is not
+// part of the spec a client's If-Match protects, and it must not wake workers.
+func (s *Store) SetInstanceStatus(ctx context.Context, cluster, name string, st InstanceStatus) error {
+	if st.Warnings == nil {
+		st.Warnings = []string{}
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE instances SET state = $3, health = $4, last_error = $5, observed_generation = GREATEST(observed_generation, $6), warnings = $7
+		WHERE cluster = $1 AND instance = $2 AND (state, health, last_error, observed_generation, warnings) IS DISTINCT FROM ($3, $4, $5, GREATEST(observed_generation, $6), $7)`,
+		cluster, name, st.State, st.Health, st.LastError, st.ObservedGeneration, st.Warnings)
+	return err
+}
