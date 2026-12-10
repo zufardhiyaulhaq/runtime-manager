@@ -9,6 +9,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
+
+	argoapi "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 const argoServer = "https://10.0.0.10:6443"
@@ -278,5 +280,36 @@ func TestRotateConcurrentKeepsOneToken(t *testing.T) {
 	got := h.argo.ClustersNamed("c1")
 	if len(secs) != 1 || len(got) != 1 || got[0].Config.BearerToken != "jwt-1-"+secs[0] {
 		t.Errorf("secrets %v, argocd %+v", secs, got)
+	}
+}
+
+func TestRotateLeftoverSetsLastError(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	cur := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
+	const other = "https://10.9.9.9:6443"
+	h.argo.PutCluster(argoapi.Cluster{Name: "c1", Server: other})
+	h.argo.FailClusterDelete(other)
+	r := h.do("POST", "/v1/clusters/c1:rotate-token", rotateKubeconfig, "If-Match", etag(cur))
+	if r.Code != 200 {
+		t.Fatalf("rotate: %d %s", r.Code, r.Body)
+	}
+	secs := h.tokenSecrets(t)
+	if len(secs) != 1 {
+		t.Fatalf("secrets = %v", secs)
+	}
+	var at string
+	for _, c := range h.argo.ClustersNamed("c1") {
+		if c.Server == argoServer {
+			at = c.Config.BearerToken
+		}
+	}
+	if at != "jwt-1-"+secs[0] {
+		t.Errorf("token at ArgoCD = %q, secrets %v", at, secs)
+	}
+	row := h.do("GET", "/v1/clusters/c1", nil).json(t)
+	msg, _ := row["last_error"].(string)
+	if !strings.Contains(msg, "old record at "+other+" was not deleted") || !strings.Contains(msg, "duplicate name") {
+		t.Errorf("last_error = %q", msg)
 	}
 }

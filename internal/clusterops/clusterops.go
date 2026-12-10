@@ -113,21 +113,26 @@ func (s *Service) target(ctx context.Context, name string, ifMatch int64) (cl st
 }
 
 // push writes the login to ArgoCD. An ErrCleanup error means ArgoCD saved the
-// login and only old records of the same server are left; for the same
-// server there are none, so it counts as accepted.
-func (s *Service) push(ctx context.Context, cl store.Cluster, cfg api.ClusterConfig) error {
+// login, but old records with the same name at another server could not be
+// listed or deleted. That is not a failure of this call: push returns the
+// leftover message, and the caller saves it as last_error with the new login.
+func (s *Service) push(ctx context.Context, cl store.Cluster, cfg api.ClusterConfig) (leftover string, err error) {
 	inst, err := s.Registry.Get(ctx, cl.ArgoCDInstance)
 	if err != nil {
-		return fail(http.StatusUnprocessableEntity, "%v", err)
+		return "", fail(http.StatusUnprocessableEntity, "%v", err)
 	}
-	_, err = clusterlogin.Push(ctx, s.NewArgoCD(inst), api.Cluster{Name: cl.Name, Server: cl.Endpoint.Server, Config: cfg})
+	stale, err := clusterlogin.Push(ctx, s.NewArgoCD(inst), api.Cluster{Name: cl.Name, Server: cl.Endpoint.Server, Config: cfg})
 	switch {
 	case err == nil, errors.Is(err, clusterlogin.ErrCleanup):
-		return nil
+		left := clusterlogin.LeftoverMessage(stale, err)
+		if left != "" && s.Log != nil {
+			s.Log.Warn("cluster record left behind", "cluster", cl.Name, "err", left)
+		}
+		return left, nil
 	case errors.Is(err, clusterlogin.ErrServerTaken):
-		return fail(http.StatusConflict, "%v", err)
+		return "", fail(http.StatusConflict, "%v", err)
 	}
-	return fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
+	return "", fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
 }
 
 func loginErr(err error) error {
@@ -140,7 +145,7 @@ func loginErr(err error) error {
 
 // save stores the new login and the audit row, if the cluster did not change
 // since target read it.
-func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluster, authConfig json.RawMessage, hash, action string) (store.Cluster, error) {
+func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluster, authConfig json.RawMessage, hash, leftover, action string) (store.Cluster, error) {
 	var out store.Cluster
 	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
 		cur, err := tx.GetClusterForUpdate(cl.Name)
@@ -152,6 +157,11 @@ func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluste
 		}
 		if out, err = tx.SetClusterLogin(cl.Name, cl.Endpoint, authConfig, hash); err != nil {
 			return err
+		}
+		if leftover != "" {
+			if out, err = tx.SetClusterError(cl.Name, leftover); err != nil {
+				return err
+			}
 		}
 		// The audit row holds the cluster as the API shows it: no auth
 		// config, no material.
@@ -183,10 +193,11 @@ func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster stri
 	if err != nil {
 		return cl, loginErr(err)
 	}
-	if err := s.push(ctx, cl, res.Config); err != nil {
+	leftover, err := s.push(ctx, cl, res.Config)
+	if err != nil {
 		return cl, err
 	}
-	return s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, "argocd-auth")
+	return s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, leftover, "argocd-auth")
 }
 
 // Rotate makes a new token, pushes it to ArgoCD and only then deletes the old
@@ -205,13 +216,14 @@ func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster strin
 	if err != nil {
 		return cl, loginErr(err)
 	}
-	if err := s.push(ctx, cl, res.Config); err != nil {
+	leftover, err := s.push(ctx, cl, res.Config)
+	if err != nil {
 		return cl, err // finish is not called: the old token is still the one in ArgoCD
 	}
 	// ArgoCD has the new token, so the old ones are dead weight. A failure
 	// here must not hide that the rotation worked: save first, report after.
 	finishErr := finish(ctx)
-	out, err := s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, "rotate-token")
+	out, err := s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, leftover, "rotate-token")
 	if err != nil {
 		return out, err
 	}

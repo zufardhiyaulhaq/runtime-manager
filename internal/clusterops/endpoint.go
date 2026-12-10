@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -126,14 +125,8 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 
 	// The new record is live. The row moves to it in every case.
 	state, msg, status := store.OpSucceeded, "endpoint changed", http.StatusOK
-	if err != nil || len(stale) > 0 {
-		state, status = store.OpFailed, http.StatusBadGateway
-		if len(stale) > 0 {
-			msg = fmt.Sprintf("new endpoint is live; old record at %s was not deleted; Applications report a duplicate name until it is gone; send the same PATCH again to finish",
-				strings.Join(stale, ", "))
-		} else {
-			msg = fmt.Sprintf("new endpoint is live; old records could not be checked (%v); Applications report a duplicate name if one is left; send the same PATCH again to finish", err)
-		}
+	if left := clusterlogin.LeftoverMessage(stale, err); left != "" {
+		state, msg, status = store.OpFailed, left, http.StatusBadGateway
 	}
 	var out store.Cluster
 	err = s.Store.InTx(done, func(tx *store.Tx) error {

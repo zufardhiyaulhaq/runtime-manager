@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 const (
@@ -232,4 +234,60 @@ func TestRefreshSkipsWhenLocked(t *testing.T) {
 	unlock()
 	released = true
 	waitFor(t, 5*time.Second, "new CA in ArgoCD", func() bool { return e.caAtArgoCD() == "ca-two" })
+}
+
+func TestRefreshKeepsLeftoverError(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: 50 * time.Millisecond})
+	e.refreshCluster(true)
+	e.start()
+	e.storedHash()
+	const other = "https://10.9.9.9:6443"
+	e.argo.PutCluster(api.Cluster{Name: "c1", Server: other})
+	e.argo.FailClusterDelete(other)
+	if err := e.creds.Put(bg, caRef, []byte("ca-two")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "leftover error", func() bool {
+		return strings.Contains(e.lastError(), "old record at "+other+" was not deleted")
+	})
+	if got := e.lastError(); strings.HasPrefix(got, "credential refresh: ") {
+		t.Errorf("last_error = %q, must not be a refresh error", got)
+	}
+	if e.caAtArgoCD() != "ca-two" {
+		t.Errorf("CA at ArgoCD = %q", e.caAtArgoCD())
+	}
+	want := e.lastError()
+	before := e.checkedAt()
+	waitFor(t, 5*time.Second, "later check", func() bool { return e.checkedAt().After(before) })
+	time.Sleep(200 * time.Millisecond)
+	if got := e.lastError(); got != want {
+		t.Errorf("last_error = %q, want %q kept", got, want)
+	}
+}
+
+func TestRefreshDoesNotOverwriteNewerRow(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: 50 * time.Millisecond})
+	e.refreshCluster(true)
+	m := reconcile.New(e.deps)
+	snap, err := e.store.GetCluster(bg, "c1") // refs_hash is empty here
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = e.store.InTx(bg, func(tx *store.Tx) error {
+		if _, err := tx.SetClusterLogin("c1", snap.Endpoint, snap.AuthConfig, "newer-hash"); err != nil {
+			return err
+		}
+		_, err := tx.SetClusterError("c1", "an error from another flow")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Refresh(bg, nil, snap); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := e.store.GetCluster(bg, "c1")
+	if cur.RefsHash != "newer-hash" || cur.LastError != "an error from another flow" {
+		t.Errorf("row = hash %q, last_error %q; the stale snapshot overwrote it", cur.RefsHash, cur.LastError)
+	}
 }

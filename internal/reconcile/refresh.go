@@ -81,11 +81,14 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 		return m.refreshFailed(ctx, cl, err.Error(), err)
 	}
 	// Same server, so this is one upsert. An ErrCleanup error means ArgoCD
-	// saved the login and no old record of another server exists to delete.
-	_, err = clusterlogin.Push(ctx, c, api.Cluster{Name: cl.Name, Server: cl.Endpoint.Server, Config: res.Config})
+	// saved the login, but old records with the same name at another server
+	// could not be listed or deleted. That is saved as last_error below.
+	stale, err := clusterlogin.Push(ctx, c, api.Cluster{Name: cl.Name, Server: cl.Endpoint.Server, Config: res.Config})
 	if err != nil && !errors.Is(err, clusterlogin.ErrCleanup) {
 		return m.refreshFailed(ctx, cl, "ArgoCD cluster record: "+err.Error(), err)
 	}
+	leftover := clusterlogin.LeftoverMessage(stale, err)
+	var out store.Cluster
 	err = m.d.Store.InTx(ctx, func(tx *store.Tx) error {
 		cur, err := tx.GetClusterForUpdate(cl.Name)
 		if err != nil {
@@ -94,9 +97,15 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 		if cur.RV != cl.RV {
 			return store.ErrConflict
 		}
-		out, err := tx.SetClusterLogin(cl.Name, cl.Endpoint, cl.AuthConfig, res.RefsHash)
-		if err != nil {
+		if out, err = tx.SetClusterLogin(cl.Name, cl.Endpoint, cl.AuthConfig, res.RefsHash); err != nil {
 			return err
+		}
+		if leftover != "" {
+			// Not a refresh error (no prefix): later checks keep it until a
+			// push cleans up the old records.
+			if out, err = tx.SetClusterError(cl.Name, leftover); err != nil {
+				return err
+			}
 		}
 		// The audit row holds the cluster as the API shows it: no auth
 		// config, no material.
@@ -105,22 +114,26 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 	if err != nil {
 		return m.refreshFailed(ctx, cl, "save the new login: "+err.Error(), err)
 	}
-	return m.d.Store.SetClusterRefs(ctx, cl.Name, res.RefsHash, "")
+	if leftover != "" {
+		m.d.Logger.Warn("reconciler: cluster record left behind", "cluster", cl.Name, "err", leftover)
+	}
+	// Mark the check; keep last_error as the transaction left it.
+	_, err = m.d.Store.SetClusterRefsIf(ctx, cl.Name, out.RV, res.RefsHash, "", false)
+	return err
 }
 
 // refreshOK records a check that found nothing to push. It clears last_error
-// only when the refresh wrote it.
+// only when the refresh wrote it. The write is skipped if the row changed since
+// cl was read.
 func (m *Manager) refreshOK(ctx context.Context, cl store.Cluster, hash string) error {
-	lastErr := cl.LastError
-	if strings.HasPrefix(lastErr, errPrefix) {
-		lastErr = ""
-	}
-	return m.d.Store.SetClusterRefs(ctx, cl.Name, hash, lastErr)
+	_, err := m.d.Store.SetClusterRefsIf(ctx, cl.Name, cl.RV, hash, "", strings.HasPrefix(cl.LastError, errPrefix))
+	return err
 }
 
 // refreshFailed keeps the old hash, shows msg on the cluster and returns cause.
+// The write is skipped if the row changed since cl was read.
 func (m *Manager) refreshFailed(ctx context.Context, cl store.Cluster, msg string, cause error) error {
-	if err := m.d.Store.SetClusterRefs(ctx, cl.Name, cl.RefsHash, errPrefix+msg); err != nil {
+	if _, err := m.d.Store.SetClusterRefsIf(ctx, cl.Name, cl.RV, cl.RefsHash, errPrefix+msg, true); err != nil {
 		return errors.Join(cause, err)
 	}
 	return cause

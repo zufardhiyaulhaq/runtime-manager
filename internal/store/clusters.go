@@ -155,6 +155,19 @@ func (s *Store) SetClusterRefs(ctx context.Context, name, refsHash, lastError st
 	return err
 }
 
+// SetClusterRefsIf is SetClusterRefs for a caller that works from a row it read
+// earlier: it writes only if the row still has version rv, and sets last_error
+// only when setError is true. It reports whether the row was written. It does
+// not bump rv.
+func (s *Store) SetClusterRefsIf(ctx context.Context, name string, rv int64, refsHash, lastError string, setError bool) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE clusters SET refs_hash = $3, refs_checked_at = now(), last_error = CASE WHEN $5 THEN $4 ELSE last_error END
+		WHERE name = $1 AND rv = $2`, name, rv, refsHash, lastError, setError)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // SetClusterError records why the last attempt to reach the cluster failed.
 // It does not bump rv.
 func (s *Store) SetClusterError(ctx context.Context, name, msg string) error {

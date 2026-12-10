@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
@@ -66,4 +67,18 @@ func Push(ctx context.Context, c *argocd.Client, next api.Cluster) (stale []stri
 		}
 	}
 	return stale, first
+}
+
+// LeftoverMessage is the cluster's last_error after a Push that saved the new
+// record but left old records of the same name (decision D11). It is empty
+// when nothing was left. Callers keep it on the cluster until a later push
+// cleans up.
+func LeftoverMessage(stale []string, err error) string {
+	switch {
+	case len(stale) > 0:
+		return fmt.Sprintf("new endpoint is live; old record at %s was not deleted; Applications report a duplicate name until it is gone", strings.Join(stale, ", "))
+	case errors.Is(err, ErrCleanup):
+		return fmt.Sprintf("new record is live; old records could not be checked: %v; Applications may report a duplicate name", err)
+	}
+	return ""
 }
