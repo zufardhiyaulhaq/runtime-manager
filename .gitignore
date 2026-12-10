@@ -2,3 +2,4 @@
 /.superpowers/
 *.test
 *.out
+/test/e2e/.work/

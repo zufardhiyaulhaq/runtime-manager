@@ -153,6 +153,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"Version": "v3.0.0+fake"})
 		return
 	}
+	// Like ArgoCD 3.x: a request that may change state must say it is JSON,
+	// even with no body (a CSRF guard).
+	if r.Method != http.MethodGet && r.Header.Get("Content-Type") != "application/json" {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{"message": "Invalid content type"})
+		return
+	}
 	if r.Header.Get("Authorization") != "Bearer "+s.token {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"message": "invalid session"})
 		return

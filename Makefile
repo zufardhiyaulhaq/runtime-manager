@@ -1,4 +1,4 @@
-.PHONY: build generate test vet check e2e ci clean
+.PHONY: build generate test vet check e2e e2e-down ci clean
 
 VERSION ?= dev
 
@@ -19,7 +19,11 @@ check: generate vet test
 	git diff --exit-code
 
 e2e:
-	go test -count=1 -tags e2e -timeout 30m ./test/e2e/...
+	test/e2e/setup.sh
+	go test -count=1 -v -tags e2e -timeout 30m ./test/e2e/...
+
+e2e-down:
+	test/e2e/teardown.sh
 
 ci: check build
 

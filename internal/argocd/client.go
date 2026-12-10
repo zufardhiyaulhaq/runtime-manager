@@ -68,7 +68,9 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.inst.Token)
-	if in != nil {
+	// ArgoCD 3.x refuses a state-changing request without a JSON content
+	// type, even when it has no body.
+	if in != nil || method != http.MethodGet {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.hc.Do(req)
