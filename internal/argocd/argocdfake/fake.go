@@ -37,6 +37,7 @@ type Server struct {
 	calls    map[string]int
 	// Cluster record behaviour.
 	rejectServer     map[string]bool
+	unreachable      map[string]bool
 	failDelete       map[string]int
 	clusterCalls     []string
 	ignoreNameFilter bool
@@ -48,7 +49,7 @@ type Server struct {
 func New(token string) *Server {
 	s := &Server{token: token, apps: map[string]api.Application{}, clusters: map[string]api.Cluster{},
 		projects: map[string]api.AppProject{}, fail: map[string]int{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{},
-		rejectServer: map[string]bool{}, failDelete: map[string]int{}, goneBeforeDelete: map[string]bool{}}
+		rejectServer: map[string]bool{}, unreachable: map[string]bool{}, failDelete: map[string]int{}, goneBeforeDelete: map[string]bool{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -112,6 +113,16 @@ func (s *Server) AcceptServer(server string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.rejectServer, server)
+	delete(s.unreachable, server)
+}
+
+// UnreachableServer makes every create or upsert of a record at server fail
+// the way real ArgoCD does when its version call times out: 504 with
+// ArgoCD's JSON error body. AcceptServer undoes it.
+func (s *Server) UnreachableServer(server string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unreachable[server] = true
 }
 
 // FailClusterDelete makes the next delete of the record at server fail with
@@ -283,6 +294,11 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 		var c api.Cluster
 		_ = json.NewDecoder(r.Body).Decode(&c)
 		// Like ArgoCD: a create or update first reads the server's version.
+		if s.unreachable[c.Server] {
+			msg := "error getting server version: failed to get server version: Get \"" + c.Server + "/version?timeout=32s\": dial tcp: i/o timeout (fake)"
+			writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": msg, "code": 4, "message": msg})
+			return
+		}
 		if s.rejectServer[c.Server] {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "failed to get server version: dial tcp: connect: connection refused (fake)"})
 			return

@@ -20,6 +20,10 @@ var (
 	ErrNotFound     = errors.New("argocd: not found")
 	ErrUnauthorized = errors.New("argocd: unauthorized")
 	ErrUnavailable  = errors.New("argocd: unavailable")
+	// ErrTargetUnreachable means ArgoCD answered, but could not reach the
+	// target cluster's API server (a cluster create or update). It is a
+	// problem of that one cluster, not of ArgoCD.
+	ErrTargetUnreachable = errors.New("argocd: target cluster unreachable")
 )
 
 // Error carries ArgoCD's status and message.
@@ -27,6 +31,9 @@ type Error struct {
 	Status  int
 	Message string
 	kind    error
+	// argoBody is true when the body was ArgoCD's JSON error, not the text
+	// of a proxy in front of it.
+	argoBody bool
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("argocd: %d: %s", e.Status, e.Message) }
@@ -80,7 +87,8 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if resp.StatusCode >= 300 {
-		e := &Error{Status: resp.StatusCode, Message: message(raw)}
+		msg, argoBody := message(raw)
+		e := &Error{Status: resp.StatusCode, Message: msg, argoBody: argoBody}
 		switch {
 		case resp.StatusCode == http.StatusNotFound:
 			e.kind = ErrNotFound
@@ -97,20 +105,21 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 	return nil
 }
 
-func message(raw []byte) string {
+// message reads ArgoCD's JSON error. ok is false when the body is not one.
+func message(raw []byte) (msg string, ok bool) {
 	var m struct {
 		Message string `json:"message"`
 		Error   string `json:"error"`
 	}
 	if json.Unmarshal(raw, &m) == nil {
 		if m.Message != "" {
-			return m.Message
+			return m.Message, true
 		}
 		if m.Error != "" {
-			return m.Error
+			return m.Error, true
 		}
 	}
-	return strings.TrimSpace(string(raw))
+	return strings.TrimSpace(string(raw)), false
 }
 
 // Version returns ArgoCD's version string; it also proves the token works.
@@ -168,6 +177,12 @@ func (c *Client) CreateCluster(ctx context.Context, cl api.Cluster, upsert bool)
 	}
 	var out api.Cluster
 	err := c.do(ctx, http.MethodPost, "/api/v1/clusters", q, cl, &out)
+	// ArgoCD answers 504 with its own error body when the target's version
+	// call times out. That is this cluster's problem, not ArgoCD's.
+	var ae *Error
+	if errors.As(err, &ae) && ae.Status == http.StatusGatewayTimeout && ae.argoBody {
+		ae.kind = ErrTargetUnreachable
+	}
 	return out, err
 }
 

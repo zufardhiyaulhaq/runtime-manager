@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
@@ -289,5 +290,43 @@ func TestRefreshDoesNotOverwriteNewerRow(t *testing.T) {
 	cur, _ := e.store.GetCluster(bg, "c1")
 	if cur.RefsHash != "newer-hash" || cur.LastError != "an error from another flow" {
 		t.Errorf("row = hash %q, last_error %q; the stale snapshot overwrote it", cur.RefsHash, cur.LastError)
+	}
+}
+
+// ArgoCD answers 504 with its own error body when it cannot reach a target
+// while saving a cluster record. That is one cluster's problem: the refresh
+// shows it on that cluster, and the worker goes on with the other clusters.
+func TestRefreshUnreachableTargetIsPerCluster(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: 50 * time.Millisecond})
+	e.refreshCluster(true)
+	storetest.Exec(t, e.store, `INSERT INTO clusters (name, argocd_instance, auth_strategy, state, labels) VALUES ('c2', 'a1', 'serviceaccount-token', 'READY', '{}')`)
+	e.addon("a", "cascade")
+	e.put("a", nil)
+	e.start()
+	e.storedHash()
+	waitFor(t, 5*time.Second, "c1-a applied", func() bool { _, ok := e.app("c1-a"); return ok })
+	e.healthy("c1-a")
+	waitFor(t, 5*time.Second, "c1 a READY", func() bool {
+		a, _ := e.store.GetInstance(bg, "c1", "a")
+		return a.State == store.StateReady
+	})
+
+	e.argo.UnreachableServer("https://10.0.0.10:6443")
+	if err := e.creds.Put(bg, caRef, []byte("ca-two")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "c1 last_error from the refresh", func() bool {
+		msg := e.lastError()
+		return strings.HasPrefix(msg, "credential refresh: ") && strings.Contains(msg, "server version")
+	})
+	// The worker still runs: an install on c2 after the failure is applied.
+	_, _, _, err := e.svc.Put(bg, admin, "c2", "a", instances.PutRequest{Addon: "a"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "c2-a applied", func() bool { _, ok := e.app("c2-a"); return ok })
+	// And ArgoCD was not treated as down: c1's instance kept its state.
+	if a, _ := e.store.GetInstance(bg, "c1", "a"); a.State != store.StateReady || a.Health == "Unknown" {
+		t.Fatalf("c1 a = %s/%s, want READY and not Unknown", a.State, a.Health)
 	}
 }

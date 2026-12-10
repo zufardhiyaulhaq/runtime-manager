@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
@@ -208,5 +209,30 @@ func TestDeleteClusterEscapesColon(t *testing.T) {
 	}
 	if len(f.Clusters()) != 0 {
 		t.Fatalf("record not deleted: %v", f.Clusters())
+	}
+}
+
+// A 504 with ArgoCD's JSON body on a cluster create means ArgoCD could not
+// reach the target, not that ArgoCD is down.
+func TestCreateClusterUnreachableTarget(t *testing.T) {
+	c, f := client(t, "fake-token")
+	f.UnreachableServer("https://10.255.255.1:6443")
+	_, err := c.CreateCluster(ctx, api.Cluster{Name: "c1", Server: "https://10.255.255.1:6443"}, false)
+	if !errors.Is(err, argocd.ErrTargetUnreachable) || errors.Is(err, argocd.ErrUnavailable) {
+		t.Fatalf("err = %v, want ErrTargetUnreachable and not ErrUnavailable", err)
+	}
+	if len(f.Clusters()) != 0 {
+		t.Fatalf("a record was saved: %v", f.Clusters())
+	}
+	// A 504 without ArgoCD's body comes from a proxy: ArgoCD itself is not
+	// reachable.
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "upstream request timeout", http.StatusGatewayTimeout)
+	}))
+	t.Cleanup(proxy.Close)
+	pc := argocd.New(adapter.ArgoCDInstance{Name: "a1", URL: proxy.URL, Token: "fake-token"}, http.DefaultClient)
+	_, err = pc.CreateCluster(ctx, api.Cluster{Name: "c1", Server: "https://10.0.0.10:6443"}, false)
+	if !errors.Is(err, argocd.ErrUnavailable) || errors.Is(err, argocd.ErrTargetUnreachable) {
+		t.Fatalf("proxy 504: err = %v, want ErrUnavailable", err)
 	}
 }
