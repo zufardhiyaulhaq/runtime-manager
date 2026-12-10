@@ -1,0 +1,247 @@
+package reconcile
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"time"
+
+	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/onboard"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	api "github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+)
+
+// pass reconciles every READY cluster of one ArgoCD instance.
+func (m *Manager) pass(ctx context.Context, name string) error {
+	inst, err := m.d.Registry.Get(ctx, name)
+	if err != nil {
+		return err
+	}
+	c := m.d.NewArgoCD(inst)
+	clusters, err := m.d.Store.ClustersOf(ctx, name)
+	if err != nil {
+		return err
+	}
+	repos, err := m.d.Store.CatalogRepoURLs(ctx)
+	if err != nil {
+		return err
+	}
+	var ready []string
+	for _, cl := range clusters {
+		if cl.State == store.ClusterReady {
+			ready = append(ready, cl.Name)
+		}
+	}
+	for _, cl := range clusters {
+		if cl.State != store.ClusterReady {
+			continue
+		}
+		if err := m.cluster(ctx, c, inst, cl, repos); err != nil {
+			if errors.Is(err, argocd.ErrUnavailable) || errors.Is(err, argocd.ErrUnauthorized) {
+				_ = m.d.Store.SetInstancesUnknown(ctx, ready)
+				return err
+			}
+			m.d.Logger.Warn("reconciler: cluster", "cluster", cl.Name, "err", err)
+		}
+	}
+	return nil
+}
+
+func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, repos []string) error {
+	now := m.d.Now()
+	if cl.K8sVersion == "" || cl.K8sCheckedAt == nil || now.Sub(*cl.K8sCheckedAt) >= time.Hour {
+		rec, err := c.GetCluster(ctx, cl.Name)
+		switch {
+		case err == nil && rec.Info.ServerVersion != "":
+			if err := m.d.Store.SetK8sVersion(ctx, cl.Name, rec.Info.ServerVersion); err != nil {
+				return err
+			}
+			cl.K8sVersion = rec.Info.ServerVersion
+		case err != nil && !errors.Is(err, argocd.ErrNotFound):
+			return err
+		}
+	}
+	want := onboard.Project(cl.Name, repos)
+	got, err := c.GetProject(ctx, want.Metadata.Name)
+	if errors.Is(err, argocd.ErrNotFound) || (err == nil && !sameJSON(got.Spec, want.Spec)) {
+		if _, err := c.UpsertProject(ctx, want); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	list, err := m.d.Store.ClusterInstances(ctx, cl.Name)
+	if err != nil {
+		return err
+	}
+	healthy := map[string]bool{}
+	for _, i := range list {
+		if i.Desired && i.Health == "Healthy" {
+			healthy[i.Addon] = true
+		}
+	}
+	for _, i := range list {
+		if i.ManagementMode != "MANAGED" {
+			continue
+		}
+		if err := m.instance(ctx, c, inst, cl, i, healthy); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *Manager) instance(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, healthy map[string]bool) error {
+	op, err := m.d.Store.RunningOperation(ctx, cl.Name, i.Instance)
+	if err != nil {
+		return err
+	}
+	if op != nil && op.TargetGeneration != i.Generation {
+		op = nil // an older operation; SupersedeRunning normally ends it
+	}
+	project := onboard.ProjectName(cl.Name)
+	appName := cl.Name + "-" + i.Instance
+	if !i.Desired {
+		return m.uninstall(ctx, c, inst, cl, i, op, appName, project)
+	}
+	desired, ad, ver, err := m.d.Instances.Desired(ctx, cl, i, inst.Namespace)
+	if err != nil {
+		_ = m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, store.InstanceStatus{State: i.State, Health: i.Health, LastError: err.Error(), Warnings: i.Warnings})
+		return m.progress(ctx, op, err.Error(), "")
+	}
+	for _, dep := range ad.DependsOn {
+		if !healthy[dep] {
+			_ = m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, store.InstanceStatus{State: store.StatePending, Health: i.Health, Warnings: i.Warnings})
+			return m.progress(ctx, op, "waiting for "+dep+" to be healthy", "")
+		}
+	}
+	live, err := c.GetApplication(ctx, appName, inst.Namespace, project)
+	switch {
+	case errors.Is(err, argocd.ErrNotFound):
+		if _, err := c.UpsertApplication(ctx, desired); err != nil {
+			return err
+		}
+		live = desired
+		live.Status = api.ApplicationStatus{}
+	case err != nil:
+		return err
+	case differs(desired, live):
+		if _, err := c.UpsertApplication(ctx, desired); err != nil {
+			return err
+		}
+	}
+	st := live.Status
+	applied := st.Sync.Status == "Synced" && st.Health.Status == "Healthy" && sameJSON(st.Sync.ComparedTo.Source, desired.Spec.Source)
+	if st.Health.Status == "Healthy" {
+		healthy[i.Addon] = true
+	}
+	status := store.InstanceStatus{State: store.StateApplying, Health: st.Health.Status, LastError: argoMessage(st), Warnings: []string{}}
+	if applied {
+		status.State, status.ObservedGeneration, status.LastError = store.StateReady, i.Generation, ""
+	}
+	if cl.K8sVersion != "" && !instances.Fits(ver, cl.K8sVersion) {
+		status.Warnings = []string{"incompatible"}
+	}
+	if err := m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, status); err != nil {
+		return err
+	}
+	if op == nil {
+		return nil
+	}
+	if applied {
+		return m.d.Store.FinishOperation(ctx, op.ID, store.OpSucceeded, "synced and healthy")
+	}
+	return m.progress(ctx, op, fmt.Sprintf("sync %s, health %s", orDash(st.Sync.Status), orDash(st.Health.Status)), argoMessage(st))
+}
+
+// uninstall deletes the Application of a disabled instance, but only while an
+// uninstall Operation runs: an Application is never deleted otherwise.
+func (m *Manager) uninstall(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation, appName, project string) error {
+	if op == nil || op.Kind != "uninstall" {
+		return m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, store.InstanceStatus{State: store.StateDisabled, Warnings: []string{}})
+	}
+	_, err := c.GetApplication(ctx, appName, inst.Namespace, project)
+	if errors.Is(err, argocd.ErrNotFound) {
+		if err := m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, store.InstanceStatus{State: store.StateDisabled, ObservedGeneration: i.Generation, Warnings: []string{}}); err != nil {
+			return err
+		}
+		return m.d.Store.FinishOperation(ctx, op.ID, store.OpSucceeded, "uninstalled")
+	}
+	if err != nil {
+		return err
+	}
+	ad, err := m.d.Store.GetAddon(ctx, i.Addon)
+	if err != nil {
+		return err
+	}
+	if err := c.DeleteApplication(ctx, appName, inst.Namespace, project, ad.UninstallPolicy != "orphan"); err != nil && !errors.Is(err, argocd.ErrNotFound) {
+		return err
+	}
+	return m.progress(ctx, op, "deleting the Application", "")
+}
+
+// progress sets a running operation's message, or fails it after the timeout.
+func (m *Manager) progress(ctx context.Context, op *store.Operation, msg, cause string) error {
+	if op == nil {
+		return nil
+	}
+	if m.d.Now().Sub(op.CreatedAt) > m.d.Config.OperationTimeout {
+		final := fmt.Sprintf("timed out after %s: %s", m.d.Config.OperationTimeout, msg)
+		if cause != "" {
+			final += ": " + cause
+		}
+		return m.d.Store.FinishOperation(ctx, op.ID, store.OpFailed, final)
+	}
+	return m.d.Store.SetOperationMessage(ctx, op.ID, msg)
+}
+
+func argoMessage(st api.ApplicationStatus) string {
+	if st.Health.Message != "" {
+		return st.Health.Message
+	}
+	if st.OperationState != nil && st.OperationState.Phase != "Succeeded" {
+		return st.OperationState.Message
+	}
+	return ""
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// differs compares the fields the driver sets: the spec, and our labels and
+// annotations. Other metadata on the live object is left alone.
+func differs(desired, live api.Application) bool {
+	if !sameJSON(desired.Spec, live.Spec) {
+		return true
+	}
+	for k, v := range desired.Metadata.Labels {
+		if live.Metadata.Labels[k] != v {
+			return true
+		}
+	}
+	for k, v := range desired.Metadata.Annotations {
+		if live.Metadata.Annotations[k] != v {
+			return true
+		}
+	}
+	return false
+}
+
+// sameJSON compares two values after a JSON round trip (so 2 == 2.0).
+func sameJSON(a, b any) bool {
+	var x, y any
+	ab, _ := json.Marshal(a)
+	bb, _ := json.Marshal(b)
+	_ = json.Unmarshal(ab, &x)
+	_ = json.Unmarshal(bb, &y)
+	return reflect.DeepEqual(x, y)
+}

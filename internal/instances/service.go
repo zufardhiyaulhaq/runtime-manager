@@ -419,3 +419,44 @@ func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, name
 	}
 	return &op, nil
 }
+
+// Desired builds the Application an existing instance row should have. It
+// applies no write rules: the row was accepted when it was written. Overlay
+// or catalog changes since then show up here.
+func (s *Service) Desired(ctx context.Context, cl store.Cluster, i store.Instance, appNS string) (argocd.Application, store.Addon, store.AddonVersion, error) {
+	ad, err := s.Store.GetAddon(ctx, i.Addon)
+	if err != nil {
+		return argocd.Application{}, ad, store.AddonVersion{}, err
+	}
+	ver, err := s.Store.GetAddonVersion(ctx, i.Addon, i.Version)
+	if err != nil {
+		return argocd.Application{}, ad, ver, fmt.Errorf("version %s of %s: %w", i.Version, i.Addon, err)
+	}
+	sch, err := values.CompileSchema(ver.ValuesSchema)
+	if err != nil {
+		return argocd.Application{}, ad, ver, err
+	}
+	overlays, err := s.Store.AllOverlays(ctx, ad.Name)
+	if err != nil {
+		return argocd.Application{}, ad, ver, err
+	}
+	var layers []values.Overlay
+	for _, o := range overlays {
+		if ok, err := values.Matches(o.Selector, cl.Labels); err == nil && ok {
+			layers = append(layers, values.Overlay{Name: o.Name, Priority: o.Priority, Values: o.Values})
+		}
+	}
+	final, err := values.Build(values.BuildInput{
+		Defaults: ver.DefaultValues, Overlays: layers, Instance: i.Values, Schema: sch,
+		Vars: values.Vars{Cluster: values.ClusterVars{Name: cl.Name, Env: cl.Env, Provider: cl.Provider, Labels: cl.Labels}, Instance: i.Instance, Namespace: i.Namespace},
+	})
+	if err != nil {
+		return argocd.Application{}, ad, ver, err
+	}
+	drv, ok := s.Drivers[ad.Type]
+	if !ok {
+		return argocd.Application{}, ad, ver, fmt.Errorf("addon type %q has no driver", ad.Type)
+	}
+	app, err := drv.Application(DriverInput(cl, i.Instance, i.Namespace, appNS, ver, final, i.Generation))
+	return app, ad, ver, err
+}

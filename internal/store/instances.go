@@ -120,3 +120,9 @@ func (s *Store) SetInstanceStatus(ctx context.Context, cluster, name string, st 
 		cluster, name, st.State, st.Health, st.LastError, st.ObservedGeneration, st.Warnings)
 	return err
 }
+
+// SetInstancesUnknown marks the enabled instances of clusters UNKNOWN.
+func (s *Store) SetInstancesUnknown(ctx context.Context, clusters []string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE instances SET state = 'UNKNOWN' WHERE cluster = ANY($1) AND desired AND state <> 'UNKNOWN'`, clusters)
+	return err
+}

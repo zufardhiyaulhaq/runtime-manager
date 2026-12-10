@@ -1,0 +1,404 @@
+package reconcile_test
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd/argocdfake"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/config"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/metrics"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/reconcile"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/registry"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store/storetest"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/authz/roles"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/credential/db"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/driver/argocdhelm"
+	api "github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+)
+
+var bg = context.Background()
+
+var admin = adapter.Principal{Subject: "test", Groups: []string{"admins"}}
+
+type env struct {
+	t     *testing.T
+	store *store.Store
+	argo  *argocdfake.Server
+	svc   *instances.Service
+	deps  reconcile.Deps
+}
+
+func newEnv(t *testing.T, cfg config.Reconcile) *env {
+	t.Helper()
+	st := storetest.New(t)
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	creds, err := db.New(st.Pool(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argo := argocdfake.New("argo-token")
+	t.Cleanup(argo.Close)
+	if err := creds.Put(bg, registry.TokenRef("a1"), []byte("argo-token")); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, st, `INSERT INTO argocd_instances (name, url, token_ref) VALUES ('a1', $1, $2)`, argo.URL(), registry.TokenRef("a1"))
+	storetest.Exec(t, st, `INSERT INTO clusters (name, argocd_instance, auth_strategy, state, labels) VALUES ('c1', 'a1', 'serviceaccount-token', 'READY', '{"env":"prod"}')`)
+	drivers := map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}
+	svc := &instances.Service{Store: st, Drivers: drivers, Authorizer: roles.New([]string{"admins"}, nil, nil)}
+	if cfg.Interval == 0 {
+		cfg.Interval = 100 * time.Millisecond
+	}
+	if cfg.OperationTimeout == 0 {
+		cfg.OperationTimeout = time.Minute
+	}
+	if cfg.MaxBackoff == 0 {
+		cfg.MaxBackoff = 200 * time.Millisecond
+	}
+	e := &env{t: t, store: st, argo: argo, svc: svc}
+	e.deps = reconcile.Deps{
+		Store: st, Registry: registry.NewBuiltin(st, creds), Instances: svc,
+		NewArgoCD: func(i adapter.ArgoCDInstance) *argocd.Client { return argocd.New(i, http.DefaultClient) },
+		Config:    cfg, Metrics: metrics.New(prometheus.NewRegistry()),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), LeaderRetry: 100 * time.Millisecond,
+	}
+	return e
+}
+
+// addon creates an addon with one default version.
+func (e *env) addon(name, policy string, dependsOn ...string) {
+	e.t.Helper()
+	err := e.store.InTx(bg, func(tx *store.Tx) error {
+		if _, err := tx.CreateAddon(store.Addon{Name: name, TargetNamespace: name, UninstallPolicy: policy, DependsOn: dependsOn}); err != nil {
+			return err
+		}
+		_, err := tx.CreateAddonVersion(store.AddonVersion{Addon: name, Version: "1.0.0", Status: "default",
+			Artifact: store.Artifact{RepoURL: "https://charts.example.com", Chart: name, TargetRevision: "1.0.0"}})
+		return err
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) put(name string, vals map[string]any) *store.Operation {
+	e.t.Helper()
+	var ifMatch *int64
+	if cur, err := e.store.GetInstance(bg, "c1", name); err == nil {
+		ifMatch = &cur.RV
+	}
+	_, op, _, err := e.svc.Put(bg, admin, "c1", name, instances.PutRequest{Addon: name, Values: vals}, ifMatch)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return op
+}
+
+func (e *env) start() *reconcile.Manager {
+	e.t.Helper()
+	m := reconcile.New(e.deps)
+	ctx, cancel := context.WithCancel(bg)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); _ = m.Run(ctx) }()
+	e.t.Cleanup(func() { cancel(); wg.Wait() })
+	return m
+}
+
+func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func (e *env) app(name string) (api.Application, bool) {
+	a, ok := e.argo.Apps()[name]
+	return a, ok
+}
+
+// healthy makes ArgoCD report the app as synced to its current source.
+func (e *env) healthy(name string) {
+	a, _ := e.app(name)
+	e.argo.SetStatus(name, api.ApplicationStatus{
+		Sync:   api.SyncStatus{Status: "Synced", ComparedTo: api.ComparedTo{Source: a.Spec.Source}},
+		Health: api.HealthStatus{Status: "Healthy"},
+	})
+}
+
+func (e *env) op(id string) store.Operation {
+	o, err := e.store.GetOperation(bg, id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return o
+}
+
+func TestOnlyOneLeader(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	m1 := reconcile.New(e.deps)
+	m2 := reconcile.New(e.deps)
+	ctx1, cancel1 := context.WithCancel(bg)
+	ctx2, cancel2 := context.WithCancel(bg)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); _ = m1.Run(ctx1) }()
+	go func() { defer wg.Done(); _ = m2.Run(ctx2) }()
+	defer func() { cancel2(); wg.Wait() }()
+	waitFor(t, 5*time.Second, "a leader", func() bool { return m1.IsLeader() || m2.IsLeader() })
+	time.Sleep(300 * time.Millisecond)
+	if m1.IsLeader() && m2.IsLeader() {
+		t.Fatal("two leaders")
+	}
+	if !m1.IsLeader() {
+		m1, m2 = m2, m1
+		cancel1, cancel2 = cancel2, cancel1
+	}
+	cancel1()
+	waitFor(t, 10*time.Second, "the other manager to lead", m2.IsLeader)
+}
+
+func TestNotifyWakesWorker(t *testing.T) {
+	e := newEnv(t, config.Reconcile{Interval: time.Hour})
+	e.addon("a", "cascade")
+	m := e.start()
+	waitFor(t, 5*time.Second, "leader", m.IsLeader)
+	time.Sleep(300 * time.Millisecond) // let the first pass finish
+	e.put("a", nil)
+	waitFor(t, 2*time.Second, "application c1-a", func() bool { _, ok := e.app("c1-a"); return ok })
+	if _, ok := e.argo.Projects()["addons-c1"]; !ok {
+		t.Error("project addons-c1 not created")
+	}
+}
+
+func TestInstallSucceeds(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	e.addon("a", "cascade")
+	op := e.put("a", map[string]any{"replicas": 2})
+	e.start()
+	waitFor(t, 3*time.Second, "application", func() bool { _, ok := e.app("c1-a"); return ok })
+	a, _ := e.app("c1-a")
+	if a.Spec.Destination.Name != "c1" || a.Spec.Source.Helm.ValuesObject["replicas"] != float64(2) {
+		t.Errorf("app spec = %+v", a.Spec)
+	}
+	e.healthy("c1-a")
+	waitFor(t, 3*time.Second, "SUCCEEDED", func() bool { return e.op(op.ID).State == store.OpSucceeded })
+	i, _ := e.store.GetInstance(bg, "c1", "a")
+	if i.ObservedGeneration != 1 || i.State != store.StateReady || i.Health != "Healthy" {
+		t.Errorf("instance = %+v", i)
+	}
+}
+
+func TestNoEarlySuccessOnStaleComparedTo(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	e.addon("a", "cascade")
+	op := e.put("a", nil)
+	e.start()
+	waitFor(t, 3*time.Second, "application", func() bool { _, ok := e.app("c1-a"); return ok })
+	a, _ := e.app("c1-a")
+	old := a.Spec.Source
+	old.TargetRevision = "0.9.0"
+	e.argo.SetStatus("c1-a", api.ApplicationStatus{Sync: api.SyncStatus{Status: "Synced", ComparedTo: api.ComparedTo{Source: old}}, Health: api.HealthStatus{Status: "Healthy"}})
+	time.Sleep(600 * time.Millisecond)
+	if s := e.op(op.ID).State; s != store.OpRunning {
+		t.Fatalf("op state = %s, want RUNNING", s)
+	}
+	if i, _ := e.store.GetInstance(bg, "c1", "a"); i.State == store.StateReady {
+		t.Error("instance READY on a stale comparison")
+	}
+}
+
+func TestWaitsForDependency(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	e.addon("a", "cascade")
+	e.addon("b", "cascade", "a")
+	e.put("a", nil)
+	opB := e.put("b", nil)
+	e.start()
+	waitFor(t, 3*time.Second, "c1-a", func() bool { _, ok := e.app("c1-a"); return ok })
+	e.argo.SetStatus("c1-a", api.ApplicationStatus{Health: api.HealthStatus{Status: "Progressing"}})
+	time.Sleep(400 * time.Millisecond)
+	if _, ok := e.app("c1-b"); ok {
+		t.Fatal("c1-b created before a is healthy")
+	}
+	if msg := e.op(opB.ID).Message; !strings.Contains(msg, "waiting for a") {
+		t.Errorf("op message = %q", msg)
+	}
+	e.healthy("c1-a")
+	waitFor(t, 3*time.Second, "c1-b", func() bool { _, ok := e.app("c1-b"); return ok })
+}
+
+func TestOperationTimeout(t *testing.T) {
+	e := newEnv(t, config.Reconcile{OperationTimeout: time.Second})
+	e.addon("a", "cascade")
+	op := e.put("a", nil)
+	e.start()
+	waitFor(t, 3*time.Second, "application", func() bool { _, ok := e.app("c1-a"); return ok })
+	e.argo.SetStatus("c1-a", api.ApplicationStatus{Health: api.HealthStatus{Status: "Degraded", Message: "image pull failed"}})
+	waitFor(t, 5*time.Second, "FAILED", func() bool { return e.op(op.ID).State == store.OpFailed })
+	if msg := e.op(op.ID).Message; !strings.Contains(msg, "image pull failed") {
+		t.Errorf("message = %q", msg)
+	}
+}
+
+func TestDriftRewritesApplication(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	e.addon("a", "cascade")
+	e.put("a", map[string]any{"replicas": 2})
+	e.start()
+	waitFor(t, 3*time.Second, "application", func() bool { _, ok := e.app("c1-a"); return ok })
+	a, _ := e.app("c1-a")
+	a.Spec.Source.Helm.ValuesObject = map[string]any{"replicas": float64(9)}
+	e.argo.PutApp(a)
+	waitFor(t, 3*time.Second, "values restored", func() bool {
+		a, _ := e.app("c1-a")
+		return a.Spec.Source.Helm.ValuesObject["replicas"] == float64(2)
+	})
+}
+
+func TestUninstallCascadeAndOrphan(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	e.addon("a", "cascade")
+	e.addon("o", "orphan")
+	e.put("a", nil)
+	e.put("o", nil)
+	e.start()
+	waitFor(t, 3*time.Second, "apps", func() bool { return len(e.argo.Apps()) == 2 })
+	var ops []*store.Operation
+	for _, n := range []string{"a", "o"} {
+		i, _ := e.store.GetInstance(bg, "c1", n)
+		op, err := e.svc.Delete(bg, admin, "c1", n, i.RV)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ops = append(ops, op)
+	}
+	waitFor(t, 3*time.Second, "both deleted", func() bool { return len(e.argo.Apps()) == 0 })
+	want := map[string]bool{"c1-a": true, "c1-o": false}
+	for _, d := range e.argo.Deletes() {
+		if want[d.Name] != d.Cascade {
+			t.Errorf("delete %s cascade = %v", d.Name, d.Cascade)
+		}
+	}
+	for _, op := range ops {
+		waitFor(t, 3*time.Second, "uninstall SUCCEEDED", func() bool { return e.op(op.ID).State == store.OpSucceeded })
+	}
+	i, _ := e.store.GetInstance(bg, "c1", "a")
+	if i.State != store.StateDisabled || i.Desired {
+		t.Errorf("instance = %+v", i)
+	}
+}
+
+func TestNeverDeletesUnknownApp(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	e.argo.PutApp(api.Application{Metadata: api.ObjectMeta{Name: "c1-stray", Namespace: "argocd"}, Spec: api.ApplicationSpec{Project: "addons-c1"}})
+	e.start()
+	time.Sleep(500 * time.Millisecond)
+	if _, ok := e.app("c1-stray"); !ok || len(e.argo.Deletes()) != 0 {
+		t.Errorf("stray app touched; deletes = %v", e.argo.Deletes())
+	}
+}
+
+func TestArgoCDDownMarksUnknown(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	e.addon("a", "cascade")
+	e.put("a", nil)
+	e.start()
+	waitFor(t, 3*time.Second, "application", func() bool { _, ok := e.app("c1-a"); return ok })
+	e.argo.Close()
+	waitFor(t, 3*time.Second, "UNKNOWN", func() bool {
+		i, _ := e.store.GetInstance(bg, "c1", "a")
+		return i.State == store.StateUnknown
+	})
+	e.addon("b", "cascade")
+	_, _, _, err := e.svc.Put(bg, admin, "c1", "b", instances.PutRequest{Addon: "b"}, nil)
+	if err != nil {
+		t.Fatalf("write while ArgoCD is down: %v", err)
+	}
+}
+
+func TestBackoffCapped(t *testing.T) {
+	max := 5 * time.Minute
+	prev := time.Duration(0)
+	for n := 0; n < 20; n++ {
+		d := reconcile.Backoff(n, max)
+		if d > max || d < prev {
+			t.Fatalf("backoff(%d) = %s", n, d)
+		}
+		prev = d
+	}
+	if reconcile.Backoff(19, max) != max {
+		t.Errorf("backoff does not reach the max")
+	}
+}
+
+func TestIncompatibleWarning(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	e.addon("a", "cascade")
+	e.put("a", nil)
+	err := e.store.InTx(bg, func(tx *store.Tx) error {
+		v, err := e.store.GetAddonVersion(bg, "a", "1.0.0")
+		if err != nil {
+			return err
+		}
+		v.K8sMin = "1.30"
+		_, err = tx.UpdateAddonVersion(v, v.RV)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	waitFor(t, 3*time.Second, "argocd cluster record", func() bool { return true })
+	e.argo.SetClusterInfo("c1", api.ClusterInfo{ServerVersion: "1.28", ConnectionState: api.ConnectionState{Status: "Successful"}})
+	waitFor(t, 3*time.Second, "incompatible warning", func() bool {
+		i, _ := e.store.GetInstance(bg, "c1", "a")
+		b, _ := json.Marshal(i.Warnings)
+		return strings.Contains(string(b), "incompatible")
+	})
+	if c, _ := e.store.GetCluster(bg, "c1"); c.K8sVersion != "1.28" {
+		t.Errorf("k8s_version = %q", c.K8sVersion)
+	}
+}
+
+func TestPurgeOldOperations(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	storetest.Exec(t, e.store, `INSERT INTO operations (kind, cluster, state, finished_at, created_at) VALUES
+		('install', 'c1', 'SUCCEEDED', now() - interval '91 days', now() - interval '91 days'),
+		('install', 'c1', 'FAILED', now() - interval '89 days', now() - interval '89 days'),
+		('install', 'c1', 'RUNNING', NULL, now() - interval '200 days')`)
+	m := reconcile.New(e.deps)
+	if err := m.Housekeep(bg); err != nil {
+		t.Fatal(err)
+	}
+	var states []string
+	rows, _ := e.store.Pool().Query(bg, `SELECT state FROM operations ORDER BY state`)
+	for rows.Next() {
+		var s string
+		_ = rows.Scan(&s)
+		states = append(states, s)
+	}
+	rows.Close()
+	if strings.Join(states, ",") != "FAILED,RUNNING" {
+		t.Errorf("left = %v", states)
+	}
+}

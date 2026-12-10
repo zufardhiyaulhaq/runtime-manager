@@ -1,0 +1,263 @@
+// Package reconcile turns desired state in Postgres into ArgoCD objects and
+// reads their status back. One replica leads (a Postgres advisory lock) and
+// runs one worker per ArgoCD instance. It is level-triggered: LISTEN/NOTIFY
+// wakes workers early, a timer wakes them anyway.
+package reconcile
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/config"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/metrics"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+)
+
+// Deps are the reconciler's dependencies.
+type Deps struct {
+	Store       *store.Store
+	Registry    adapter.ArgoCDRegistry
+	Instances   *instances.Service
+	NewArgoCD   func(adapter.ArgoCDInstance) *argocd.Client
+	Config      config.Reconcile
+	Metrics     *metrics.M
+	Logger      *slog.Logger
+	Now         func() time.Time
+	LeaderRetry time.Duration
+}
+
+// Manager runs the reconciler while it holds the leader lock.
+type Manager struct {
+	d      Deps
+	leader atomic.Bool
+}
+
+// New returns a Manager.
+func New(d Deps) *Manager {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	if d.Logger == nil {
+		d.Logger = slog.Default()
+	}
+	if d.LeaderRetry == 0 {
+		d.LeaderRetry = 5 * time.Second
+	}
+	return &Manager{d: d}
+}
+
+// IsLeader reports whether this replica runs the workers now.
+func (m *Manager) IsLeader() bool { return m.leader.Load() }
+
+// Run blocks until ctx ends, trying to lead every LeaderRetry.
+func (m *Manager) Run(ctx context.Context) error {
+	for {
+		if err := m.tryLead(ctx); err != nil && ctx.Err() == nil {
+			m.d.Logger.Warn("reconciler: leadership ended", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(m.d.LeaderRetry):
+		}
+	}
+}
+
+// tryLead holds a session-level advisory lock on a dedicated connection. The
+// lock key includes the schema, so stores in separate schemas do not share it.
+// Closing the connection releases the lock.
+func (m *Manager) tryLead(ctx context.Context) error {
+	conn, err := pgx.ConnectConfig(ctx, m.d.Store.ConnConfig())
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.Background())
+	var got bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext('addon-manager/' || current_schema()))`).Scan(&got); err != nil {
+		return err
+	}
+	if !got {
+		return nil
+	}
+	if _, err := conn.Exec(ctx, `LISTEN addon_manager`); err != nil {
+		return err
+	}
+	m.leader.Store(true)
+	defer m.leader.Store(false)
+	m.d.Logger.Info("reconciler: leading")
+	return m.lead(ctx, conn)
+}
+
+type worker struct {
+	wake   chan struct{}
+	cancel context.CancelFunc
+}
+
+func (w *worker) poke() {
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
+	lctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer func() { cancel(); wg.Wait() }()
+
+	notes := make(chan string, 64)
+	lost := make(chan error, 1)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			n, err := conn.WaitForNotification(lctx)
+			if err != nil {
+				if lctx.Err() == nil {
+					lost <- err
+				}
+				return
+			}
+			select {
+			case notes <- n.Payload:
+			default: // a full queue already holds a wake-up
+			}
+		}
+	}()
+
+	workers := map[string]*worker{}
+	syncWorkers := func() {
+		list, err := m.d.Registry.List(lctx)
+		if err != nil {
+			m.d.Logger.Warn("reconciler: list ArgoCD instances", "err", err)
+			return
+		}
+		seen := map[string]bool{}
+		for _, inst := range list {
+			seen[inst.Name] = true
+			if _, ok := workers[inst.Name]; ok {
+				continue
+			}
+			wctx, wcancel := context.WithCancel(lctx)
+			w := &worker{wake: make(chan struct{}, 1), cancel: wcancel}
+			workers[inst.Name] = w
+			wg.Add(1)
+			go func(name string) { defer wg.Done(); m.runWorker(wctx, name, w.wake) }(inst.Name)
+		}
+		for name, w := range workers {
+			if !seen[name] {
+				w.cancel()
+				delete(workers, name)
+			}
+		}
+	}
+	wakeAll := func() {
+		for _, w := range workers {
+			w.poke()
+		}
+	}
+
+	_ = m.Housekeep(lctx)
+	lastHK := m.d.Now()
+	syncWorkers()
+	wakeAll()
+	tick := time.NewTicker(m.d.Config.Interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-lost:
+			return err
+		case p := <-notes:
+			if w, ok := workers[p]; ok && p != "*" {
+				w.poke()
+				continue
+			}
+			syncWorkers()
+			wakeAll()
+		case <-tick.C:
+			syncWorkers()
+			wakeAll()
+			if m.d.Now().Sub(lastHK) >= time.Hour {
+				_ = m.Housekeep(lctx)
+				lastHK = m.d.Now()
+			}
+		}
+	}
+}
+
+// Backoff is the wait after n+1 failed passes in a row: 1 s doubling, capped at max.
+func Backoff(n int, max time.Duration) time.Duration {
+	d := time.Second
+	for i := 0; i < n && d < max; i++ {
+		d *= 2
+	}
+	if d > max {
+		d = max
+	}
+	return d
+}
+
+func (m *Manager) runWorker(ctx context.Context, name string, wake <-chan struct{}) {
+	failures := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		}
+		start := time.Now()
+		err := m.pass(ctx, name)
+		if m.d.Metrics != nil {
+			m.d.Metrics.ReconcileDuration.WithLabelValues(name).Observe(time.Since(start).Seconds())
+		}
+		if err == nil {
+			failures = 0
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		m.d.Logger.Warn("reconciler: pass failed", "argocd", name, "err", err)
+		if errors.Is(err, argocd.ErrUnavailable) || errors.Is(err, argocd.ErrUnauthorized) {
+			if m.d.Metrics != nil {
+				m.d.Metrics.ArgoCDErrors.WithLabelValues(name).Inc()
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(Backoff(failures, m.d.Config.MaxBackoff)):
+			}
+			failures++ // the next timer tick or NOTIFY runs the next pass
+		}
+	}
+}
+
+// Housekeep deletes Operations finished more than 90 days ago and refreshes
+// the operations gauge.
+func (m *Manager) Housekeep(ctx context.Context) error {
+	if _, err := m.d.Store.PurgeOperations(ctx, m.d.Now().Add(-90*24*time.Hour)); err != nil {
+		return err
+	}
+	if m.d.Metrics == nil {
+		return nil
+	}
+	counts, err := m.d.Store.CountOperations(ctx)
+	if err != nil {
+		return err
+	}
+	for _, s := range []string{store.OpRunning, store.OpWaitingApproval, store.OpSucceeded, store.OpFailed, store.OpSuperseded, store.OpCancelled} {
+		m.d.Metrics.Operations.WithLabelValues(s).Set(float64(counts[s]))
+	}
+	return nil
+}
