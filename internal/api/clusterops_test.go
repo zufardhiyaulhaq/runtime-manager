@@ -3,9 +3,12 @@ package api_test
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 const argoServer = "https://10.0.0.10:6443"
@@ -244,5 +247,33 @@ func TestRotateNeedsKubeconfig422(t *testing.T) {
 	}
 	if n := h.tokenSecrets(t); len(n) != 1 {
 		t.Errorf("secrets = %v", n)
+	}
+}
+
+// TestRotateConcurrentKeepsOneToken: two rotations that overlap cannot both
+// run. One gets 409; the Secret that is left holds the token ArgoCD has.
+func TestRotateConcurrentKeepsOneToken(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	cur := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	h.kube.PrependReactor("create", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		once.Do(func() { close(entered); <-release })
+		return false, nil, nil
+	})
+	first := make(chan resp)
+	go func() { first <- h.do("POST", "/v1/clusters/c1:rotate-token", rotateKubeconfig, "If-Match", etag(cur)) }()
+	<-entered // the first rotation holds the cluster and is inside its first side effect
+	second := h.do("POST", "/v1/clusters/c1:rotate-token", rotateKubeconfig, "If-Match", etag(cur))
+	close(release)
+	r1 := <-first
+	if r1.Code != 200 || second.Code != 409 {
+		t.Fatalf("first %d %s, second %d %s", r1.Code, r1.Body, second.Code, second.Body)
+	}
+	secs := h.tokenSecrets(t)
+	got := h.argo.ClustersNamed("c1")
+	if len(secs) != 1 || len(got) != 1 || got[0].Config.BearerToken != "jwt-1-"+secs[0] {
+		t.Errorf("secrets %v, argocd %+v", secs, got)
 	}
 }

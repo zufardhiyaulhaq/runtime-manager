@@ -75,19 +75,33 @@ func isNull(b json.RawMessage) bool {
 	return len(t) == 0 || string(t) == "null"
 }
 
-// target reads the cluster and checks If-Match and the state.
-func (s *Service) target(ctx context.Context, name string, ifMatch int64) (store.Cluster, error) {
-	cl, err := s.Store.GetCluster(ctx, name)
+// target takes the cluster lock, then reads the cluster and checks If-Match
+// and the state. Every side effect comes after it, so two operations on one
+// cluster never overlap. The caller calls unlock when it is done.
+func (s *Service) target(ctx context.Context, name string, ifMatch int64) (cl store.Cluster, unlock func(), err error) {
+	release, err := s.Store.LockCluster(ctx, name)
+	if errors.Is(err, store.ErrBusy) {
+		return cl, nil, fail(http.StatusConflict, "%v", err)
+	}
 	if err != nil {
-		return cl, err
+		return cl, nil, err
+	}
+	defer func() {
+		if err != nil {
+			release()
+		}
+	}()
+	cl, err = s.Store.GetCluster(ctx, name)
+	if err != nil {
+		return cl, nil, err
 	}
 	if cl.RV != ifMatch {
-		return cl, store.ErrConflict
+		return cl, nil, store.ErrConflict
 	}
 	if cl.State != store.ClusterReady {
-		return cl, fail(http.StatusConflict, "cluster %s is %s; this needs a READY cluster", name, cl.State)
+		return cl, nil, fail(http.StatusConflict, "cluster %s is %s; this needs a READY cluster", name, cl.State)
 	}
-	return cl, nil
+	return cl, release, nil
 }
 
 // push writes the login to ArgoCD. An ErrCleanup error means ArgoCD saved the
@@ -142,10 +156,11 @@ func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluste
 // new material, pushed to ArgoCD. A strategy that rotates its own token uses
 // Rotate instead.
 func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster string, ifMatch int64, req AuthRequest) (store.Cluster, error) {
-	cl, err := s.target(ctx, cluster, ifMatch)
+	cl, unlock, err := s.target(ctx, cluster, ifMatch)
 	if err != nil {
 		return cl, err
 	}
+	defer unlock()
 	if _, ok := s.Login.Strategies[cl.AuthStrategy].(adapter.TokenRotator); ok {
 		return cl, fail(http.StatusConflict, "auth strategy %s rotates its own token: use :rotate-token", cl.AuthStrategy)
 	}
@@ -170,10 +185,11 @@ func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster stri
 // ones. If the push fails, the old token stays valid and stays in ArgoCD, and
 // the caller can retry.
 func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster string, ifMatch int64, in clusterlogin.Input) (store.Cluster, error) {
-	cl, err := s.target(ctx, cluster, ifMatch)
+	cl, unlock, err := s.target(ctx, cluster, ifMatch)
 	if err != nil {
 		return cl, err
 	}
+	defer unlock()
 	if _, ok := s.Login.Strategies[cl.AuthStrategy].(adapter.TokenRotator); !ok {
 		return cl, fail(http.StatusConflict, "auth strategy %s has no token rotation: use PUT argocd-auth", cl.AuthStrategy)
 	}

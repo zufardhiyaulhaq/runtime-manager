@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -27,6 +28,8 @@ var (
 	ErrExists   = errors.New("already exists")
 	ErrConflict = errors.New("resource version conflict")
 	ErrInUse    = errors.New("in use")
+	// ErrBusy means another operation holds the cluster.
+	ErrBusy = errors.New("another operation is running on this cluster")
 )
 
 // Store wraps a pgx pool. All queries run in its schema.
@@ -64,6 +67,38 @@ func open(ctx context.Context, url, schema string) (*Store, error) {
 		}
 	}
 	return &Store{pool: pool, schema: schema}, nil
+}
+
+// LockCluster takes an exclusive lock on one cluster name for the caller's
+// operation, or returns ErrBusy at once if another holder has it. The lock is a
+// Postgres advisory lock held on one pooled connection, so it also works
+// across replicas, and it is dropped if the connection dies. Call unlock
+// once, usually with defer.
+func (s *Store) LockCluster(ctx context.Context, name string) (unlock func(), err error) {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	const key = `hashtext('runtime-manager/cluster/' || current_schema() || '/' || $1)`
+	var ok bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+key+`)`, name).Scan(&ok); err != nil {
+		conn.Release()
+		return nil, err
+	}
+	if !ok {
+		conn.Release()
+		return nil, ErrBusy
+	}
+	return func() {
+		// A cancelled request must still unlock.
+		uctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock(`+key+`)`, name); err != nil {
+			// The lock state is unknown: close the connection, which drops it.
+			_ = conn.Conn().Close(uctx)
+		}
+		conn.Release()
+	}, nil
 }
 
 // Pool returns the underlying pool.

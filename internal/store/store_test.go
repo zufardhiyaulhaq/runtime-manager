@@ -99,3 +99,26 @@ func TestNotifyOnInstanceWrite(t *testing.T) {
 		}
 	}
 }
+
+func TestLockClusterExclusive(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	unlock, err := s.LockCluster(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LockCluster(ctx, "c1"); err != store.ErrBusy {
+		t.Fatalf("second lock: %v, want ErrBusy", err)
+	}
+	other, err := s.LockCluster(ctx, "c2")
+	if err != nil {
+		t.Fatalf("other name: %v", err)
+	}
+	other()
+	unlock()
+	again, err := s.LockCluster(ctx, "c1")
+	if err != nil {
+		t.Fatalf("after unlock: %v", err)
+	}
+	again()
+}
