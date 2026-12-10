@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
@@ -14,6 +15,10 @@ import (
 // needsMaterialMsg is the last_error of a cluster whose login cannot be
 // rebuilt without request input (decision D2).
 const needsMaterialMsg = "a ref changed, but this login needs inline material: call PUT argocd-auth with material"
+
+// errPrefix starts every last_error the refresh writes. The refresh clears
+// only errors with this prefix, so an error set by another flow stays.
+const errPrefix = "credential refresh: "
 
 // refreshDue reports whether the refs of cl were not checked within
 // credential_refresh.
@@ -37,7 +42,7 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 		return m.refreshFailed(ctx, cl, err.Error(), err)
 	}
 	if hash == cl.RefsHash || cl.RefsHash == "" { // unchanged, or a row from before refresh existed
-		return m.d.Store.SetClusterRefs(ctx, cl.Name, hash, "")
+		return m.refreshOK(ctx, cl, hash)
 	}
 
 	// The refs changed. Another operation may hold the cluster: skip this
@@ -63,14 +68,15 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 		return m.refreshFailed(ctx, cl, err.Error(), err)
 	}
 	if hash == cl.RefsHash || cl.RefsHash == "" {
-		return m.d.Store.SetClusterRefs(ctx, cl.Name, hash, "")
+		return m.refreshOK(ctx, cl, hash)
 	}
 
 	res, err := m.d.Login.Login(ctx, cl, cl.Endpoint, clusterlogin.Input{})
 	if err != nil {
 		var le *clusterlogin.Error
 		if errors.As(err, &le) && le.Status == http.StatusUnprocessableEntity {
-			return m.refreshFailed(ctx, cl, needsMaterialMsg, errors.New(needsMaterialMsg))
+			msg := needsMaterialMsg + " (" + le.Msg + ")"
+			return m.refreshFailed(ctx, cl, msg, errors.New(errPrefix+msg))
 		}
 		return m.refreshFailed(ctx, cl, err.Error(), err)
 	}
@@ -78,7 +84,7 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 	// saved the login and no old record of another server exists to delete.
 	_, err = clusterlogin.Push(ctx, c, api.Cluster{Name: cl.Name, Server: cl.Endpoint.Server, Config: res.Config})
 	if err != nil && !errors.Is(err, clusterlogin.ErrCleanup) {
-		return m.refreshFailed(ctx, cl, "refresh: ArgoCD cluster record: "+err.Error(), err)
+		return m.refreshFailed(ctx, cl, "ArgoCD cluster record: "+err.Error(), err)
 	}
 	err = m.d.Store.InTx(ctx, func(tx *store.Tx) error {
 		cur, err := tx.GetClusterForUpdate(cl.Name)
@@ -97,14 +103,24 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 		return tx.Audit(store.AuditEntry{Actor: "system:refresh", Action: "refresh-login", ObjectKind: "cluster", ObjectKey: cl.Name, Before: cl, After: out})
 	})
 	if err != nil {
-		return m.refreshFailed(ctx, cl, "refresh: save the new login: "+err.Error(), err)
+		return m.refreshFailed(ctx, cl, "save the new login: "+err.Error(), err)
 	}
 	return m.d.Store.SetClusterRefs(ctx, cl.Name, res.RefsHash, "")
 }
 
+// refreshOK records a check that found nothing to push. It clears last_error
+// only when the refresh wrote it.
+func (m *Manager) refreshOK(ctx context.Context, cl store.Cluster, hash string) error {
+	lastErr := cl.LastError
+	if strings.HasPrefix(lastErr, errPrefix) {
+		lastErr = ""
+	}
+	return m.d.Store.SetClusterRefs(ctx, cl.Name, hash, lastErr)
+}
+
 // refreshFailed keeps the old hash, shows msg on the cluster and returns cause.
 func (m *Manager) refreshFailed(ctx context.Context, cl store.Cluster, msg string, cause error) error {
-	if err := m.d.Store.SetClusterRefs(ctx, cl.Name, cl.RefsHash, msg); err != nil {
+	if err := m.d.Store.SetClusterRefs(ctx, cl.Name, cl.RefsHash, errPrefix+msg); err != nil {
 		return errors.Join(cause, err)
 	}
 	return cause

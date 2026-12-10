@@ -123,6 +123,10 @@ func TestRefreshCannotRebuildLogin(t *testing.T) {
 	waitFor(t, 5*time.Second, "last_error", func() bool {
 		return strings.Contains(e.lastError(), "call PUT argocd-auth with material")
 	})
+	if got := e.lastError(); !strings.HasPrefix(got, "credential refresh: ") ||
+		!strings.Contains(got, "a ref changed, but this login needs inline material: call PUT argocd-auth with material") {
+		t.Errorf("last_error = %q", got)
+	}
 	cur, _ := e.store.GetCluster(bg, "c1")
 	if cur.RefsHash != old.RefsHash {
 		t.Error("refs_hash changed; the error would go away")
@@ -150,4 +154,82 @@ func TestRefreshRespectsInterval(t *testing.T) {
 	if got := cc.gets.Load(); got != first || first != 2 {
 		t.Errorf("refs read %d times then %d, want 2 (ca and token) once", first, got)
 	}
+}
+
+func (e *env) checkedAt() time.Time {
+	cl, err := e.store.GetCluster(bg, "c1")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if cl.RefsCheckedAt == nil {
+		return time.Time{}
+	}
+	return *cl.RefsCheckedAt
+}
+
+func (e *env) storedHash() {
+	e.t.Helper()
+	waitFor(e.t, 5*time.Second, "hash stored", func() bool {
+		cl, _ := e.store.GetCluster(bg, "c1")
+		return cl.RefsHash != ""
+	})
+}
+
+func TestRefreshKeepsForeignLastError(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: 50 * time.Millisecond})
+	e.refreshCluster(true)
+	e.start()
+	e.storedHash()
+	const foreign = "new endpoint is live; old record at https://x was not deleted"
+	storetest.Exec(t, e.store, `UPDATE clusters SET last_error = $1 WHERE name = 'c1'`, foreign)
+	before := e.checkedAt()
+	waitFor(t, 5*time.Second, "another check", func() bool { return e.checkedAt().After(before) })
+	if got := e.lastError(); got != foreign {
+		t.Errorf("last_error = %q, want it unchanged", got)
+	}
+}
+
+func TestRefreshClearsOwnError(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: 50 * time.Millisecond})
+	e.refreshCluster(true)
+	e.start()
+	e.storedHash()
+	storetest.Exec(t, e.store, `UPDATE clusters SET last_error = $1 WHERE name = 'c1'`, "credential refresh: anything")
+	waitFor(t, 5*time.Second, "error cleared", func() bool { return e.lastError() == "" })
+}
+
+func TestRefreshSkipsWhenLocked(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: 50 * time.Millisecond})
+	e.refreshCluster(true)
+	e.start()
+	e.storedHash()
+	unlock, err := e.store.LockCluster(bg, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	defer func() {
+		if !released {
+			unlock()
+		}
+	}()
+	// Let a pass in flight finish, then change the bytes.
+	time.Sleep(300 * time.Millisecond)
+	before := e.checkedAt()
+	if err := e.creds.Put(bg, caRef, []byte("ca-two")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(700 * time.Millisecond) // several passes, each one due
+	if n := e.argo.Calls(postPath); n != 0 {
+		t.Errorf("POST %d times while locked", n)
+	}
+	if got := e.checkedAt(); !got.Equal(before) {
+		t.Errorf("refs_checked_at moved from %v to %v while locked", before, got)
+	}
+	if got := e.lastError(); got != "" {
+		t.Errorf("last_error = %q", got)
+	}
+	unlock()
+	released = true
+	waitFor(t, 5*time.Second, "new CA in ArgoCD", func() bool { return e.caAtArgoCD() == "ca-two" })
 }
