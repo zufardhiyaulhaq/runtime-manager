@@ -67,7 +67,7 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 		return cl, op, err
 	}
 	defer unlock()
-	ctx, cancel := detach(ctx)
+	ctx, cancel := s.detach(ctx)
 	defer cancel()
 	next, err := mergeEndpoint(cl.Endpoint, req.ArgoCDEndpoint)
 	if err != nil {
@@ -98,10 +98,13 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 		return cl, op, err
 	}
 	// The work below finishes its records even if the caller went away
-	// (ctx is detached).
-	done := ctx
+	// (ctx is detached). The writes that end the Operation use finishCtx:
+	// the work may use up all of ctx's deadline, and an Operation left
+	// RUNNING never ends.
 	failOp := func(status int, msg string) error {
-		if err := s.Store.FinishOperation(done, op.ID, store.OpFailed, msg); err != nil {
+		fctx, cancel := finishCtx(ctx)
+		defer cancel()
+		if err := s.Store.FinishOperation(fctx, op.ID, store.OpFailed, msg); err != nil {
 			return err
 		}
 		return &Error{Status: status, Msg: msg, OperationID: op.ID}
@@ -133,6 +136,8 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 	if left := clusterlogin.LeftoverMessage(stale, err); left != "" {
 		state, msg, status = store.OpFailed, left, http.StatusBadGateway
 	}
+	done, cancelDone := finishCtx(ctx)
+	defer cancelDone()
 	var out store.Cluster
 	err = s.Store.InTx(done, func(tx *store.Tx) error {
 		// No RV re-check: the cluster lock is held, and ArgoCD already

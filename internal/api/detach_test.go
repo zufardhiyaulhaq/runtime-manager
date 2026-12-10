@@ -114,3 +114,44 @@ func TestOnboardClientGoneDuringCreate(t *testing.T) {
 		t.Errorf("row state = %v; ArgoCD has the record", row["state"])
 	}
 }
+
+// Work that uses up the whole detach deadline must still end its Operation:
+// an Operation left RUNNING never ends, because nothing else finishes it.
+func TestEndpointDeadlineSpentStillEndsOperation(t *testing.T) {
+	h := newHarness(t)
+	cur := endpointCluster(t, h, "c1")
+	h.cops.DetachTimeout = 300 * time.Millisecond
+	entered, release := h.argo.HoldNextClusterCreate()
+	out := make(chan resp, 1)
+	go func() { out <- h.patchEndpoint("c1", map[string]any{"server": newServer}, cur) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cluster create never reached ArgoCD")
+	}
+	var r resp
+	select {
+	case r = <-out:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request did not return after its deadline")
+	}
+	release()
+	if r.Code == 200 {
+		t.Fatalf("patch = 200, want an error: the create ran past the deadline")
+	}
+	ops := h.do("GET", "/v1/operations?cluster=c1", nil).json(t)["items"].([]any)
+	found := false
+	for _, o := range ops {
+		op := o.(map[string]any)
+		if op["kind"] != "update-endpoint" {
+			continue
+		}
+		found = true
+		if op["state"] == "RUNNING" {
+			t.Errorf("operation = %v, want it ended: the deadline was spent", op)
+		}
+	}
+	if !found {
+		t.Errorf("no update-endpoint operation in %v", ops)
+	}
+}

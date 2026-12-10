@@ -45,6 +45,9 @@ type Service struct {
 	Login     clusterlogin.Deps
 	NewArgoCD func(adapter.ArgoCDInstance) *argocd.Client
 	Log       *slog.Logger // optional
+	// DetachTimeout bounds the work after the cluster lock is held
+	// (optional; 0 means 2 minutes).
+	DetachTimeout time.Duration
 }
 
 // AuthRequest is PUT /v1/clusters/{c}/argocd-auth. Config replaces the
@@ -76,15 +79,28 @@ func DecodeInput(material json.RawMessage, kubeconfig string) (clusterlogin.Inpu
 	return in, nil
 }
 
-// detachTimeout bounds the work that runs after the cluster lock is held.
+// detachTimeout is the default Service.DetachTimeout.
 const detachTimeout = 2 * time.Minute
 
+// finishTimeout bounds the writes that end an Operation. They get their own
+// context, so work that used up the detach deadline still ends its record.
+const finishTimeout = 10 * time.Second
+
+// finishCtx returns a fresh context for the writes that end an Operation.
+func finishCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+}
+
 // detach returns a context that the caller going away does not cancel,
-// bounded by detachTimeout. Once the lock is held the work talks to ArgoCD:
+// bounded by s.DetachTimeout. Once the lock is held the work talks to ArgoCD:
 // stopping halfway would leave the database and ArgoCD apart (ArgoCD may
 // have saved a record that the row never learns about).
-func detach(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), detachTimeout)
+func (s *Service) detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	d := s.DetachTimeout
+	if d <= 0 {
+		d = detachTimeout
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), d)
 }
 
 func isNull(b json.RawMessage) bool {
@@ -201,7 +217,7 @@ func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster stri
 		return cl, err
 	}
 	defer unlock()
-	ctx, cancel := detach(ctx)
+	ctx, cancel := s.detach(ctx)
 	defer cancel()
 	if _, ok := s.Login.Strategies[cl.AuthStrategy].(adapter.TokenRotator); ok {
 		return cl, fail(http.StatusConflict, "auth strategy %s rotates its own token: use :rotate-token", cl.AuthStrategy)
@@ -238,7 +254,7 @@ func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster strin
 		return cl, err
 	}
 	defer unlock()
-	ctx, cancel := detach(ctx)
+	ctx, cancel := s.detach(ctx)
 	defer cancel()
 	if _, ok := s.Login.Strategies[cl.AuthStrategy].(adapter.TokenRotator); !ok {
 		return cl, fail(http.StatusConflict, "auth strategy %s has no token rotation: use PUT argocd-auth", cl.AuthStrategy)

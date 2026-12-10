@@ -112,6 +112,8 @@ type harness struct {
 	rdeps reconcile.Deps
 	// rlogs holds everything the reconciler logged.
 	rlogs *syncBuffer
+	// cops is the cluster operations service, for tests that tune it.
+	cops *clusterops.Service
 }
 
 // fillTokens plays the token controller: it fills every token Secret on get.
@@ -196,7 +198,7 @@ func newHarness(t *testing.T) *harness {
 	rlogs := &syncBuffer{}
 	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, Login: ob.Login, NewArgoCD: newArgo,
 		Logger: slog.New(slog.NewTextHandler(rlogs, nil)), LeaderRetry: 100 * time.Millisecond}
-	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs}
+	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops}
 }
 
 // startReconciler runs the reconciler against the harness until the test
