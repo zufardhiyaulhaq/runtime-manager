@@ -1,0 +1,99 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ArgoCDInstance is a registered ArgoCD. TokenRef points into a CredentialStore.
+type ArgoCDInstance struct {
+	Name      string    `db:"name" json:"name"`
+	URL       string    `db:"url" json:"url"`
+	Namespace string    `db:"namespace" json:"namespace"`
+	TokenRef  string    `db:"token_ref" json:"-"`
+	Status    string    `db:"status" json:"status"`
+	RV        int64     `db:"rv" json:"-"`
+	CreatedAt time.Time `db:"created_at" json:"created_at"`
+	UpdatedAt time.Time `db:"updated_at" json:"updated_at"`
+}
+
+const argocdCols = `name, url, namespace, token_ref, status, rv, created_at, updated_at`
+
+func (i *ArgoCDInstance) defaults() {
+	if i.Namespace == "" {
+		i.Namespace = "argocd"
+	}
+	if i.Status == "" {
+		i.Status = "active"
+	}
+}
+
+// CreateArgoCDInstance inserts an ArgoCD instance.
+func (t *Tx) CreateArgoCDInstance(i ArgoCDInstance) (ArgoCDInstance, error) {
+	i.defaults()
+	rows, err := t.tx.Query(t.ctx, `INSERT INTO argocd_instances (name, url, namespace, token_ref, status) VALUES ($1, $2, $3, $4, $5) RETURNING `+argocdCols,
+		i.Name, i.URL, i.Namespace, i.TokenRef, i.Status)
+	return one[ArgoCDInstance](rows, err)
+}
+
+// UpdateArgoCDInstance replaces an instance's fields when its rv equals ifMatch.
+func (t *Tx) UpdateArgoCDInstance(i ArgoCDInstance, ifMatch int64) (ArgoCDInstance, error) {
+	i.defaults()
+	rows, err := t.tx.Query(t.ctx, `UPDATE argocd_instances SET url = $2, namespace = $3, token_ref = $4, status = $5, rv = rv + 1, updated_at = now()
+		WHERE name = $1 AND rv = $6 RETURNING `+argocdCols, i.Name, i.URL, i.Namespace, i.TokenRef, i.Status, ifMatch)
+	out, err := one[ArgoCDInstance](rows, err)
+	return out, t.updated(err, `SELECT EXISTS (SELECT 1 FROM argocd_instances WHERE name = $1)`, i.Name)
+}
+
+// DeleteArgoCDInstance deletes an instance; refused while a cluster that is
+// not OFFBOARDED uses it. OFFBOARDED cluster rows are removed with it.
+func (t *Tx) DeleteArgoCDInstance(name string, ifMatch int64) error {
+	if err := t.lockRV(`SELECT rv FROM argocd_instances WHERE name = $1 FOR UPDATE`, ifMatch, name); err != nil {
+		return err
+	}
+	var used bool
+	if err := t.tx.QueryRow(t.ctx, `SELECT EXISTS (SELECT 1 FROM clusters WHERE argocd_instance = $1 AND state <> 'OFFBOARDED')`, name).Scan(&used); err != nil {
+		return err
+	}
+	if used {
+		return fmt.Errorf("%w: ArgoCD instance %s still manages clusters", ErrInUse, name)
+	}
+	for _, q := range []string{
+		`DELETE FROM namespaces WHERE cluster IN (SELECT name FROM clusters WHERE argocd_instance = $1)`,
+		`DELETE FROM instances WHERE cluster IN (SELECT name FROM clusters WHERE argocd_instance = $1)`,
+		`DELETE FROM clusters WHERE argocd_instance = $1`,
+		`DELETE FROM argocd_instances WHERE name = $1`,
+	} {
+		if err := t.Exec(q, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// GetArgoCDInstance reads one instance.
+func (s *Store) GetArgoCDInstance(ctx context.Context, name string) (ArgoCDInstance, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+argocdCols+` FROM argocd_instances WHERE name = $1`, name)
+	return one[ArgoCDInstance](rows, err)
+}
+
+// ListArgoCDInstances lists instances by name.
+func (s *Store) ListArgoCDInstances(ctx context.Context, p Page) ([]ArgoCDInstance, string, error) {
+	after, err := p.after()
+	if err != nil {
+		return nil, "", err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+argocdCols+` FROM argocd_instances WHERE name > $1 ORDER BY name LIMIT $2`, after, p.limit()+1)
+	if err != nil {
+		return nil, "", err
+	}
+	items, err := pgx.CollectRows(rows, pgx.RowToStructByName[ArgoCDInstance])
+	if err != nil {
+		return nil, "", err
+	}
+	items, next := trim(items, p.limit(), func(i ArgoCDInstance) string { return i.Name })
+	return items, next, nil
+}
