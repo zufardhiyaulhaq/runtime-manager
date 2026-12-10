@@ -1,0 +1,47 @@
+# A Helm chart repository inside rm-argocd, at http://charts.rm-charts.svc.
+# setup.sh puts the packaged charts and index.yaml in the ConfigMap "charts"
+# and replaces CHART_SERVER_IMAGE with the pinned image from versions.env.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rm-charts
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: charts
+  namespace: rm-charts
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: charts}
+  template:
+    metadata:
+      labels: {app: charts}
+    spec:
+      containers:
+      - name: nginx
+        image: CHART_SERVER_IMAGE
+        ports:
+        - containerPort: 80
+        volumeMounts:
+        - name: charts
+          mountPath: /usr/share/nginx/html
+          readOnly: true
+        readinessProbe:
+          httpGet: {path: /index.yaml, port: 80}
+      volumes:
+      - name: charts
+        configMap:
+          name: charts
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: charts
+  namespace: rm-charts
+spec:
+  selector: {app: charts}
+  ports:
+  - port: 80
+    targetPort: 80
