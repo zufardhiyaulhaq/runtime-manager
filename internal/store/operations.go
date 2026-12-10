@@ -118,6 +118,11 @@ func (s *Store) FinishOperation(ctx context.Context, id, state, msg string) erro
 	return err
 }
 
+// FinishOperation sets a final state and message inside the transaction.
+func (t *Tx) FinishOperation(id, state, msg string) error {
+	return t.Exec(`UPDATE operations SET state = $2, message = $3, finished_at = now(), updated_at = now() WHERE id::text = $1 AND state = 'RUNNING'`, id, state, msg)
+}
+
 // SetOperationMessage updates a running operation's message.
 func (s *Store) SetOperationMessage(ctx context.Context, id, msg string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE operations SET message = $2, updated_at = now() WHERE id::text = $1 AND state = 'RUNNING' AND message <> $2`, id, msg)

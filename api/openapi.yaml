@@ -226,6 +226,46 @@ paths:
       responses:
         "200": {$ref: '#/components/responses/Cluster'}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}/argocd-endpoint:
+    parameters: [{name: c, in: path, required: true, schema: {type: string}}]
+    patch:
+      operationId: patchArgoCDEndpoint
+      tags: [clusters]
+      description: >-
+        Changes the server URL, CA, TLS server name or proxy of a READY cluster, as an Operation of kind
+        update-endpoint. Each field named in argocd_endpoint replaces the current one; an empty object changes
+        nothing and still runs the whole flow. ArgoCD checks the new server before it saves, so a server it
+        cannot reach changes nothing (502, the Operation ends FAILED). A server that another cluster uses is 409.
+        When the new record is saved but an old record of this cluster could not be deleted, the cluster moves
+        to the new endpoint, the Operation ends FAILED, and the call returns 502 with operation_id: send the same
+        PATCH again to finish the cleanup. Material and kubeconfig are used in memory only.
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [argocd_endpoint]
+              properties:
+                argocd_endpoint:
+                  type: object
+                  description: The fields to replace. The other fields keep their value.
+                  properties:
+                    server: {type: string, format: uri}
+                    ca_data: {type: string}
+                    ca_ref: {type: string}
+                    server_name: {type: string}
+                    proxy_url: {type: string}
+                    client_cert_ref: {type: string}
+                material: {type: object, writeOnly: true, additionalProperties: true, description: 'Login material; used in memory only, never stored'}
+                access:
+                  type: object
+                  properties:
+                    kubeconfig: {type: string, writeOnly: true, description: 'Base64 kubeconfig; used in memory only, never stored'}
+      responses:
+        "200": {$ref: '#/components/responses/ClusterOperation'}
+        default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}:rotate-token:
     parameters: [{name: c, in: path, required: true, schema: {type: string}}]
     post:
@@ -378,6 +418,17 @@ components:
       description: Cluster
       headers: {ETag: {$ref: '#/components/headers/ETag'}}
       content: {application/json: {schema: {$ref: '#/components/schemas/Cluster'}}}
+    ClusterOperation:
+      description: The cluster and the Operation that changed it
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [cluster, operation]
+            properties:
+              cluster: {$ref: '#/components/schemas/Cluster'}
+              operation: {$ref: '#/components/schemas/Operation'}
     ClusterList:
       description: Clusters
       content: {application/json: {schema: {$ref: '#/components/schemas/ClusterList'}}}
@@ -411,6 +462,7 @@ components:
         status: {type: integer}
         detail: {type: string}
         instance: {type: string}
+        operation_id: {type: string, format: uuid, description: 'The Operation that ended FAILED, when there is one'}
     Values: {type: object, additionalProperties: true}
     Timestamps:
       type: object
@@ -605,7 +657,7 @@ components:
       type: object
       properties:
         id: {type: string, format: uuid}
-        kind: {type: string, enum: [install, update, uninstall]}
+        kind: {type: string, enum: [install, update, uninstall, update-endpoint]}
         cluster: {type: string}
         instance: {type: string}
         target_generation: {type: integer}

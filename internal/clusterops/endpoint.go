@@ -1,0 +1,175 @@
+package clusterops
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
+)
+
+// EndpointRequest is PATCH /v1/clusters/{c}/argocd-endpoint. Each field named
+// in ArgoCDEndpoint replaces the current one; an empty object changes nothing
+// and still runs the whole flow. Material and Access.Kubeconfig are for this
+// request only.
+type EndpointRequest struct {
+	ArgoCDEndpoint json.RawMessage `json:"argocd_endpoint"`
+	Material       json.RawMessage `json:"material"`
+	Access         struct {
+		Kubeconfig string `json:"kubeconfig"`
+	} `json:"access"`
+}
+
+// mergeEndpoint replaces the fields that patch names. An unknown field is 400.
+func mergeEndpoint(cur adapter.Endpoint, patch json.RawMessage) (adapter.Endpoint, error) {
+	if isNull(patch) {
+		return cur, nil
+	}
+	raw, _ := json.Marshal(cur)
+	var m map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &m)
+	var p map[string]json.RawMessage
+	if err := json.Unmarshal(patch, &p); err != nil {
+		return cur, fail(http.StatusBadRequest, "argocd_endpoint must be an object")
+	}
+	for k, v := range p {
+		m[k] = v
+	}
+	merged, _ := json.Marshal(m)
+	var out adapter.Endpoint
+	dec := json.NewDecoder(bytes.NewReader(merged))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&out); err != nil {
+		return cur, fail(http.StatusBadRequest, "argocd_endpoint: %v", err)
+	}
+	return out, nil
+}
+
+// MoveEndpoint changes the server URL, CA, TLS server name or proxy of the
+// cluster's ArgoCD record, as an Operation of kind update-endpoint. The whole
+// call runs under the cluster lock.
+//
+// ArgoCD checks the server before it saves, so a create that fails changes
+// nothing and the cluster row keeps its endpoint. After a create that worked,
+// the row always moves to the new endpoint, even if an old record could not be
+// deleted (decision D11): ArgoCD has a working record there. The same PATCH
+// again finishes the cleanup.
+func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster string, ifMatch int64, req EndpointRequest) (store.Cluster, store.Operation, error) {
+	var op store.Operation
+	cl, unlock, err := s.target(ctx, cluster, ifMatch)
+	if err != nil {
+		return cl, op, err
+	}
+	defer unlock()
+	next, err := mergeEndpoint(cl.Endpoint, req.ArgoCDEndpoint)
+	if err != nil {
+		return cl, op, err
+	}
+	if next.Server == "" {
+		return cl, op, fail(http.StatusUnprocessableEntity, "argocd_endpoint.server is required")
+	}
+	if next.CAData != "" && next.CARef != "" {
+		return cl, op, fail(http.StatusUnprocessableEntity, "argocd_endpoint: set ca_data or ca_ref, not both")
+	}
+	in, err := DecodeInput(req.Material, req.Access.Kubeconfig)
+	if err != nil {
+		return cl, op, err
+	}
+	// Endpoints hold refs and public CA data only, so they may go in params.
+	params, _ := json.Marshal(map[string]adapter.Endpoint{"from": cl.Endpoint, "to": next})
+	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+		var err error
+		if op, err = tx.CreateOperation(store.Operation{Kind: "update-endpoint", Cluster: cl.Name, Actor: p.Subject, Params: params}); err != nil {
+			return err
+		}
+		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "update-endpoint", ObjectKind: "cluster", ObjectKey: cl.Name, After: json.RawMessage(params)})
+	})
+	if err != nil {
+		return cl, op, err
+	}
+	// The work below must finish its records even if the caller went away.
+	done := context.WithoutCancel(ctx)
+	failOp := func(status int, msg string) error {
+		if err := s.Store.FinishOperation(done, op.ID, store.OpFailed, msg); err != nil {
+			return err
+		}
+		return &Error{Status: status, Msg: msg, OperationID: op.ID}
+	}
+
+	res, err := s.Login.Login(ctx, cl, next, in)
+	if err != nil {
+		var le *clusterlogin.Error
+		if errors.As(err, &le) {
+			return cl, op, failOp(le.Status, le.Msg)
+		}
+		return cl, op, failOp(http.StatusBadGateway, err.Error())
+	}
+	inst, err := s.Registry.Get(ctx, cl.ArgoCDInstance)
+	if err != nil {
+		return cl, op, failOp(http.StatusUnprocessableEntity, err.Error())
+	}
+	stale, err := clusterlogin.Push(ctx, s.NewArgoCD(inst), api.Cluster{Name: cl.Name, Server: next.Server, Config: res.Config})
+	switch {
+	case errors.Is(err, clusterlogin.ErrServerTaken):
+		return cl, op, failOp(http.StatusConflict, err.Error())
+	case err != nil && !errors.Is(err, clusterlogin.ErrCleanup):
+		// The create failed; ArgoCD saved nothing.
+		return cl, op, failOp(http.StatusBadGateway, fmt.Sprintf("ArgoCD cluster record: %v", err))
+	}
+
+	// The new record is live. The row moves to it in every case.
+	state, msg, status := store.OpSucceeded, "endpoint changed", http.StatusOK
+	if err != nil || len(stale) > 0 {
+		state, status = store.OpFailed, http.StatusBadGateway
+		if len(stale) > 0 {
+			msg = fmt.Sprintf("new endpoint is live; old record at %s was not deleted; Applications report a duplicate name until it is gone; send the same PATCH again to finish",
+				strings.Join(stale, ", "))
+		} else {
+			msg = fmt.Sprintf("new endpoint is live; old records could not be checked (%v); Applications report a duplicate name if one is left; send the same PATCH again to finish", err)
+		}
+	}
+	var out store.Cluster
+	err = s.Store.InTx(done, func(tx *store.Tx) error {
+		cur, err := tx.GetClusterForUpdate(cl.Name)
+		if err != nil {
+			return err
+		}
+		if cur.RV != cl.RV {
+			return store.ErrConflict
+		}
+		if out, err = tx.SetClusterLogin(cl.Name, next, cl.AuthConfig, res.RefsHash); err != nil {
+			return err
+		}
+		if state == store.OpFailed {
+			if out, err = tx.SetClusterError(cl.Name, msg); err != nil {
+				return err
+			}
+		}
+		if err := tx.FinishOperation(op.ID, state, msg); err != nil {
+			return err
+		}
+		// The audit row holds the cluster as the API shows it: no auth
+		// config, no material.
+		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "update-endpoint-applied", ObjectKind: "cluster", ObjectKey: cl.Name, Before: cl, After: out})
+	})
+	if err != nil {
+		// ArgoCD has the new record but the row could not follow.
+		_ = s.Store.FinishOperation(done, op.ID, store.OpFailed, "new endpoint is live in ArgoCD, but the cluster row was not updated: "+err.Error())
+		return cl, op, err
+	}
+	op, err = s.Store.GetOperation(done, op.ID)
+	if err != nil {
+		return out, op, err
+	}
+	if state == store.OpFailed {
+		return out, op, &Error{Status: status, Msg: msg, OperationID: op.ID}
+	}
+	return out, op, nil
+}

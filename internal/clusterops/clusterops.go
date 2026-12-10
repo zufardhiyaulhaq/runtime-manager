@@ -25,6 +25,9 @@ import (
 type Error struct {
 	Status int
 	Msg    string
+	// OperationID is set when the failure ended an Operation; the API returns
+	// it as the problem member operation_id.
+	OperationID string
 }
 
 func (e *Error) Error() string { return e.Msg }

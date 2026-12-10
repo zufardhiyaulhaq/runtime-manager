@@ -161,3 +161,10 @@ func (s *Store) SetClusterError(ctx context.Context, name, msg string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE clusters SET last_error = $2 WHERE name = $1`, name, msg)
 	return err
 }
+
+// SetClusterError records why the last attempt to reach the cluster failed,
+// inside the transaction. It does not bump rv.
+func (t *Tx) SetClusterError(name, msg string) (Cluster, error) {
+	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET last_error = $2 WHERE name = $1 RETURNING `+clusterCols, name, msg)
+	return one[Cluster](rows, err)
+}

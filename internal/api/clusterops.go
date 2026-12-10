@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
 // decodeOptional is decode, but an empty body is the zero value.
@@ -23,6 +24,12 @@ func decodeOptional(w http.ResponseWriter, r *http.Request, v any) bool {
 func (s *Server) opsErr(w http.ResponseWriter, r *http.Request, err error) {
 	var oe *clusterops.Error
 	if errors.As(err, &oe) {
+		if oe.OperationID != "" {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(oe.Status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"type": "about:blank", "title": http.StatusText(oe.Status), "status": oe.Status, "detail": oe.Msg, "operation_id": oe.OperationID})
+			return
+		}
 		WriteProblem(w, oe.Status, "", oe.Msg)
 		return
 	}
@@ -72,4 +79,25 @@ func (s *Server) rotateClusterToken(w http.ResponseWriter, r *http.Request) {
 	}
 	SetETag(w, c.RV)
 	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) patchArgoCDEndpoint(w http.ResponseWriter, r *http.Request) {
+	rv, ok := requireIfMatch(w, r)
+	if !ok {
+		return
+	}
+	var req clusterops.EndpointRequest
+	if !decodeOptional(w, r, &req) {
+		return
+	}
+	c, op, err := s.d.ClusterOps.MoveEndpoint(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), rv, req)
+	if err != nil {
+		s.opsErr(w, r, err)
+		return
+	}
+	SetETag(w, c.RV)
+	writeJSON(w, http.StatusOK, struct {
+		Cluster   store.Cluster   `json:"cluster"`
+		Operation store.Operation `json:"operation"`
+	}{c, op})
 }

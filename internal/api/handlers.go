@@ -55,6 +55,7 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"onboardCluster":       s.onboardCluster,
 		"getCluster":           s.getCluster,
 		"putArgoCDAuth":        s.putArgoCDAuth,
+		"patchArgoCDEndpoint":  s.patchArgoCDEndpoint,
 		"rotateClusterToken":   s.rotateClusterToken,
 		"listAudit":            s.listAudit,
 		"listInstances":        s.listInstances,
