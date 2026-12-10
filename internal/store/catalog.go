@@ -426,3 +426,12 @@ func (s *Store) AllOverlays(ctx context.Context, addon string) ([]Overlay, error
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByName[Overlay])
 }
+
+// AllAddons returns every addon, unpaged, ordered by name.
+func (s *Store) AllAddons(ctx context.Context) ([]Addon, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+addonCols+` FROM addons ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[Addon])
+}

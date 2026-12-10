@@ -19,6 +19,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
@@ -64,6 +65,9 @@ type Service struct {
 	Registry  adapter.ArgoCDRegistry
 	Login     clusterlogin.Deps
 	NewArgoCD func(adapter.ArgoCDInstance) *argocd.Client
+	// Instances installs the addons whose install_selector matches. Nil
+	// turns that off.
+	Instances *instances.Service
 	// KubeVersion reads "major.minor" from a cluster with an admin
 	// kubeconfig. Nil means KubeVersionFromKubeconfig.
 	KubeVersion func(ctx context.Context, kubeconfig []byte) (string, error)
@@ -105,8 +109,8 @@ func sameSpec(a, b store.Cluster) bool {
 	return reflect.DeepEqual(norm(a), norm(b))
 }
 
-// Onboard runs the steps. created is true when this call made the cluster READY.
-func (s *Service) Onboard(ctx context.Context, p adapter.Principal, req Request) (store.Cluster, bool, error) {
+// onboard runs the steps. created is true when this call made the cluster READY.
+func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request) (store.Cluster, bool, error) {
 	if req.Access.Provider == "" {
 		req.Access.Provider = "inline"
 	}

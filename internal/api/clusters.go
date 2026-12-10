@@ -52,3 +52,29 @@ func (s *Server) onboardCluster(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, status, c)
 }
+
+func (s *Server) getCapabilities(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("c")
+	if _, err := s.d.Store.GetCluster(r.Context(), name); err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	caps, err := s.d.Store.ClusterCapabilities(r.Context(), name)
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	type entry struct {
+		Instance string `json:"instance"`
+		Addon    string `json:"addon"`
+		Version  string `json:"version"`
+	}
+	cats := map[string][]entry{}
+	for _, c := range caps {
+		cats[c.Category] = append(cats[c.Category], entry{c.Instance, c.Addon, c.Version})
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Cluster    string             `json:"cluster"`
+		Categories map[string][]entry `json:"categories"`
+	}{name, cats})
+}

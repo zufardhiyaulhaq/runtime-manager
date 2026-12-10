@@ -124,7 +124,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 			return i.Namespace, err
 		}}
 	login := clusterlogin.Deps{Strategies: strategies, Access: access, Creds: creds}
-	ob := &onboard.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo}
+	ob := &onboard.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo, Instances: inst}
 	cops := &clusterops.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo, Log: log}
 
 	promReg := prometheus.NewRegistry()

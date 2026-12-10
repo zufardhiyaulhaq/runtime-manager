@@ -198,11 +198,14 @@ paths:
       tags: [clusters]
       description: >-
         Onboards a cluster. Idempotent; the same request on a READY cluster returns 200.
+        The call that makes the cluster READY also installs every addon whose install_selector matches the
+        cluster labels, in depends_on order. Onboarding does not fail because of an install: the result of each
+        one is in auto_installs. A repeat call installs nothing and returns an empty list.
         Returns 409 when another cluster already has an ArgoCD record at the same server.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OnboardRequest'}}}}
       responses:
-        "200": {$ref: '#/components/responses/Cluster'}
-        "201": {$ref: '#/components/responses/Cluster'}
+        "200": {$ref: '#/components/responses/ClusterOnboarded'}
+        "201": {$ref: '#/components/responses/ClusterOnboarded'}
         default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}:
     parameters: [{name: c, in: path, required: true, schema: {type: string}}]
@@ -351,6 +354,36 @@ paths:
       responses:
         "204": {description: Done}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}/capabilities:
+    parameters: [{name: c, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: getCapabilities
+      tags: [clusters]
+      description: >-
+        The addon categories that the cluster has healthy instances for. An instance counts when it is
+        desired, READY and Healthy. Each category lists those instances.
+      responses:
+        "200":
+          description: Capabilities
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cluster, categories]
+                properties:
+                  cluster: {type: string}
+                  categories:
+                    type: object
+                    additionalProperties:
+                      type: array
+                      items:
+                        type: object
+                        required: [instance, addon, version]
+                        properties:
+                          instance: {type: string}
+                          addon: {type: string}
+                          version: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}/instances:
     parameters: [{name: c, in: path, required: true, schema: {type: string}}]
     get:
@@ -479,6 +512,10 @@ components:
       description: Cluster
       headers: {ETag: {$ref: '#/components/headers/ETag'}}
       content: {application/json: {schema: {$ref: '#/components/schemas/Cluster'}}}
+    ClusterOnboarded:
+      description: The cluster, and the installs its labels caused
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/ClusterOnboarded'}}}
     ClusterOperation:
       description: The cluster and the Operation that changed it
       headers: {ETag: {$ref: '#/components/headers/ETag'}}
@@ -676,6 +713,21 @@ components:
             state: {type: string, enum: [ONBOARDING, READY, OFFBOARDING, OFFBOARDED]}
             k8s_version: {type: string}
             last_error: {type: string}
+    ClusterOnboarded:
+      allOf:
+        - $ref: '#/components/schemas/Cluster'
+        - type: object
+          required: [auto_installs]
+          properties:
+            auto_installs:
+              type: array
+              items:
+                type: object
+                required: [addon]
+                properties:
+                  addon: {type: string}
+                  operation_id: {type: string}
+                  error: {type: string}
     InstancePut:
       type: object
       required: [addon]

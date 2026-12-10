@@ -171,6 +171,7 @@ func newHarness(t *testing.T) *harness {
 	cops := &clusterops.Service{Store: st, Registry: reg, Login: ob.Login, NewArgoCD: newArgo}
 	authz := roles.New([]string{"admins"}, []string{"ops"}, []string{"view"})
 	inst := &instances.Service{Store: st, Drivers: map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}, Authorizer: authz}
+	ob.Instances = inst
 	logs := &syncBuffer{}
 	h := api.NewHandler(api.Deps{
 		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),

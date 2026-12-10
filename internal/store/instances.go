@@ -168,3 +168,24 @@ func (t *Tx) FinishClusterInstances(cluster string) error {
 	return t.Exec(`UPDATE instances SET desired = false, state = 'DISABLED', health = '', last_error = '', warnings = '{}',
 		observed_generation = generation, rv = rv + 1, updated_at = now() WHERE cluster = $1`, cluster)
 }
+
+// Capability is one healthy instance and the category of its addon.
+type Capability struct {
+	Category string `db:"category"`
+	Instance string `db:"instance"`
+	Addon    string `db:"addon"`
+	Version  string `db:"version"`
+}
+
+// ClusterCapabilities lists the instances of a cluster that are desired,
+// READY and Healthy, with the category of their addon. Order: category, instance.
+func (s *Store) ClusterCapabilities(ctx context.Context, cluster string) ([]Capability, error) {
+	rows, err := s.pool.Query(ctx, `SELECT a.category AS category, i.instance AS instance, i.addon AS addon, i.version AS version
+		FROM instances i JOIN addons a ON a.name = i.addon
+		WHERE i.cluster = $1 AND i.desired AND i.state = $2 AND i.health = 'Healthy'
+		ORDER BY a.category, i.instance`, cluster, StateReady)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[Capability])
+}
