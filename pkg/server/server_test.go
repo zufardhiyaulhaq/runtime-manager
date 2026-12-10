@@ -3,15 +3,22 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -175,15 +182,45 @@ func TestRunHasBuiltinStrategies(t *testing.T) {
 			t.Fatalf("%s %s = %d, want %d", step.method, step.path, resp.StatusCode, step.want)
 		}
 	}
-	for _, name := range []string{"serviceaccount-token", "client-cert", "provided-token", "exec"} {
-		resp := r.call(t, "POST", "/v1/clusters", map[string]any{"name": "c-" + name, "argocd_instance": "a1",
-			"argocd_endpoint": map[string]any{"server": "https://10.0.0.10:6443"}, "auth": map[string]any{"strategy": name}})
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "argocd"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, _ := x509.MarshalPKCS8PrivateKey(k)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kb})
+
+	for _, c := range []struct {
+		strategy string
+		auth     map[string]any
+		wantCode int // 0: any status except 500 and "is not available"
+	}{
+		{"provided-token", map[string]any{"material": map[string]any{"token": "t-1"}}, 201},
+		{"exec", map[string]any{"config": map[string]any{"exec_provider_config": map[string]any{"command": "login-helper"}}}, 201},
+		{"client-cert", map[string]any{"material": map[string]any{
+			"cert_data": base64.StdEncoding.EncodeToString(certPEM), "key_data": base64.StdEncoding.EncodeToString(keyPEM)}}, 201},
+		// No cluster to bootstrap against, so it cannot succeed here.
+		{"serviceaccount-token", map[string]any{}, 0},
+	} {
+		auth := map[string]any{"strategy": c.strategy}
+		for k, v := range c.auth {
+			auth[k] = v
+		}
+		resp := r.call(t, "POST", "/v1/clusters", map[string]any{"name": "c-" + c.strategy, "argocd_instance": "a1",
+			"argocd_endpoint": map[string]any{"server": "https://10.0.0." + strconv.Itoa(len(c.strategy)) + ":6443"}, "auth": auth})
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		// Each strategy may refuse the call for missing login input, but
-		// none may be reported as unknown.
-		if strings.Contains(string(b), "is not available") {
-			t.Errorf("strategy %q is not registered: %d %s", name, resp.StatusCode, b)
+		if strings.Contains(string(b), "is not available") || resp.StatusCode == 500 {
+			t.Errorf("strategy %q: %d %s", c.strategy, resp.StatusCode, b)
+			continue
+		}
+		if c.wantCode != 0 {
+			if resp.StatusCode != c.wantCode || !strings.Contains(string(b), "READY") {
+				t.Errorf("strategy %q: %d %s, want %d and READY", c.strategy, resp.StatusCode, b, c.wantCode)
+			}
 		}
 	}
 }
