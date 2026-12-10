@@ -31,6 +31,8 @@ type Endpoint struct {
 	ServerName    string `json:"server_name,omitempty"`
 	ProxyURL      string `json:"proxy_url,omitempty"`
 	ClientCertRef string `json:"client_cert_ref,omitempty"`
+	// CARef is a CredentialStore ref to the CA PEM. Use it or CAData, not both.
+	CARef string `json:"ca_ref,omitempty"`
 }
 
 // CredentialStore keeps secret bytes under refs of the form "<scheme>://<path>".
@@ -53,6 +55,12 @@ type LoginInput struct {
 	Cluster     ClusterInfo
 	Kubeconfig  []byte // nil unless NeedsBootstrap
 	Credentials CredentialStore
+	// Material is login material sent with the request (a token, a client
+	// key or cert). It lives in the memory of that request only. It is never
+	// stored and never logged.
+	Material json.RawMessage
+	// CA is the resolved CA PEM. The core sets it.
+	CA []byte
 }
 
 // ClusterAuthStrategy produces the login material ArgoCD uses for a cluster.
@@ -60,6 +68,26 @@ type ClusterAuthStrategy interface {
 	Name() string
 	NeedsBootstrap() bool
 	Login(ctx context.Context, in LoginInput) (argocd.ClusterConfig, error)
+}
+
+// TokenRotator is an optional part of a ClusterAuthStrategy. Rotate makes a
+// new token and returns the login that uses it. finish deletes the old token.
+// The core calls finish only after ArgoCD accepted cfg.
+type TokenRotator interface {
+	Rotate(ctx context.Context, in LoginInput) (cfg argocd.ClusterConfig, finish func(context.Context) error, err error)
+}
+
+// Cleaner is an optional part of a ClusterAuthStrategy. Cleanup removes what
+// the strategy created on the cluster.
+type Cleaner interface {
+	Cleanup(ctx context.Context, in LoginInput) error
+}
+
+// RefLister is an optional part of a ClusterAuthStrategy. Refs lists the
+// CredentialStore refs the strategy reads. The core adds ca_ref and
+// client_cert_ref itself.
+type RefLister interface {
+	Refs(c ClusterInfo) []string
 }
 
 // ArgoCDInstance is a resolved ArgoCD instance with its token.

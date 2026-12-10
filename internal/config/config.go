@@ -21,7 +21,10 @@ type Config struct {
 	DatabaseURL string      `yaml:"-"`
 	Reconcile   Reconcile   `yaml:"reconcile"`
 	Credentials Credentials `yaml:"-"`
-	Auth        Auth        `yaml:"auth"`
+	// CredentialStores enables extra credential stores. A store is on only
+	// when its section is present.
+	CredentialStores CredentialStores `yaml:"credential_stores"`
+	Auth             Auth             `yaml:"auth"`
 }
 
 // Reconcile tunes the reconciler.
@@ -29,6 +32,20 @@ type Reconcile struct {
 	Interval         time.Duration `yaml:"interval"`
 	OperationTimeout time.Duration `yaml:"operation_timeout"`
 	MaxBackoff       time.Duration `yaml:"max_backoff"`
+	// CredentialRefresh is how often the reconciler checks whether the refs of a cluster login changed.
+	CredentialRefresh time.Duration `yaml:"credential_refresh"`
+}
+
+// CredentialStores holds the optional credential stores.
+type CredentialStores struct {
+	K8sSecret *K8sSecret `yaml:"k8s_secret"`
+}
+
+// K8sSecret configures the k8s-secret store. Namespaces is required: a ref in
+// any other namespace is refused.
+type K8sSecret struct {
+	KubeconfigPath string   `yaml:"kubeconfig_path"` // "" means in-cluster
+	Namespaces     []string `yaml:"namespaces"`
 }
 
 // Credentials holds the key of the db credential store.
@@ -73,7 +90,7 @@ func Load(path string) (Config, error) {
 		Config: Config{
 			Listen:    ":8080",
 			OpsListen: ":9090",
-			Reconcile: Reconcile{Interval: 60 * time.Second, OperationTimeout: 15 * time.Minute, MaxBackoff: 5 * time.Minute},
+			Reconcile: Reconcile{Interval: 60 * time.Second, OperationTimeout: 15 * time.Minute, MaxBackoff: 5 * time.Minute, CredentialRefresh: time.Hour},
 		},
 		DatabaseURLEnv: "DATABASE_URL",
 		DBKeyEnv:       "RUNTIME_MANAGER_DB_KEY",
@@ -84,6 +101,22 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("config: %w", err)
 	}
 	c := f.Config
+	for _, d := range []struct {
+		name string
+		v    time.Duration
+	}{
+		{"interval", c.Reconcile.Interval},
+		{"operation_timeout", c.Reconcile.OperationTimeout},
+		{"max_backoff", c.Reconcile.MaxBackoff},
+		{"credential_refresh", c.Reconcile.CredentialRefresh},
+	} {
+		if d.v <= 0 {
+			return Config{}, fmt.Errorf("config: reconcile.%s must be greater than 0, got %s", d.name, d.v)
+		}
+	}
+	if k := c.CredentialStores.K8sSecret; k != nil && len(k.Namespaces) == 0 {
+		return Config{}, errors.New("config: credential_stores.k8s_secret.namespaces must list at least one namespace")
+	}
 	if c.DatabaseURL, err = mustEnv(f.DatabaseURLEnv); err != nil {
 		return Config{}, err
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/credtest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/db"
 )
 
@@ -92,4 +93,13 @@ func TestRouterUnknownScheme(t *testing.T) {
 	if got, _ := r.Get(ctx, "db://y"); string(got) != "v" {
 		t.Errorf("router get = %q", got)
 	}
+}
+
+func TestDBStoreConformance(t *testing.T) {
+	s := storetest.New(t)
+	c, err := db.New(s.Pool(), key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	credtest.Run(t, c, func(n string) string { return "db://conformance/" + n })
 }

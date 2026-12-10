@@ -76,3 +76,59 @@ func TestLoadRejectsUnknownField(t *testing.T) {
 		t.Fatal("want error for unknown field")
 	}
 }
+
+func baseEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("RUNTIME_MANAGER_DB_KEY", key(32))
+}
+
+func TestConfigCredentialStores(t *testing.T) {
+	baseEnv(t)
+	c, err := Load(writeFile(t, "{}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.CredentialStores.K8sSecret != nil {
+		t.Errorf("absent section = %+v, want nil", c.CredentialStores.K8sSecret)
+	}
+	if c.Reconcile.CredentialRefresh != time.Hour {
+		t.Errorf("credential_refresh = %v, want 1h", c.Reconcile.CredentialRefresh)
+	}
+	c, err = Load(writeFile(t, "credential_stores:\n  k8s_secret:\n    kubeconfig_path: /k\n    namespaces: [rm-e2e, b]\nreconcile:\n  credential_refresh: 30m\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := c.CredentialStores.K8sSecret
+	if k == nil || k.KubeconfigPath != "/k" || len(k.Namespaces) != 2 || k.Namespaces[0] != "rm-e2e" {
+		t.Errorf("k8s_secret = %+v", k)
+	}
+	if c.Reconcile.CredentialRefresh != 30*time.Minute {
+		t.Errorf("credential_refresh = %v", c.Reconcile.CredentialRefresh)
+	}
+}
+
+func TestConfigK8sSecretNeedsNamespaces(t *testing.T) {
+	baseEnv(t)
+	for _, body := range []string{
+		"credential_stores:\n  k8s_secret:\n    namespaces: []\n",
+		"credential_stores:\n  k8s_secret: {}\n",
+	} {
+		_, err := Load(writeFile(t, body))
+		if err == nil || !strings.Contains(err.Error(), "namespaces") {
+			t.Errorf("body %q: err = %v, want mention of namespaces", body, err)
+		}
+	}
+}
+
+func TestConfigRejectsZeroDuration(t *testing.T) {
+	baseEnv(t)
+	for _, f := range []string{"interval", "operation_timeout", "max_backoff", "credential_refresh"} {
+		for _, v := range []string{"0s", "-5s"} {
+			_, err := Load(writeFile(t, "reconcile:\n  "+f+": "+v+"\n"))
+			if err == nil || !strings.Contains(err.Error(), f) {
+				t.Errorf("%s=%s: err = %v, want mention of %s", f, v, err, f)
+			}
+		}
+	}
+}

@@ -30,6 +30,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/db"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/k8ssecret"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/driver/argocdhelm"
 )
 
@@ -71,7 +72,19 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if err != nil {
 		return err
 	}
-	credMap, err := byName("credential store", []adapter.CredentialStore{dbc}, o.creds, adapter.CredentialStore.Scheme)
+	builtin := []adapter.CredentialStore{dbc}
+	if k := cfg.CredentialStores.K8sSecret; k != nil {
+		cs, err := k8ssecret.Clientset(k.KubeconfigPath)
+		if err != nil {
+			return err
+		}
+		ks, err := k8ssecret.New(k8ssecret.Options{Clientset: cs, Namespaces: k.Namespaces})
+		if err != nil {
+			return err
+		}
+		builtin = append(builtin, ks)
+	}
+	credMap, err := byName("credential store", builtin, o.creds, adapter.CredentialStore.Scheme)
 	if err != nil {
 		return err
 	}
