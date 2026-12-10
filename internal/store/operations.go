@@ -155,18 +155,14 @@ func (s *Store) CountOperations(ctx context.Context) (map[string]int, error) {
 }
 
 // RunningClusterOperation returns the unfinished operation of a kind that
-// belongs to the cluster itself (not to an instance), if any.
-func (s *Store) RunningClusterOperation(ctx context.Context, cluster, kind string) (*Operation, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+opCols+` FROM operations WHERE cluster = $1 AND instance = '' AND kind = $2 AND state = 'RUNNING'
-		ORDER BY created_at DESC LIMIT 1`, cluster, kind)
-	o, err := one[Operation](rows, err)
-	if err == ErrNotFound {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &o, nil
+// belongs to the cluster itself (not to an instance), if any. It runs the
+// Tx version in its own transaction, so the query lives in one place.
+func (s *Store) RunningClusterOperation(ctx context.Context, cluster, kind string) (op *Operation, err error) {
+	err = s.InTx(ctx, func(tx *Tx) error {
+		op, err = tx.RunningClusterOperation(cluster, kind)
+		return err
+	})
+	return op, err
 }
 
 // RunningClusterOperation is the same read inside the transaction.
