@@ -1,0 +1,135 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+)
+
+// Cluster states.
+const (
+	ClusterOnboarding  = "ONBOARDING"
+	ClusterReady       = "READY"
+	ClusterOffboarding = "OFFBOARDING"
+	ClusterOffboarded  = "OFFBOARDED"
+)
+
+// Cluster is an onboarded (or onboarding) cluster. Auth and access config are
+// never returned by the API: they may hold refs a caller should not see.
+type Cluster struct {
+	Name            string            `db:"name" json:"name"`
+	Env             string            `db:"env" json:"env"`
+	Provider        string            `db:"provider" json:"provider"`
+	Labels          map[string]string `db:"labels" json:"labels"`
+	ArgoCDInstance  string            `db:"argocd_instance" json:"argocd_instance"`
+	Endpoint        adapter.Endpoint  `db:"argocd_endpoint" json:"argocd_endpoint"`
+	AuthStrategy    string            `db:"auth_strategy" json:"auth_strategy"`
+	AuthConfig      json.RawMessage   `db:"auth_config" json:"-"`
+	AccessProvider  string            `db:"access_provider" json:"access_provider"`
+	AccessConfig    json.RawMessage   `db:"access_config" json:"-"`
+	InventorySource string            `db:"inventory_source" json:"-"`
+	State           string            `db:"state" json:"state"`
+	K8sVersion      string            `db:"k8s_version" json:"k8s_version"`
+	K8sCheckedAt    *time.Time        `db:"k8s_version_checked_at" json:"-"`
+	RV              int64             `db:"rv" json:"-"`
+	CreatedAt       time.Time         `db:"created_at" json:"created_at"`
+	UpdatedAt       time.Time         `db:"updated_at" json:"updated_at"`
+}
+
+const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, state, k8s_version, k8s_version_checked_at, rv, created_at, updated_at`
+
+// Info converts the row into what adapters see.
+func (c Cluster) Info() adapter.ClusterInfo {
+	return adapter.ClusterInfo{Name: c.Name, Env: c.Env, Provider: c.Provider, Labels: c.Labels, Endpoint: c.Endpoint, AuthConfig: c.AuthConfig, AccessConfig: c.AccessConfig}
+}
+
+func (c *Cluster) defaults() {
+	if c.Labels == nil {
+		c.Labels = map[string]string{}
+	}
+	if len(c.AuthConfig) == 0 {
+		c.AuthConfig = json.RawMessage(`{}`)
+	}
+	if len(c.AccessConfig) == 0 {
+		c.AccessConfig = json.RawMessage(`{}`)
+	}
+	if c.AccessProvider == "" {
+		c.AccessProvider = "inline"
+	}
+	if c.InventorySource == "" {
+		c.InventorySource = "builtin"
+	}
+	if c.State == "" {
+		c.State = ClusterOnboarding
+	}
+}
+
+// UpsertCluster inserts the cluster or replaces its spec fields (state kept
+// from c). It locks the row for the rest of the transaction.
+func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
+	c.defaults()
+	rows, err := t.tx.Query(t.ctx, `INSERT INTO clusters (name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, state)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		ON CONFLICT (name) DO UPDATE SET env = EXCLUDED.env, provider = EXCLUDED.provider, labels = EXCLUDED.labels,
+			argocd_instance = EXCLUDED.argocd_instance, argocd_endpoint = EXCLUDED.argocd_endpoint, auth_strategy = EXCLUDED.auth_strategy,
+			auth_config = EXCLUDED.auth_config, access_provider = EXCLUDED.access_provider, access_config = EXCLUDED.access_config,
+			state = EXCLUDED.state, rv = clusters.rv + 1, updated_at = now()
+		RETURNING `+clusterCols,
+		c.Name, c.Env, c.Provider, c.Labels, c.ArgoCDInstance, c.Endpoint, c.AuthStrategy, string(c.AuthConfig), c.AccessProvider, string(c.AccessConfig), c.InventorySource, c.State)
+	return one[Cluster](rows, err)
+}
+
+// SetClusterState changes a cluster's state.
+func (t *Tx) SetClusterState(name, state string) (Cluster, error) {
+	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET state = $2, rv = rv + 1, updated_at = now() WHERE name = $1 RETURNING `+clusterCols, name, state)
+	return one[Cluster](rows, err)
+}
+
+// GetClusterForUpdate reads and locks a cluster row.
+func (t *Tx) GetClusterForUpdate(name string) (Cluster, error) {
+	rows, err := t.tx.Query(t.ctx, `SELECT `+clusterCols+` FROM clusters WHERE name = $1 FOR UPDATE`, name)
+	return one[Cluster](rows, err)
+}
+
+// GetCluster reads one cluster.
+func (s *Store) GetCluster(ctx context.Context, name string) (Cluster, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+clusterCols+` FROM clusters WHERE name = $1`, name)
+	return one[Cluster](rows, err)
+}
+
+// ListClusters lists clusters by name.
+func (s *Store) ListClusters(ctx context.Context, p Page) ([]Cluster, string, error) {
+	after, err := p.after()
+	if err != nil {
+		return nil, "", err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+clusterCols+` FROM clusters WHERE name > $1 ORDER BY name LIMIT $2`, after, p.limit()+1)
+	if err != nil {
+		return nil, "", err
+	}
+	items, err := pgx.CollectRows(rows, pgx.RowToStructByName[Cluster])
+	if err != nil {
+		return nil, "", err
+	}
+	items, next := trim(items, p.limit(), func(c Cluster) string { return c.Name })
+	return items, next, nil
+}
+
+// ClustersOf lists the clusters an ArgoCD instance manages, in any state.
+func (s *Store) ClustersOf(ctx context.Context, argocdInstance string) ([]Cluster, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+clusterCols+` FROM clusters WHERE argocd_instance = $1 ORDER BY name`, argocdInstance)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[Cluster])
+}
+
+// SetK8sVersion records the cluster's Kubernetes version and when it was read.
+func (s *Store) SetK8sVersion(ctx context.Context, name, version string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE clusters SET k8s_version = $2, k8s_version_checked_at = now() WHERE name = $1`, name, version)
+	return err
+}

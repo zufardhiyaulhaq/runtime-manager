@@ -1,11 +1,151 @@
 package api
 
-import "net/http"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"reflect"
+	"strconv"
 
-// Services are the domain services handlers call. Tasks 9 and 11 fill them.
-type Services struct{}
+	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/onboard"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+)
+
+// Services are the domain services handlers call.
+type Services struct {
+	Creds     adapter.CredentialStore
+	Registry  adapter.ArgoCDRegistry
+	NewArgoCD func(adapter.ArgoCDInstance) *argocd.Client
+	Onboard   *onboard.Service
+}
 
 // handlers maps operationIds to their handlers; others answer 501.
 func (s *Server) handlers() map[string]http.HandlerFunc {
-	return map[string]http.HandlerFunc{}
+	return map[string]http.HandlerFunc{
+		"listArgoCDInstances":  s.listArgoCDInstances,
+		"createArgoCDInstance": s.createArgoCDInstance,
+		"getArgoCDInstance":    s.getArgoCDInstance,
+		"updateArgoCDInstance": s.updateArgoCDInstance,
+		"deleteArgoCDInstance": s.deleteArgoCDInstance,
+		"putArgoCDCredentials": s.putArgoCDCredentials,
+		"listAddons":           s.listAddons,
+		"createAddon":          s.createAddon,
+		"getAddon":             s.getAddon,
+		"updateAddon":          s.updateAddon,
+		"deleteAddon":          s.deleteAddon,
+		"listAddonVersions":    s.listAddonVersions,
+		"createAddonVersion":   s.createAddonVersion,
+		"getAddonVersion":      s.getAddonVersion,
+		"updateAddonVersion":   s.updateAddonVersion,
+		"deleteAddonVersion":   s.deleteAddonVersion,
+		"listOverlays":         s.listOverlays,
+		"createOverlay":        s.createOverlay,
+		"getOverlay":           s.getOverlay,
+		"updateOverlay":        s.updateOverlay,
+		"deleteOverlay":        s.deleteOverlay,
+		"listClusters":         s.listClusters,
+		"onboardCluster":       s.onboardCluster,
+		"getCluster":           s.getCluster,
+		"listAudit":            s.listAudit,
+	}
+}
+
+// page reads limit and cursor.
+func page(w http.ResponseWriter, r *http.Request) (store.Page, bool) {
+	p := store.Page{Cursor: r.URL.Query().Get("cursor")}
+	if l := r.URL.Query().Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 || n > 500 {
+			WriteProblem(w, http.StatusBadRequest, "", "limit must be 1 to 500")
+			return p, false
+		}
+		p.Limit = n
+	}
+	return p, true
+}
+
+func writeList[T any](w http.ResponseWriter, items []T, next string) {
+	if items == nil {
+		items = []T{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next})
+}
+
+// patch applies a PATCH body to cur: each top-level field it names replaces
+// the current one. Fields in immutable may be sent only with their current value.
+func patch[T any](w http.ResponseWriter, r *http.Request, cur T, immutable ...string) (T, bool) {
+	var zero T
+	var body map[string]json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		WriteProblem(w, http.StatusBadRequest, "", "invalid JSON body: "+err.Error())
+		return zero, false
+	}
+	raw, _ := json.Marshal(cur)
+	var m map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &m)
+	for k, v := range body {
+		old, known := m[k]
+		if !known {
+			WriteProblem(w, http.StatusBadRequest, "", fmt.Sprintf("unknown field %q", k))
+			return zero, false
+		}
+		for _, f := range immutable {
+			if f == k && !jsonEqual(old, v) {
+				WriteProblem(w, http.StatusUnprocessableEntity, "", fmt.Sprintf("field %q cannot change", k))
+				return zero, false
+			}
+		}
+		m[k] = v
+	}
+	merged, _ := json.Marshal(m)
+	var out T
+	if err := json.Unmarshal(merged, &out); err != nil {
+		WriteProblem(w, http.StatusBadRequest, "", "invalid field value: "+err.Error())
+		return zero, false
+	}
+	// Fields the API never shows (json:"-") keep their current value.
+	copyHidden(&out, cur)
+	return out, true
+}
+
+func jsonEqual(a, b json.RawMessage) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return bytes.Equal(a, b)
+	}
+	return reflect.DeepEqual(x, y)
+}
+
+func copyHidden[T any](dst *T, src T) {
+	dv, sv := reflect.ValueOf(dst).Elem(), reflect.ValueOf(src)
+	if dv.Kind() != reflect.Struct {
+		return
+	}
+	for i := 0; i < dv.NumField(); i++ {
+		if dv.Type().Field(i).Tag.Get("json") == "-" {
+			dv.Field(i).Set(sv.Field(i))
+		}
+	}
+}
+
+func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
+	p, ok := page(w, r)
+	if !ok {
+		return
+	}
+	items, next, err := s.d.Store.ListAudit(r.Context(), store.AuditFilter{Object: r.URL.Query().Get("object"), Actor: r.URL.Query().Get("actor")}, p)
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeList(w, items, next)
+}
+
+// audit writes an audit row for the caller in tx.
+func audit(tx *store.Tx, r *http.Request, action, kind, key string, before, after any) error {
+	return tx.Audit(store.AuditEntry{Actor: PrincipalFrom(r.Context()).Subject, Action: action, ObjectKind: kind, ObjectKey: key, Before: before, After: after})
 }

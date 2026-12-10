@@ -1,0 +1,208 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	apispec "github.com/zufardhiyaulhaq/addon-manager/api"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/api"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd/argocdfake"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/onboard"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/registry"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store/storetest"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/access/inline"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/authn/statictoken"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/authstrategy/satoken"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/authz/roles"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/credential"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/credential/db"
+)
+
+var specDoc = func() *openapi3.T {
+	doc, err := openapi3.NewLoader().LoadFromData(apispec.OpenAPI)
+	if err != nil {
+		panic(err)
+	}
+	return doc
+}()
+
+type harness struct {
+	t     *testing.T
+	h     http.Handler
+	store *store.Store
+	argo  *argocdfake.Server
+	kube  *fake.Clientset
+	creds adapter.CredentialStore
+}
+
+// fillTokens plays the token controller: it fills every token Secret on get.
+func fillTokens(cs *fake.Clientset, token string) {
+	var n int32
+	cs.PrependReactor("get", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		atomic.AddInt32(&n, 1)
+		obj, err := cs.Tracker().Get(corev1.SchemeGroupVersion.WithResource("secrets"), a.GetNamespace(), a.(k8stesting.GetAction).GetName())
+		if err != nil {
+			return true, nil, err
+		}
+		s := obj.(*corev1.Secret).DeepCopy()
+		if len(s.Data["token"]) == 0 {
+			s.Data = map[string][]byte{"token": []byte(token), "ca.crt": []byte("cluster-ca")}
+			_ = cs.Tracker().Update(corev1.SchemeGroupVersion.WithResource("secrets"), s, a.GetNamespace())
+		}
+		return true, s, nil
+	})
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	st := storetest.New(t)
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	dbc, err := db.New(st.Pool(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, _ := credential.NewRouter(dbc)
+	argo := argocdfake.New("argo-token")
+	t.Cleanup(argo.Close)
+	kube := fake.NewSimpleClientset()
+	fillTokens(kube, "jwt-1")
+	reg := registry.NewBuiltin(st, creds)
+	newArgo := func(i adapter.ArgoCDInstance) *argocd.Client { return argocd.New(i, http.DefaultClient) }
+	ob := &onboard.Service{
+		Store:    st,
+		Registry: reg,
+		Strategies: map[string]adapter.ClusterAuthStrategy{"serviceaccount-token": satoken.New(satoken.Options{
+			TokenWait: time.Second, Clientset: func([]byte) (kubernetes.Interface, error) { return kube, nil }})},
+		Access:    map[string]adapter.ClusterAccessProvider{"inline": inline.New(creds)},
+		Creds:     creds,
+		NewArgoCD: newArgo,
+	}
+	h := api.NewHandler(api.Deps{
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Store:  st,
+		Authenticators: []adapter.Authenticator{statictoken.New([]statictoken.Token{
+			{Name: "admin", Token: "admin-token", Groups: []string{"admins"}},
+			{Name: "ops", Token: "ops-token", Groups: []string{"ops"}},
+			{Name: "viewer", Token: "viewer-token", Groups: []string{"view"}},
+		})},
+		Authorizer: roles.New([]string{"admins"}, []string{"ops"}, []string{"view"}),
+		Services:   api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob},
+	})
+	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds}
+}
+
+type resp struct {
+	*httptest.ResponseRecorder
+}
+
+func (r resp) json(t *testing.T) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(r.Body.Bytes(), &m); err != nil {
+		t.Fatalf("body %q: %v", r.Body.String(), err)
+	}
+	return m
+}
+
+// do sends a request as token ("admin" by default) and checks the response
+// against api/openapi.yaml.
+func (h *harness) do(method, path string, body any, hdr ...string) resp {
+	h.t.Helper()
+	return h.as("admin-token", method, path, body, hdr...)
+}
+
+func (h *harness) as(token, method, path string, body any, hdr ...string) resp {
+	h.t.Helper()
+	var rd io.Reader
+	if body != nil {
+		if s, ok := body.(string); ok {
+			rd = strings.NewReader(s)
+		} else {
+			b, _ := json.Marshal(body)
+			rd = bytes.NewReader(b)
+		}
+	}
+	r := httptest.NewRequest(method, path, rd)
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("Content-Type", "application/json")
+	for i := 0; i+1 < len(hdr); i += 2 {
+		r.Header.Set(hdr[i], hdr[i+1])
+	}
+	rec := httptest.NewRecorder()
+	h.h.ServeHTTP(rec, r)
+	h.checkSpec(method, path, rec)
+	return resp{rec}
+}
+
+func (h *harness) checkSpec(method, path string, rec *httptest.ResponseRecorder) {
+	h.t.Helper()
+	opID, params, ok := api.Match(method, strings.SplitN(path, "?", 2)[0])
+	if !ok {
+		return
+	}
+	var route *routers.Route
+	for tmpl, item := range specDoc.Paths.Map() {
+		for m, op := range item.Operations() {
+			if op.OperationID == opID {
+				route = &routers.Route{Spec: specDoc, Path: tmpl, PathItem: item, Method: m, Operation: op}
+			}
+		}
+	}
+	req := httptest.NewRequest(method, path, nil)
+	in := &openapi3filter.ResponseValidationInput{
+		RequestValidationInput: &openapi3filter.RequestValidationInput{Request: req, PathParams: params, Route: route},
+		Status:                 rec.Code,
+		Header:                 rec.Header(),
+		Body:                   io.NopCloser(bytes.NewReader(rec.Body.Bytes())),
+		Options:                &openapi3filter.Options{IncludeResponseStatus: true},
+	}
+	if err := openapi3filter.ValidateResponse(context.Background(), in); err != nil {
+		h.t.Errorf("%s %s → %d does not match openapi.yaml: %v\nbody: %s", method, path, rec.Code, err, rec.Body.String())
+	}
+}
+
+func etag(r resp) string { return r.Header().Get("ETag") }
+
+// seedArgoCD registers ArgoCD instance a1 (pointing at the fake) with credentials.
+func (h *harness) seedArgoCD(name string) {
+	h.t.Helper()
+	if r := h.do("POST", "/v1/argocd-instances", map[string]any{"name": name, "url": h.argo.URL()}); r.Code != 201 {
+		h.t.Fatalf("create argocd: %d %s", r.Code, r.Body)
+	}
+	if r := h.do("PUT", "/v1/argocd-instances/"+name+"/credentials", map[string]any{"token": "argo-token"}); r.Code != 204 {
+		h.t.Fatalf("credentials: %d %s", r.Code, r.Body)
+	}
+}
+
+func onboardBody(name, argo string) map[string]any {
+	return map[string]any{
+		"name": name, "env": "prod", "provider": "test", "labels": map[string]string{"env": "prod"},
+		"argocd_instance": argo,
+		"argocd_endpoint": map[string]any{"server": "https://10.0.0.10:6443"},
+		"auth":            map[string]any{"strategy": "serviceaccount-token"},
+		"access":          map[string]any{"kubeconfig": "U0VOVElORUwtS1VCRUNPTkZJRw=="}, // "SENTINEL-KUBECONFIG"
+	}
+}
