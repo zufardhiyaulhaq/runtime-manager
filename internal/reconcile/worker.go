@@ -74,8 +74,11 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 	now := m.d.Now()
 	if cl.K8sVersion == "" || cl.K8sCheckedAt == nil || now.Sub(*cl.K8sCheckedAt) >= time.Hour {
 		// A list, not a GET by name: ArgoCD answers 403 for a name it does
-		// not have. An empty list means "not there yet".
-		recs, err := c.ListClusters(ctx, cl.Name, "")
+		// not have. An empty list means "not there yet". The list is
+		// filtered by server in ArgoCD (the record key, so at most one
+		// record), not the whole list for each cluster. The name is
+		// checked here, so a record of another cluster is never read.
+		recs, err := c.ListClusters(ctx, cl.Name, cl.Endpoint.Server)
 		if err != nil && !errors.Is(err, argocd.ErrNotFound) {
 			return err
 		}

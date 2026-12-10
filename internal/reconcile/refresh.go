@@ -18,7 +18,7 @@ const needsMaterialMsg = "a ref changed, but this login needs inline material: c
 
 // errPrefix starts every last_error the refresh writes. The refresh clears
 // only errors with this prefix, so an error set by another flow stays.
-const errPrefix = "credential refresh: "
+const errPrefix = store.RefreshErrorPrefix
 
 // refreshDue reports whether the refs of cl were not checked within
 // credential_refresh.
@@ -131,7 +131,8 @@ func (m *Manager) refreshOK(ctx context.Context, cl store.Cluster, hash string) 
 }
 
 // refreshFailed keeps the old hash, shows msg on the cluster and returns cause.
-// The write is skipped if the row changed since cl was read.
+// The write is skipped if the row changed since cl was read. An error another
+// flow set stays: the store writes msg only over an empty or refresh error.
 func (m *Manager) refreshFailed(ctx context.Context, cl store.Cluster, msg string, cause error) error {
 	if _, err := m.d.Store.SetClusterRefsIf(ctx, cl.Name, cl.RV, cl.RefsHash, errPrefix+msg, true); err != nil {
 		return errors.Join(cause, err)

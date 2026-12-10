@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
@@ -328,5 +329,36 @@ func TestRefreshUnreachableTargetIsPerCluster(t *testing.T) {
 	// And ArgoCD was not treated as down: c1's instance kept its state.
 	if a, _ := e.store.GetInstance(bg, "c1", "a"); a.State != store.StateReady || a.Health == "Unknown" {
 		t.Fatalf("c1 a = %s/%s, want READY and not Unknown", a.State, a.Health)
+	}
+}
+
+// A failed refresh must not overwrite an error another flow set, such as the
+// D11 leftover message. Otherwise the next good check clears the refresh
+// error and the leftover signal is gone.
+func TestRefreshFailureKeepsLeftoverMessage(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: 50 * time.Millisecond})
+	e.refreshCluster(true)
+	e.start()
+	e.storedHash()
+	leftover := clusterlogin.LeftoverMessage([]string{"https://10.9.9.9:6443"}, nil)
+	storetest.Exec(t, e.store, `UPDATE clusters SET last_error = $1 WHERE name = 'c1'`, leftover)
+	// The CA ref goes away: the refs cannot be read, so the refresh fails.
+	if err := e.creds.Delete(bg, caRef); err != nil {
+		t.Fatal(err)
+	}
+	before := e.checkedAt()
+	waitFor(t, 5*time.Second, "failed check", func() bool { return e.checkedAt().After(before) })
+	if got := e.lastError(); got != leftover {
+		t.Errorf("after a failed refresh last_error = %q, want the leftover message", got)
+	}
+	// The ref comes back with the same bytes: the next check succeeds.
+	if err := e.creds.Put(bg, caRef, []byte("ca-one")); err != nil {
+		t.Fatal(err)
+	}
+	before = e.checkedAt()
+	waitFor(t, 5*time.Second, "good check", func() bool { return e.checkedAt().After(before) })
+	time.Sleep(200 * time.Millisecond)
+	if got := e.lastError(); got != leftover {
+		t.Errorf("after a good refresh last_error = %q, want the leftover message", got)
 	}
 }

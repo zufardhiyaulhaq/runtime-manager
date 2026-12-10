@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -410,8 +411,14 @@ func TestPurgeOldOperations(t *testing.T) {
 
 func TestVersionReadUsesList(t *testing.T) {
 	e := newEnv(t, config.Reconcile{})
-	e.argo.PutCluster(api.Cluster{Name: "c1", Server: "https://10.0.0.10:6443"})
+	const server = "https://10.0.0.10:6443"
+	storetest.Exec(t, e.store, `UPDATE clusters SET argocd_endpoint = $1 WHERE name = 'c1'`, `{"server":"`+server+`"}`)
+	e.argo.PutCluster(api.Cluster{Name: "c1", Server: server})
 	e.argo.SetClusterInfo("c1", api.ClusterInfo{ServerVersion: "1.31"})
+	// Many other clusters: the version read of c1 must not list them all.
+	for i := range 3 {
+		e.argo.PutCluster(api.Cluster{Name: "other", Server: "https://10.0.1." + string(rune('1'+i)) + ":6443"})
+	}
 	e.start()
 	waitFor(t, 3*time.Second, "k8s version from ArgoCD", func() bool {
 		c, _ := e.store.GetCluster(bg, "c1")
@@ -420,16 +427,19 @@ func TestVersionReadUsesList(t *testing.T) {
 	calls := e.argo.ClusterCalls()
 	list := false
 	for _, c := range calls {
-		// The whole list, filtered by name in the client: ArgoCD's name
-		// filter returns only the first match.
-		if c == "GET /api/v1/clusters" {
+		// A list filtered by server: the server is the record key, so
+		// ArgoCD returns at most one record.
+		if c == "GET /api/v1/clusters?server="+url.QueryEscape(server) {
 			list = true
+		}
+		if c == "GET /api/v1/clusters" {
+			t.Errorf("the whole list was read for one cluster's version: %v", calls)
 		}
 		if strings.HasPrefix(c, "GET /api/v1/clusters/") {
 			t.Errorf("GET by name sent: %s", c)
 		}
 	}
 	if !list {
-		t.Errorf("no cluster list; calls = %v", calls)
+		t.Errorf("no cluster list by server; calls = %v", calls)
 	}
 }
