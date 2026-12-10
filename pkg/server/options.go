@@ -1,0 +1,90 @@
+// Package server runs addon-manager. A private build imports it and adds its
+// own adapters with the With... options:
+//
+//	server.Run(ctx, "/etc/addon-manager/config.yaml", server.WithAuthStrategy(myStrategy))
+package server
+
+import (
+	"log/slog"
+	"net"
+
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+)
+
+// Option adds an adapter or changes how Run starts.
+type Option func(*options)
+
+type options struct {
+	creds      []adapter.CredentialStore
+	access     []adapter.ClusterAccessProvider
+	strategies []adapter.ClusterAuthStrategy
+	authn      []adapter.Authenticator
+	authz      adapter.Authorizer
+	drivers    []adapter.Driver
+	apiL, opsL net.Listener
+	logger     *slog.Logger
+}
+
+// WithCredentialStore adds a store for its ref scheme. Same scheme as the
+// built-in "db" replaces it.
+func WithCredentialStore(s adapter.CredentialStore) Option {
+	return func(o *options) { o.creds = append(o.creds, s) }
+}
+
+// WithAccessProvider adds a ClusterAccessProvider (by Name).
+func WithAccessProvider(p adapter.ClusterAccessProvider) Option {
+	return func(o *options) { o.access = append(o.access, p) }
+}
+
+// WithAuthStrategy adds a ClusterAuthStrategy (by Name).
+func WithAuthStrategy(s adapter.ClusterAuthStrategy) Option {
+	return func(o *options) { o.strategies = append(o.strategies, s) }
+}
+
+// WithAuthenticator adds an Authenticator before the built-in static tokens.
+func WithAuthenticator(a adapter.Authenticator) Option {
+	return func(o *options) { o.authn = append(o.authn, a) }
+}
+
+// WithAuthorizer replaces the built-in role mapping.
+func WithAuthorizer(a adapter.Authorizer) Option {
+	return func(o *options) { o.authz = a }
+}
+
+// WithDriver adds a Driver (by Type).
+func WithDriver(d adapter.Driver) Option {
+	return func(o *options) { o.drivers = append(o.drivers, d) }
+}
+
+// WithListeners serves on the given listeners instead of the config addresses.
+func WithListeners(api, ops net.Listener) Option {
+	return func(o *options) { o.apiL, o.opsL = api, ops }
+}
+
+// WithLogger sets the logger.
+func WithLogger(l *slog.Logger) Option {
+	return func(o *options) { o.logger = l }
+}
+
+// byName merges built-ins with added adapters. An added adapter replaces a
+// built-in of the same name; two added adapters with one name are an error.
+func byName[T any](kind string, builtins, added []T, name func(T) string) (map[string]T, error) {
+	out := map[string]T{}
+	for _, b := range builtins {
+		out[name(b)] = b
+	}
+	seen := map[string]bool{}
+	for _, a := range added {
+		n := name(a)
+		if seen[n] {
+			return nil, &dupError{kind: kind, name: n}
+		}
+		seen[n] = true
+		out[n] = a
+	}
+	return out, nil
+}
+
+type dupError struct{ kind, name string }
+
+func (e *dupError) Error() string { return "server: two " + e.kind + " adapters named " + e.name }

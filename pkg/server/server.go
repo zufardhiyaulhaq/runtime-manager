@@ -1,0 +1,165 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+
+	"github.com/zufardhiyaulhaq/addon-manager/internal/api"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/config"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/metrics"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/onboard"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/reconcile"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/registry"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/access/inline"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/authn/statictoken"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/authstrategy/satoken"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/authz/roles"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/credential"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/credential/db"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/driver/argocdhelm"
+)
+
+// Run starts the API, the ops endpoints and the reconciler, and blocks until
+// ctx ends. Then it drains HTTP for up to 30 s and releases the leader lock.
+func Run(ctx context.Context, configPath string, opts ...Option) error {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	// Check adapter names before touching anything.
+	if _, err := byName("auth strategy", nil, o.strategies, adapter.ClusterAuthStrategy.Name); err != nil {
+		return err
+	}
+	if _, err := byName("access provider", nil, o.access, adapter.ClusterAccessProvider.Name); err != nil {
+		return err
+	}
+	if _, err := byName("driver", nil, o.drivers, adapter.Driver.Type); err != nil {
+		return err
+	}
+	log := o.logger
+	if log == nil {
+		log = slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		return err
+	}
+
+	dbc, err := db.New(st.Pool(), cfg.Credentials.DBKey)
+	if err != nil {
+		return err
+	}
+	credMap, err := byName("credential store", []adapter.CredentialStore{dbc}, o.creds, adapter.CredentialStore.Scheme)
+	if err != nil {
+		return err
+	}
+	var credList []adapter.CredentialStore
+	for _, c := range credMap {
+		credList = append(credList, c)
+	}
+	creds, err := credential.NewRouter(credList...)
+	if err != nil {
+		return err
+	}
+	strategies, _ := byName("auth strategy", []adapter.ClusterAuthStrategy{satoken.New(satoken.Options{})}, o.strategies, adapter.ClusterAuthStrategy.Name)
+	access, _ := byName("access provider", []adapter.ClusterAccessProvider{inline.New(creds)}, o.access, adapter.ClusterAccessProvider.Name)
+	drivers, _ := byName("driver", []adapter.Driver{argocdhelm.New()}, o.drivers, adapter.Driver.Type)
+
+	var tokens []statictoken.Token
+	for _, t := range cfg.Auth.StaticTokens {
+		tokens = append(tokens, statictoken.Token{Name: t.Name, Token: t.Token, Groups: t.Groups})
+	}
+	authn := append(append([]adapter.Authenticator(nil), o.authn...), statictoken.New(tokens))
+	authz := o.authz
+	if authz == nil {
+		authz = roles.New(cfg.Auth.Roles.Admin, cfg.Auth.Roles.Operator, cfg.Auth.Roles.Viewer)
+	}
+
+	reg := registry.NewBuiltin(st, creds)
+	hc := &http.Client{Timeout: 30 * time.Second}
+	newArgo := func(i adapter.ArgoCDInstance) *argocd.Client { return argocd.New(i, hc) }
+	inst := &instances.Service{Store: st, Drivers: drivers, Authorizer: authz,
+		AppNamespace: func(ctx context.Context, name string) (string, error) {
+			i, err := st.GetArgoCDInstance(ctx, name)
+			return i.Namespace, err
+		}}
+	ob := &onboard.Service{Store: st, Registry: reg, Strategies: strategies, Access: access, Creds: creds, NewArgoCD: newArgo}
+
+	promReg := prometheus.NewRegistry()
+	promReg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	m := metrics.New(promReg)
+
+	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Authenticators: authn, Authorizer: authz,
+		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst}})
+	opsH := api.NewOpsHandler(st, promReg)
+
+	apiL, opsL := o.apiL, o.opsL
+	if apiL == nil {
+		if apiL, err = net.Listen("tcp", cfg.Listen); err != nil {
+			return err
+		}
+	}
+	if opsL == nil {
+		if opsL, err = net.Listen("tcp", cfg.OpsListen); err != nil {
+			apiL.Close()
+			return err
+		}
+	}
+	apiSrv := &http.Server{Handler: apiH, ReadHeaderTimeout: 10 * time.Second}
+	opsSrv := &http.Server{Handler: opsH, ReadHeaderTimeout: 10 * time.Second}
+
+	rctx, rcancel := context.WithCancel(context.Background())
+	mgr := reconcile.New(reconcile.Deps{Store: st, Registry: reg, Instances: inst, NewArgoCD: newArgo, Config: cfg.Reconcile, Metrics: m, Logger: log})
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	wg.Add(3)
+	go func() { defer wg.Done(); _ = mgr.Run(rctx) }()
+	go func() { defer wg.Done(); errs <- serve(apiSrv, apiL) }()
+	go func() { defer wg.Done(); errs <- serve(opsSrv, opsL) }()
+	log.Info("addon-manager started", "api", apiL.Addr().String(), "ops", opsL.Addr().String())
+
+	var runErr error
+	select {
+	case <-ctx.Done():
+	case runErr = <-errs:
+	}
+	sctx, scancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer scancel()
+	_ = apiSrv.Shutdown(sctx)
+	_ = opsSrv.Shutdown(sctx)
+	rcancel()
+	wg.Wait()
+	if runErr != nil {
+		return fmt.Errorf("server: %w", runErr)
+	}
+	return nil
+}
+
+func serve(s *http.Server, l net.Listener) error {
+	if err := s.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}

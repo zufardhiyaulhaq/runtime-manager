@@ -1,0 +1,158 @@
+package server_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd/argocdfake"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/config"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/reconcile"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/registry"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store/storetest"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	api "github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/server"
+)
+
+type testStrategy struct{ name string }
+
+func (s testStrategy) Name() string         { return s.name }
+func (s testStrategy) NeedsBootstrap() bool { return false }
+func (s testStrategy) Login(context.Context, adapter.LoginInput) (api.ClusterConfig, error) {
+	return api.ClusterConfig{BearerToken: "from-test-strategy"}, nil
+}
+
+type running struct {
+	url    string
+	ops    string
+	cancel context.CancelFunc
+	done   chan error
+	schema *store.Store
+}
+
+// start runs server.Run against a fresh schema and returns its addresses.
+func start(t *testing.T, opts ...server.Option) *running {
+	t.Helper()
+	schemaStore := storetest.Open(t)
+	var schema string
+	_ = schemaStore.Pool().QueryRow(context.Background(), `SELECT current_schema()`).Scan(&schema)
+	url := storetest.URL(t)
+	sep := "?"
+	if strings.Contains(url, "?") {
+		sep = "&"
+	}
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	t.Setenv("DATABASE_URL", url+sep+"search_path="+schema)
+	t.Setenv("ADDON_MANAGER_DB_KEY", base64.StdEncoding.EncodeToString(key))
+	t.Setenv("TEST_ADMIN_TOKEN", "admin-token")
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	_ = os.WriteFile(cfg, []byte("reconcile:\n  interval: 200ms\nauth:\n  static_tokens:\n  - {name: admin, token_env: TEST_ADMIN_TOKEN, groups: [admins]}\n  roles:\n    admin: [admins]\n"), 0o600)
+	apiL, _ := net.Listen("tcp", "127.0.0.1:0")
+	opsL, _ := net.Listen("tcp", "127.0.0.1:0")
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &running{url: "http://" + apiL.Addr().String(), ops: "http://" + opsL.Addr().String(), cancel: cancel, done: make(chan error, 1), schema: schemaStore}
+	opts = append(opts, server.WithListeners(apiL, opsL), server.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	go func() { r.done <- server.Run(ctx, cfg, opts...) }()
+	t.Cleanup(func() { cancel(); <-r.done })
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if resp, err := http.Get(r.ops + "/readyz"); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				return r
+			}
+		}
+		select {
+		case err := <-r.done:
+			t.Fatalf("Run returned early: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	t.Fatal("server not ready")
+	return nil
+}
+
+func (r *running) call(t *testing.T, method, path string, body any) *http.Response {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest(method, r.url+path, bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer admin-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func TestRunWithCustomStrategy(t *testing.T) {
+	argo := argocdfake.New("argo-token")
+	defer argo.Close()
+	r := start(t, server.WithAuthStrategy(testStrategy{"test-strategy"}))
+	for _, step := range []struct {
+		method, path string
+		body         any
+		want         int
+	}{
+		{"POST", "/v1/argocd-instances", map[string]any{"name": "a1", "url": argo.URL()}, 201},
+		{"PUT", "/v1/argocd-instances/a1/credentials", map[string]any{"token": "argo-token"}, 204},
+		{"POST", "/v1/clusters", map[string]any{"name": "c1", "argocd_instance": "a1", "argocd_endpoint": map[string]any{"server": "https://10.0.0.10:6443"}, "auth": map[string]any{"strategy": "test-strategy"}}, 201},
+	} {
+		resp := r.call(t, step.method, step.path, step.body)
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != step.want {
+			t.Fatalf("%s %s = %d %s", step.method, step.path, resp.StatusCode, b)
+		}
+	}
+	if tok := argo.Clusters()["c1"].Config.BearerToken; tok != "from-test-strategy" {
+		t.Errorf("token = %q", tok)
+	}
+}
+
+func TestDuplicateAdapterName(t *testing.T) {
+	err := server.Run(context.Background(), "/nonexistent", server.WithAuthStrategy(testStrategy{"dup"}), server.WithAuthStrategy(testStrategy{"dup"}))
+	if err == nil || !strings.Contains(err.Error(), "dup") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestGracefulShutdown(t *testing.T) {
+	r := start(t)
+	time.Sleep(300 * time.Millisecond) // let the reconciler take the lock
+	r.cancel()
+	select {
+	case err := <-r.done:
+		if err != nil {
+			t.Fatalf("Run = %v", err)
+		}
+		r.done <- nil // for the cleanup
+	case <-time.After(30 * time.Second):
+		t.Fatal("Run did not return within 30s")
+	}
+	m := reconcile.New(reconcile.Deps{Store: r.schema, Registry: registry.NewBuiltin(r.schema, nil), Config: config.Reconcile{Interval: time.Second}, LeaderRetry: 100 * time.Millisecond,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = m.Run(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for !m.IsLeader() {
+		if time.Now().After(deadline) {
+			t.Fatal("lock was not released")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

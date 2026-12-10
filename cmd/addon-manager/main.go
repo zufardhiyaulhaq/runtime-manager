@@ -2,11 +2,14 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/config"
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/server"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -19,10 +22,10 @@ func main() {
 	}
 	configPath := flag.String("config", "/etc/addon-manager/config.yaml", "path to the config file")
 	flag.Parse()
-	if _, err := config.Load(*configPath); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := server.Run(ctx, *configPath); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Fprintln(os.Stderr, "addon-manager: server is not wired yet")
-	os.Exit(1)
 }
