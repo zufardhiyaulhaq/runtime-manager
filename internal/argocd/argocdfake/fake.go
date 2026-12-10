@@ -1,0 +1,235 @@
+// Package argocdfake is an in-memory ArgoCD API for tests. It implements only
+// the calls internal/argocd makes; the kind e2e test checks the real thing.
+package argocdfake
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+
+	api "github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+)
+
+// Delete records one application delete.
+type Delete struct {
+	Name    string
+	Cascade bool
+}
+
+// Server is the fake.
+type Server struct {
+	srv   *httptest.Server
+	token string
+
+	mu       sync.Mutex
+	apps     map[string]api.Application
+	clusters map[string]api.Cluster
+	projects map[string]api.AppProject
+	deletes  []Delete
+	fail     map[string]int
+	queries  map[string]url.Values
+	calls    map[string]int
+}
+
+// New starts a fake that accepts only token.
+func New(token string) *Server {
+	s := &Server{token: token, apps: map[string]api.Application{}, clusters: map[string]api.Cluster{},
+		projects: map[string]api.AppProject{}, fail: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{}}
+	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
+	return s
+}
+
+func (s *Server) URL() string { return s.srv.URL }
+func (s *Server) Close()      { s.srv.Close() }
+
+// FailNext makes the next request whose path starts with prefix return code.
+func (s *Server) FailNext(prefix string, code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail[prefix] = code
+}
+
+// SetStatus sets an application's status.
+func (s *Server) SetStatus(app string, st api.ApplicationStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.apps[app]
+	a.Status = st
+	s.apps[app] = a
+}
+
+// SetClusterInfo sets what ArgoCD reports about a cluster.
+func (s *Server) SetClusterInfo(name string, i api.ClusterInfo) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.clusters[name]
+	c.Info = i
+	s.clusters[name] = c
+}
+
+// PutApp stores an application as if someone else created or edited it.
+func (s *Server) PutApp(a api.Application) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.apps[a.Metadata.Name] = a
+}
+
+func (s *Server) Apps() map[string]api.Application {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]api.Application{}
+	for k, v := range s.apps {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Server) Clusters() map[string]api.Cluster {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]api.Cluster{}
+	for k, v := range s.clusters {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Server) Projects() map[string]api.AppProject {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]api.AppProject{}
+	for k, v := range s.projects {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Server) Deletes() []Delete {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Delete(nil), s.deletes...)
+}
+
+// LastQuery returns the query of the last request to path.
+func (s *Server) LastQuery(path string) url.Values {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.queries[path]
+}
+
+// Calls counts requests by "METHOD path".
+func (s *Server) Calls(methodPath string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls[methodPath]
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func notFound(w http.ResponseWriter, what string) {
+	writeJSON(w, http.StatusNotFound, map[string]any{"message": what + " not found", "code": 5})
+}
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.queries[r.URL.Path] = r.URL.Query()
+	s.calls[r.Method+" "+r.URL.Path]++
+	for prefix, code := range s.fail {
+		if strings.HasPrefix(r.URL.Path, prefix) {
+			delete(s.fail, prefix)
+			writeJSON(w, code, map[string]any{"message": "injected failure"})
+			return
+		}
+	}
+	if r.URL.Path == "/api/version" {
+		writeJSON(w, 200, map[string]any{"Version": "v3.0.0+fake"})
+		return
+	}
+	if r.Header.Get("Authorization") != "Bearer "+s.token {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"message": "invalid session"})
+		return
+	}
+	path := r.URL.Path
+	switch {
+	case path == "/api/v1/session/userinfo":
+		writeJSON(w, 200, map[string]any{"loggedIn": true})
+	case path == "/api/v1/clusters" && r.Method == http.MethodPost:
+		var c api.Cluster
+		_ = json.NewDecoder(r.Body).Decode(&c)
+		c.Info = s.clusters[c.Name].Info
+		s.clusters[c.Name] = c
+		writeJSON(w, 200, c)
+	case strings.HasPrefix(path, "/api/v1/clusters/"):
+		name := strings.TrimPrefix(path, "/api/v1/clusters/")
+		c, ok := s.clusters[name]
+		if !ok {
+			notFound(w, "cluster")
+			return
+		}
+		if r.Method == http.MethodDelete {
+			delete(s.clusters, name)
+			writeJSON(w, 200, map[string]any{})
+			return
+		}
+		writeJSON(w, 200, c)
+	case path == "/api/v1/projects" && r.Method == http.MethodPost:
+		var body struct {
+			Project api.AppProject `json:"project"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		s.projects[body.Project.Metadata.Name] = body.Project
+		writeJSON(w, 200, body.Project)
+	case strings.HasPrefix(path, "/api/v1/projects/"):
+		name := strings.TrimPrefix(path, "/api/v1/projects/")
+		p, ok := s.projects[name]
+		if !ok {
+			notFound(w, "project")
+			return
+		}
+		if r.Method == http.MethodDelete {
+			delete(s.projects, name)
+			writeJSON(w, 200, map[string]any{})
+			return
+		}
+		writeJSON(w, 200, p)
+	case path == "/api/v1/applications" && r.Method == http.MethodPost:
+		var a api.Application
+		_ = json.NewDecoder(r.Body).Decode(&a)
+		a.Status = s.apps[a.Metadata.Name].Status
+		s.apps[a.Metadata.Name] = a
+		writeJSON(w, 200, a)
+	case path == "/api/v1/applications" && r.Method == http.MethodGet:
+		proj := r.URL.Query().Get("projects")
+		var items []api.Application
+		for _, a := range s.apps {
+			if proj == "" || a.Spec.Project == proj {
+				items = append(items, a)
+			}
+		}
+		writeJSON(w, 200, map[string]any{"items": items})
+	case strings.HasPrefix(path, "/api/v1/applications/"):
+		name := strings.TrimPrefix(path, "/api/v1/applications/")
+		a, ok := s.apps[name]
+		if !ok {
+			notFound(w, "application")
+			return
+		}
+		if r.Method == http.MethodDelete {
+			delete(s.apps, name)
+			s.deletes = append(s.deletes, Delete{Name: name, Cascade: r.URL.Query().Get("cascade") != "false"})
+			writeJSON(w, 200, map[string]any{})
+			return
+		}
+		writeJSON(w, 200, a)
+	default:
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"message": "fake: " + r.Method + " " + path})
+	}
+}
