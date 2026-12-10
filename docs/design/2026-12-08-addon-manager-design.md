@@ -160,7 +160,7 @@ Steps, each idempotent (a retry continues from the first step not done):
 
 **Retire an ArgoCD instance.** `draining` refuses new onboarding; its clusters keep working. `DELETE` is refused while a cluster that is not `OFFBOARDED` uses it. To move a cluster in v1: offboard with `mode=orphan`, onboard elsewhere, adopt.
 
-**Change endpoint or certificate.** `PATCH .../argocd-endpoint` saves the current config, updates the ArgoCD cluster record under the same name (delete and create if `server` cannot change in place), waits up to 2 minutes for `connectionState: Successful`, and restores the old config on failure. Applications use `destination.name`, so none of them change. When `caData` or the client cert is a `CredentialStore` ref, the reconciler re-reads it every hour and pushes a changed value the same way, so certificate renewal needs no call.
+**Change endpoint or certificate.** `PATCH .../argocd-endpoint` runs inside the request and records an `update-endpoint` Operation whose params hold the old and new endpoint, never login material. It builds the login again, then writes the ArgoCD cluster record under the same name. ArgoCD contacts the API server before it saves a record, so a server it cannot reach fails the call and nothing changes. When `server` changes, the new record is created first, and then every other record with the cluster's name is deleted by server URL. If such a delete fails, the new endpoint is kept, the Operation fails and names the old record, and the same PATCH again finishes the cleanup. A server that another cluster already uses is refused (`409`). Applications use `destination.name`, so none of them change. When `caData` or the client cert is a `CredentialStore` ref, the reconciler re-reads it every hour and pushes a changed value the same way, so certificate renewal needs no call. A cluster whose login was sent inline cannot be rebuilt this way; the reconciler then sets the cluster's `last_error` and asks for `PUT .../argocd-auth` with the material. A gated endpoint change (M3) needs a login built from refs only.
 
 **Delete catalog entries.** Refused while any instance uses the addon, version or overlay. Deprecate first, move clusters off, then delete.
 
@@ -198,7 +198,7 @@ Each interface has a local default, a generic `http` adapter where it makes sens
 
 | Interface | v1 adapters | Selection |
 |---|---|---|
-| `CredentialStore` | `db` (AES-GCM, key from env or KMS), `k8s-secret` | by ref prefix (`db://`, `k8s-secret://`) |
+| `CredentialStore` | `db` (AES-GCM, key from env or KMS), `k8s-secret` (only the namespaces listed in its config) | by ref prefix (`db://`, `k8s-secret://`) |
 | `ClusterAccessProvider` | `inline`, `http` | per cluster |
 | `ClusterAuthStrategy` | `serviceaccount-token`, `client-cert`, `provided-token`, `exec` | per cluster |
 | `ArgoCDRegistry` | `builtin` | single |
