@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,21 +20,22 @@ const (
 
 // Operation is a long-running task.
 type Operation struct {
-	ID               string     `db:"id" json:"id"`
-	Kind             string     `db:"kind" json:"kind"`
-	Cluster          string     `db:"cluster" json:"cluster"`
-	Instance         string     `db:"instance" json:"instance"`
-	TargetGeneration int64      `db:"target_generation" json:"target_generation"`
-	State            string     `db:"state" json:"state"`
-	ApprovalRef      string     `db:"approval_ref" json:"approval_ref"`
-	Message          string     `db:"message" json:"message"`
-	Actor            string     `db:"actor" json:"actor"`
-	CreatedAt        time.Time  `db:"created_at" json:"created_at"`
-	UpdatedAt        time.Time  `db:"updated_at" json:"updated_at"`
-	FinishedAt       *time.Time `db:"finished_at" json:"finished_at"`
+	ID               string          `db:"id" json:"id"`
+	Kind             string          `db:"kind" json:"kind"`
+	Cluster          string          `db:"cluster" json:"cluster"`
+	Instance         string          `db:"instance" json:"instance"`
+	TargetGeneration int64           `db:"target_generation" json:"target_generation"`
+	State            string          `db:"state" json:"state"`
+	ApprovalRef      string          `db:"approval_ref" json:"approval_ref"`
+	Message          string          `db:"message" json:"message"`
+	Actor            string          `db:"actor" json:"actor"`
+	Params           json.RawMessage `db:"params" json:"params"`
+	CreatedAt        time.Time       `db:"created_at" json:"created_at"`
+	UpdatedAt        time.Time       `db:"updated_at" json:"updated_at"`
+	FinishedAt       *time.Time      `db:"finished_at" json:"finished_at"`
 }
 
-const opCols = `id::text AS id, kind, cluster, instance, target_generation, state, approval_ref, message, actor, created_at, updated_at, finished_at`
+const opCols = `id::text AS id, kind, cluster, instance, target_generation, state, approval_ref, message, actor, params, created_at, updated_at, finished_at`
 
 // OperationFilter narrows ListOperations.
 type OperationFilter struct {
@@ -46,8 +48,11 @@ func (t *Tx) CreateOperation(o Operation) (Operation, error) {
 	if o.State == "" {
 		o.State = OpRunning
 	}
-	rows, err := t.tx.Query(t.ctx, `INSERT INTO operations (kind, cluster, instance, target_generation, state, approval_ref, actor)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+opCols, o.Kind, o.Cluster, o.Instance, o.TargetGeneration, o.State, o.ApprovalRef, o.Actor)
+	if len(o.Params) == 0 {
+		o.Params = json.RawMessage(`{}`)
+	}
+	rows, err := t.tx.Query(t.ctx, `INSERT INTO operations (kind, cluster, instance, target_generation, state, approval_ref, actor, params)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING `+opCols, o.Kind, o.Cluster, o.Instance, o.TargetGeneration, o.State, o.ApprovalRef, o.Actor, string(o.Params))
 	return one[Operation](rows, err)
 }
 

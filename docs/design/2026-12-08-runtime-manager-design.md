@@ -100,7 +100,7 @@ Final values are built in this order, later wins:
 
 ## 8. API
 
-REST, defined in `api/openapi.yaml` (OpenAPI 3.1). Server and clients are generated (oapi-codegen; TypeScript for the UI). Errors are RFC 9457 `application/problem+json`. Lists use cursor pagination.
+REST, defined in `api/openapi.yaml` (OpenAPI 3.1). The spec is written by hand and checked against the server in tests (kin-openapi). Errors are RFC 9457 `application/problem+json`. Lists use cursor pagination.
 
 ```
 # admin: ArgoCD instances
@@ -243,7 +243,7 @@ Kubeconfigs stay in memory; stored credentials are never returned; logs mask tok
 
 - One YAML config file, secrets from env vars. Postgres is the only dependency; migrations are numbered SQL files in the binary. Installed with the project's Helm chart.
 - `/healthz`, `/readyz` and `/metrics` on a separate port: reconcile duration, Operations by state, ArgoCD errors per instance, orphans. Optional OpenTelemetry.
-- Stack: Go (stdlib `net/http`, `pgx`, `go-oidc`, `client-go`), oapi-codegen, React + Vite in `web/`, chart in `charts/`.
+- Stack: Go (stdlib `net/http`, `pgx`, `go-oidc`, `client-go`), React + Vite in `web/`, chart in `charts/`.
 - Tests: unit, one conformance suite per adapter, integration (Postgres, fake ArgoCD API), Vitest, and kind e2e (one ArgoCD cluster, 2 targets) covering every flow in section 9.
 - GitHub Actions on every PR. Release `vX.Y.Z`: image and charts (OCI) to `ghcr.io/zufardhiyaulhaq/`.
 

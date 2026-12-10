@@ -35,12 +35,15 @@ type Cluster struct {
 	State           string            `db:"state" json:"state"`
 	K8sVersion      string            `db:"k8s_version" json:"k8s_version"`
 	K8sCheckedAt    *time.Time        `db:"k8s_version_checked_at" json:"-"`
+	RefsHash        string            `db:"refs_hash" json:"-"`
+	RefsCheckedAt   *time.Time        `db:"refs_checked_at" json:"-"`
+	LastError       string            `db:"last_error" json:"last_error"`
 	RV              int64             `db:"rv" json:"-"`
 	CreatedAt       time.Time         `db:"created_at" json:"created_at"`
 	UpdatedAt       time.Time         `db:"updated_at" json:"updated_at"`
 }
 
-const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, state, k8s_version, k8s_version_checked_at, rv, created_at, updated_at`
+const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, rv, created_at, updated_at`
 
 // Info converts the row into what adapters see.
 func (c Cluster) Info() adapter.ClusterInfo {
@@ -89,6 +92,17 @@ func (t *Tx) SetClusterState(name, state string) (Cluster, error) {
 	return one[Cluster](rows, err)
 }
 
+// SetClusterLogin replaces the endpoint and auth config after a new login was
+// pushed to ArgoCD, stores the hash of the refs it used, and clears last_error.
+func (t *Tx) SetClusterLogin(name string, ep adapter.Endpoint, authConfig json.RawMessage, refsHash string) (Cluster, error) {
+	if len(authConfig) == 0 {
+		authConfig = json.RawMessage(`{}`)
+	}
+	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET argocd_endpoint = $2, auth_config = $3, refs_hash = $4, last_error = '', rv = rv + 1, updated_at = now()
+		WHERE name = $1 RETURNING `+clusterCols, name, ep, string(authConfig), refsHash)
+	return one[Cluster](rows, err)
+}
+
 // GetClusterForUpdate reads and locks a cluster row.
 func (t *Tx) GetClusterForUpdate(name string) (Cluster, error) {
 	rows, err := t.tx.Query(t.ctx, `SELECT `+clusterCols+` FROM clusters WHERE name = $1 FOR UPDATE`, name)
@@ -131,5 +145,19 @@ func (s *Store) ClustersOf(ctx context.Context, argocdInstance string) ([]Cluste
 // SetK8sVersion records the cluster's Kubernetes version and when it was read.
 func (s *Store) SetK8sVersion(ctx context.Context, name, version string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE clusters SET k8s_version = $2, k8s_version_checked_at = now() WHERE name = $1`, name, version)
+	return err
+}
+
+// SetClusterRefs records the refs hash and last error after a refresh check.
+// It does not bump rv: nothing a caller can edit changed.
+func (s *Store) SetClusterRefs(ctx context.Context, name, refsHash, lastError string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE clusters SET refs_hash = $2, last_error = $3, refs_checked_at = now() WHERE name = $1`, name, refsHash, lastError)
+	return err
+}
+
+// SetClusterError records why the last attempt to reach the cluster failed.
+// It does not bump rv.
+func (s *Store) SetClusterError(ctx context.Context, name, msg string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE clusters SET last_error = $2 WHERE name = $1`, name, msg)
 	return err
 }

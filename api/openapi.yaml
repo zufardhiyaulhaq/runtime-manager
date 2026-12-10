@@ -496,6 +496,7 @@ components:
             access_provider: {type: string}
             state: {type: string, enum: [ONBOARDING, READY, OFFBOARDING, OFFBOARDED]}
             k8s_version: {type: string}
+            last_error: {type: string}
     InstancePut:
       type: object
       required: [addon]
@@ -553,6 +554,7 @@ components:
         approval_ref: {type: string}
         message: {type: string}
         actor: {type: string}
+        params: {type: object, additionalProperties: true}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         finished_at: {type: [string, "null"], format: date-time}
