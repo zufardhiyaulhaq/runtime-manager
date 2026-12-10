@@ -156,3 +156,34 @@ func TestGracefulShutdown(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+func TestRunHasBuiltinStrategies(t *testing.T) {
+	argo := argocdfake.New("argo-token")
+	defer argo.Close()
+	r := start(t)
+	for _, step := range []struct {
+		method, path string
+		body         any
+		want         int
+	}{
+		{"POST", "/v1/argocd-instances", map[string]any{"name": "a1", "url": argo.URL()}, 201},
+		{"PUT", "/v1/argocd-instances/a1/credentials", map[string]any{"token": "argo-token"}, 204},
+	} {
+		resp := r.call(t, step.method, step.path, step.body)
+		resp.Body.Close()
+		if resp.StatusCode != step.want {
+			t.Fatalf("%s %s = %d, want %d", step.method, step.path, resp.StatusCode, step.want)
+		}
+	}
+	for _, name := range []string{"serviceaccount-token", "client-cert", "provided-token", "exec"} {
+		resp := r.call(t, "POST", "/v1/clusters", map[string]any{"name": "c-" + name, "argocd_instance": "a1",
+			"argocd_endpoint": map[string]any{"server": "https://10.0.0.10:6443"}, "auth": map[string]any{"strategy": name}})
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		// Each strategy may refuse the call for missing login input, but
+		// none may be reported as unknown.
+		if strings.Contains(string(b), "is not available") {
+			t.Errorf("strategy %q is not registered: %d %s", name, resp.StatusCode, b)
+		}
+	}
+}

@@ -27,6 +27,9 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/inline"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/statictoken"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/clientcert"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/exec"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/providedtoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/satoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential"
@@ -97,7 +100,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if err != nil {
 		return err
 	}
-	strategies, _ := byName("auth strategy", []adapter.ClusterAuthStrategy{satoken.New(satoken.Options{})}, o.strategies, adapter.ClusterAuthStrategy.Name)
+	strategies, _ := byName("auth strategy", []adapter.ClusterAuthStrategy{satoken.New(satoken.Options{}), clientcert.New(), providedtoken.New(), exec.New()}, o.strategies, adapter.ClusterAuthStrategy.Name)
 	access, _ := byName("access provider", []adapter.ClusterAccessProvider{inline.New(creds)}, o.access, adapter.ClusterAccessProvider.Name)
 	drivers, _ := byName("driver", []adapter.Driver{argocdhelm.New()}, o.drivers, adapter.Driver.Type)
 

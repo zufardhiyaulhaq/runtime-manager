@@ -21,6 +21,23 @@ type ClusterConfig struct {
 	ProxyURL           string          `json:"proxyUrl,omitempty"`
 }
 
+// ExecProviderConfig makes ArgoCD run a command to get a cluster credential.
+// The JSON keys are ArgoCD's own.
+type ExecProviderConfig struct {
+	Command     string            `json:"command,omitempty"`
+	Args        []string          `json:"args,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	APIVersion  string            `json:"apiVersion,omitempty"`
+	InstallHint string            `json:"installHint,omitempty"`
+}
+
+// AWSAuthConfig makes ArgoCD get an AWS IAM token for an EKS cluster.
+type AWSAuthConfig struct {
+	ClusterName string `json:"clusterName,omitempty"`
+	RoleARN     string `json:"roleARN,omitempty"`
+	Profile     string `json:"profile,omitempty"`
+}
+
 // TLSClientConfig holds PEM data; JSON carries it as base64.
 type TLSClientConfig struct {
 	Insecure   bool   `json:"insecure"`
