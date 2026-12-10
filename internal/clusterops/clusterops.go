@@ -1,0 +1,198 @@
+// Package clusterops holds the operations on a cluster after onboarding:
+// changing how ArgoCD logs in to it, and rotating its token.
+//
+// Login material sent with a request lives in the memory of that request. It
+// is never stored, logged or put in an audit row.
+package clusterops
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
+)
+
+// Error is a failure with its HTTP status.
+type Error struct {
+	Status int
+	Msg    string
+}
+
+func (e *Error) Error() string { return e.Msg }
+
+func fail(status int, format string, a ...any) error {
+	return &Error{Status: status, Msg: fmt.Sprintf(format, a...)}
+}
+
+// Service runs the cluster operations.
+type Service struct {
+	Store     *store.Store
+	Registry  adapter.ArgoCDRegistry
+	Login     clusterlogin.Deps
+	NewArgoCD func(adapter.ArgoCDInstance) *argocd.Client
+}
+
+// AuthRequest is PUT /v1/clusters/{c}/argocd-auth. Config replaces the
+// cluster's auth config when it is set. Material and Access.Kubeconfig are
+// for this request only.
+type AuthRequest struct {
+	Config   json.RawMessage `json:"config"`
+	Material json.RawMessage `json:"material"`
+	Access   struct {
+		Kubeconfig string `json:"kubeconfig"`
+	} `json:"access"`
+}
+
+// Input turns the request into login input. The kubeconfig is base64.
+func (r AuthRequest) Input() (clusterlogin.Input, error) {
+	return DecodeInput(r.Material, r.Access.Kubeconfig)
+}
+
+// DecodeInput builds login input from request material and a base64 kubeconfig.
+func DecodeInput(material json.RawMessage, kubeconfig string) (clusterlogin.Input, error) {
+	in := clusterlogin.Input{Material: material}
+	if kubeconfig != "" {
+		kc, err := base64.StdEncoding.DecodeString(kubeconfig)
+		if err != nil {
+			return in, fail(http.StatusBadRequest, "access.kubeconfig is not base64")
+		}
+		in.Kubeconfig = kc
+	}
+	return in, nil
+}
+
+func isNull(b json.RawMessage) bool {
+	t := bytes.TrimSpace(b)
+	return len(t) == 0 || string(t) == "null"
+}
+
+// target reads the cluster and checks If-Match and the state.
+func (s *Service) target(ctx context.Context, name string, ifMatch int64) (store.Cluster, error) {
+	cl, err := s.Store.GetCluster(ctx, name)
+	if err != nil {
+		return cl, err
+	}
+	if cl.RV != ifMatch {
+		return cl, store.ErrConflict
+	}
+	if cl.State != store.ClusterReady {
+		return cl, fail(http.StatusConflict, "cluster %s is %s; this needs a READY cluster", name, cl.State)
+	}
+	return cl, nil
+}
+
+// push writes the login to ArgoCD. An ErrCleanup error means ArgoCD saved the
+// login and only old records of the same server are left; for the same
+// server there are none, so it counts as accepted.
+func (s *Service) push(ctx context.Context, cl store.Cluster, cfg api.ClusterConfig) error {
+	inst, err := s.Registry.Get(ctx, cl.ArgoCDInstance)
+	if err != nil {
+		return fail(http.StatusUnprocessableEntity, "%v", err)
+	}
+	_, err = clusterlogin.Push(ctx, s.NewArgoCD(inst), api.Cluster{Name: cl.Name, Server: cl.Endpoint.Server, Config: cfg})
+	switch {
+	case err == nil, errors.Is(err, clusterlogin.ErrCleanup):
+		return nil
+	case errors.Is(err, clusterlogin.ErrServerTaken):
+		return fail(http.StatusConflict, "%v", err)
+	}
+	return fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
+}
+
+func loginErr(err error) error {
+	var le *clusterlogin.Error
+	if errors.As(err, &le) {
+		return fail(le.Status, "%s", le.Msg)
+	}
+	return err
+}
+
+// save stores the new login and the audit row, if the cluster did not change
+// since target read it.
+func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluster, authConfig json.RawMessage, hash, action string) (store.Cluster, error) {
+	var out store.Cluster
+	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
+		cur, err := tx.GetClusterForUpdate(cl.Name)
+		if err != nil {
+			return err
+		}
+		if cur.RV != cl.RV {
+			return store.ErrConflict
+		}
+		if out, err = tx.SetClusterLogin(cl.Name, cl.Endpoint, authConfig, hash); err != nil {
+			return err
+		}
+		// The audit row holds the cluster as the API shows it: no auth
+		// config, no material.
+		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: action, ObjectKind: "cluster", ObjectKey: cl.Name, After: out})
+	})
+	return out, err
+}
+
+// SetAuth changes how ArgoCD logs in to the cluster: a new auth config and/or
+// new material, pushed to ArgoCD. A strategy that rotates its own token uses
+// Rotate instead.
+func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster string, ifMatch int64, req AuthRequest) (store.Cluster, error) {
+	cl, err := s.target(ctx, cluster, ifMatch)
+	if err != nil {
+		return cl, err
+	}
+	if _, ok := s.Login.Strategies[cl.AuthStrategy].(adapter.TokenRotator); ok {
+		return cl, fail(http.StatusConflict, "auth strategy %s rotates its own token: use :rotate-token", cl.AuthStrategy)
+	}
+	if !isNull(req.Config) {
+		cl.AuthConfig = req.Config
+	}
+	in, err := req.Input()
+	if err != nil {
+		return cl, err
+	}
+	res, err := s.Login.Login(ctx, cl, cl.Endpoint, in)
+	if err != nil {
+		return cl, loginErr(err)
+	}
+	if err := s.push(ctx, cl, res.Config); err != nil {
+		return cl, err
+	}
+	return s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, "argocd-auth")
+}
+
+// Rotate makes a new token, pushes it to ArgoCD and only then deletes the old
+// ones. If the push fails, the old token stays valid and stays in ArgoCD, and
+// the caller can retry.
+func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster string, ifMatch int64, in clusterlogin.Input) (store.Cluster, error) {
+	cl, err := s.target(ctx, cluster, ifMatch)
+	if err != nil {
+		return cl, err
+	}
+	if _, ok := s.Login.Strategies[cl.AuthStrategy].(adapter.TokenRotator); !ok {
+		return cl, fail(http.StatusConflict, "auth strategy %s has no token rotation: use PUT argocd-auth", cl.AuthStrategy)
+	}
+	res, finish, err := s.Login.Rotate(ctx, cl, cl.Endpoint, in)
+	if err != nil {
+		return cl, loginErr(err)
+	}
+	if err := s.push(ctx, cl, res.Config); err != nil {
+		return cl, err // finish is not called: the old token is still the one in ArgoCD
+	}
+	// ArgoCD has the new token, so the old ones are dead weight. A failure
+	// here must not hide that the rotation worked: save first, report after.
+	finishErr := finish(ctx)
+	out, err := s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, "rotate-token")
+	if err != nil {
+		return out, err
+	}
+	if finishErr != nil {
+		return out, fail(http.StatusBadGateway, "token rotated and in ArgoCD, but old tokens were not deleted: %v; rotate again to remove them", finishErr)
+	}
+	return out, nil
+}

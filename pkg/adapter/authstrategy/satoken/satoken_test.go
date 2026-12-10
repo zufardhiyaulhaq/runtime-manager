@@ -144,3 +144,100 @@ func TestLoginNeedsKubeconfig(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+var (
+	_ adapter.TokenRotator = (*saStrategy)(nil)
+	_ adapter.Cleaner      = (*saStrategy)(nil)
+)
+
+func secretNames(t *testing.T, cs kubernetes.Interface) []string {
+	t.Helper()
+	list, err := cs.CoreV1().Secrets("kube-system").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, s := range list.Items {
+		names = append(names, s.Name)
+	}
+	return names
+}
+
+// TestOnboardReusesLegacyTokenName: a Secret named <sa>-token, made by an
+// older version without the label, is reused and not duplicated.
+func TestOnboardReusesLegacyTokenName(t *testing.T) {
+	cs := fake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "argocd-manager-token", Namespace: "kube-system"},
+		Type:       corev1.SecretTypeServiceAccountToken,
+		Data:       map[string][]byte{"token": []byte("legacy-jwt"), "ca.crt": []byte("ca")},
+	})
+	tok, _ := login(t, strategy(cs, time.Second), adapter.ClusterInfo{Name: "c1"})
+	if tok != "legacy-jwt" {
+		t.Errorf("token = %q, want the legacy one", tok)
+	}
+	if names := secretNames(t, cs); len(names) != 1 || names[0] != "argocd-manager-token" {
+		t.Errorf("secrets = %v", names)
+	}
+}
+
+func rotate(t *testing.T, s adapter.ClusterAuthStrategy) (string, func(context.Context) error) {
+	t.Helper()
+	cfg, finish, err := s.(adapter.TokenRotator).Rotate(ctx, adapter.LoginInput{Cluster: adapter.ClusterInfo{Name: "c1"}, Kubeconfig: []byte("k")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg.BearerToken, finish
+}
+
+// TestRotateFinishKeepsOne: Rotate adds a labelled Secret and leaves the old
+// one; finish deletes every other token Secret. A rotation whose finish never
+// ran leaves one extra Secret, and the next finish removes it too.
+func TestRotateFinishKeepsOne(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	tokenFiller(cs, 1)
+	s := strategy(cs, time.Second)
+	login(t, s, adapter.ClusterInfo{Name: "c1"}) // makes argocd-manager-token
+	_, _ = rotate(t, s)                          // finish never called: the push failed
+	_, finish := rotate(t, s)
+	if n := len(secretNames(t, cs)); n != 3 {
+		t.Fatalf("before finish: %v", secretNames(t, cs))
+	}
+	if err := finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	names := secretNames(t, cs)
+	if len(names) != 1 || !strings.HasPrefix(names[0], "argocd-manager-token-") {
+		t.Fatalf("after finish: %v", names)
+	}
+	sec, _ := cs.CoreV1().Secrets("kube-system").Get(ctx, names[0], metav1.GetOptions{})
+	if sec.Labels[TokenLabel] != "argocd-manager" {
+		t.Errorf("labels = %v", sec.Labels)
+	}
+	if err := finish(ctx); err != nil {
+		t.Errorf("second finish: %v", err)
+	}
+}
+
+func TestCleanupRemovesObjects(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	tokenFiller(cs, 1)
+	s := strategy(cs, time.Second)
+	login(t, s, adapter.ClusterInfo{Name: "c1"})
+	_, _ = rotate(t, s)
+	in := adapter.LoginInput{Cluster: adapter.ClusterInfo{Name: "c1"}, Kubeconfig: []byte("k")}
+	if err := s.(adapter.Cleaner).Cleanup(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if n := secretNames(t, cs); len(n) != 0 {
+		t.Errorf("secrets left: %v", n)
+	}
+	if _, err := cs.CoreV1().ServiceAccounts("kube-system").Get(ctx, "argocd-manager", metav1.GetOptions{}); err == nil {
+		t.Error("ServiceAccount left")
+	}
+	if _, err := cs.RbacV1().ClusterRoleBindings().Get(ctx, "argocd-manager", metav1.GetOptions{}); err == nil {
+		t.Error("ClusterRoleBinding left")
+	}
+	if err := s.(adapter.Cleaner).Cleanup(ctx, in); err != nil {
+		t.Errorf("second cleanup: %v", err)
+	}
+}

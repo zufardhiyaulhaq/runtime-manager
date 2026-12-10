@@ -30,6 +30,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/registry"
@@ -38,6 +39,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/inline"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/statictoken"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/providedtoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/satoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential"
@@ -114,7 +116,13 @@ func fillTokens(cs *fake.Clientset, token string) {
 		}
 		s := obj.(*corev1.Secret).DeepCopy()
 		if len(s.Data["token"]) == 0 {
-			s.Data = map[string][]byte{"token": []byte(token), "ca.crt": []byte("cluster-ca")}
+			// The first Secret of a ServiceAccount has the plain token; the
+			// Secrets a rotation adds get their name in it, so tests can tell them apart.
+			tok := token
+			if strings.Contains(s.Name, "-token-") {
+				tok = token + "-" + s.Name
+			}
+			s.Data = map[string][]byte{"token": []byte(tok), "ca.crt": []byte("cluster-ca")}
 			_ = cs.Tracker().Update(corev1.SchemeGroupVersion.WithResource("secrets"), s, a.GetNamespace())
 		}
 		return true, s, nil
@@ -147,12 +155,14 @@ func newHarness(t *testing.T) *harness {
 				"serviceaccount-token": satoken.New(satoken.Options{
 					TokenWait: time.Second, Clientset: func([]byte) (kubernetes.Interface, error) { return kube, nil }}),
 				testMaterialStrategy: materialStrategy{},
+				"provided-token":     providedtoken.New(),
 			},
 			Access: map[string]adapter.ClusterAccessProvider{"inline": inline.New(creds)},
 			Creds:  creds,
 		},
 		NewArgoCD: newArgo,
 	}
+	cops := &clusterops.Service{Store: st, Registry: reg, Login: ob.Login, NewArgoCD: newArgo}
 	authz := roles.New([]string{"admins"}, []string{"ops"}, []string{"view"})
 	inst := &instances.Service{Store: st, Drivers: map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}, Authorizer: authz}
 	logs := &syncBuffer{}
@@ -165,7 +175,7 @@ func newHarness(t *testing.T) *harness {
 			{Name: "viewer", Token: "viewer-token", Groups: []string{"view"}},
 		})},
 		Authorizer: authz,
-		Services:   api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst},
+		Services:   api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops},
 	})
 	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, logs: logs}
 }

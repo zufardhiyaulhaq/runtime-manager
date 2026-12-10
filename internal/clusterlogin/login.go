@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -66,16 +67,25 @@ func accessName(cl store.Cluster) string {
 	return cl.AccessProvider
 }
 
-// Login builds the ArgoCD login for cl at endpoint ep. ep may differ from
-// cl.Endpoint when the endpoint is about to change.
-func (d Deps) Login(ctx context.Context, cl store.Cluster, ep adapter.Endpoint, in Input) (Result, error) {
+// ErrNotRotator means the cluster's strategy cannot rotate its token. Callers
+// map it to 409.
+var ErrNotRotator = errors.New("auth strategy has no token rotation")
+
+// prepared is a strategy with the input it needs to run.
+type prepared struct {
+	strategy adapter.ClusterAuthStrategy
+	li       adapter.LoginInput
+	ca       []byte
+}
+
+func (d Deps) prepare(ctx context.Context, cl store.Cluster, ep adapter.Endpoint, in Input) (prepared, error) {
 	strategy, ok := d.Strategies[cl.AuthStrategy]
 	if !ok {
-		return Result{}, fail(http.StatusUnprocessableEntity, "auth strategy %q is not available", cl.AuthStrategy)
+		return prepared{}, fail(http.StatusUnprocessableEntity, "auth strategy %q is not available", cl.AuthStrategy)
 	}
 	ca, err := d.ca(ctx, ep)
 	if err != nil {
-		return Result{}, err
+		return prepared{}, err
 	}
 	info := cl.Info()
 	info.Endpoint = ep
@@ -83,38 +93,79 @@ func (d Deps) Login(ctx context.Context, cl store.Cluster, ep adapter.Endpoint, 
 	li := adapter.LoginInput{Cluster: info, Credentials: d.Creds, Material: in.Material, CA: ca}
 	if strategy.NeedsBootstrap() {
 		if _, ok := d.Access[accessName(cl)]; !ok {
-			return Result{}, fail(http.StatusUnprocessableEntity, "access provider %q is not available", accessName(cl))
+			return prepared{}, fail(http.StatusUnprocessableEntity, "access provider %q is not available", accessName(cl))
 		}
 		kc, err := d.Kubeconfig(ctx, cl, in)
 		if err != nil {
-			return Result{}, err
+			return prepared{}, err
 		}
 		if len(kc) == 0 {
-			return Result{}, fail(http.StatusUnprocessableEntity, "admin kubeconfig: access provider %q has none; send access.kubeconfig", accessName(cl))
+			return prepared{}, fail(http.StatusUnprocessableEntity, "admin kubeconfig: access provider %q has none; send access.kubeconfig", accessName(cl))
 		}
 		li.Kubeconfig = kc
 	}
-	cfg, err := strategy.Login(ctx, li)
-	if err != nil {
-		// A strategy that needs no bootstrap reads only its config, its refs
-		// and the material, so its failure is bad input. One that bootstraps
-		// failed on the cluster.
-		status := http.StatusUnprocessableEntity
-		if strategy.NeedsBootstrap() {
-			status = http.StatusBadGateway
-		}
-		return Result{}, fail(status, "cluster login: %v", err)
+	return prepared{strategy: strategy, li: li, ca: ca}, nil
+}
+
+// strategyErr maps a strategy failure to a status. A strategy that needs no
+// bootstrap reads only its config, its refs and the material, so its failure
+// is bad input. One that bootstraps failed on the cluster.
+func (p prepared) strategyErr(err error) error {
+	status := http.StatusUnprocessableEntity
+	if p.strategy.NeedsBootstrap() {
+		status = http.StatusBadGateway
 	}
+	return fail(status, "cluster login: %v", err)
+}
+
+func (d Deps) result(ctx context.Context, cl store.Cluster, ep adapter.Endpoint, p prepared, cfg api.ClusterConfig) (Result, error) {
 	cfg.TLSClientConfig.ServerName = ep.ServerName
 	cfg.ProxyURL = ep.ProxyURL
-	if ca != nil {
-		cfg.TLSClientConfig.CAData = ca
+	if p.ca != nil {
+		cfg.TLSClientConfig.CAData = p.ca
 	}
 	hash, err := d.RefsHash(ctx, cl, ep)
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Config: cfg, RefsHash: hash, Kubeconfig: li.Kubeconfig}, nil
+	return Result{Config: cfg, RefsHash: hash, Kubeconfig: p.li.Kubeconfig}, nil
+}
+
+// Login builds the ArgoCD login for cl at endpoint ep. ep may differ from
+// cl.Endpoint when the endpoint is about to change.
+func (d Deps) Login(ctx context.Context, cl store.Cluster, ep adapter.Endpoint, in Input) (Result, error) {
+	p, err := d.prepare(ctx, cl, ep, in)
+	if err != nil {
+		return Result{}, err
+	}
+	cfg, err := p.strategy.Login(ctx, p.li)
+	if err != nil {
+		return Result{}, p.strategyErr(err)
+	}
+	return d.result(ctx, cl, ep, p, cfg)
+}
+
+// Rotate is Login for a strategy that is a TokenRotator: it makes a new token
+// and returns the login that uses it. The caller calls finish only after
+// ArgoCD accepted the login. A strategy without rotation gives ErrNotRotator.
+func (d Deps) Rotate(ctx context.Context, cl store.Cluster, ep adapter.Endpoint, in Input) (Result, func(context.Context) error, error) {
+	p, err := d.prepare(ctx, cl, ep, in)
+	if err != nil {
+		return Result{}, nil, err
+	}
+	rot, ok := p.strategy.(adapter.TokenRotator)
+	if !ok {
+		return Result{}, nil, ErrNotRotator
+	}
+	cfg, finish, err := rot.Rotate(ctx, p.li)
+	if err != nil {
+		return Result{}, nil, p.strategyErr(err)
+	}
+	res, err := d.result(ctx, cl, ep, p, cfg)
+	if err != nil {
+		return Result{}, nil, err
+	}
+	return res, finish, nil
 }
 
 // ca resolves the endpoint CA: ca_data or ca_ref, not both. nil means the

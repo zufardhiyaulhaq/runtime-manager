@@ -17,6 +17,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/metrics"
@@ -124,13 +125,14 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		}}
 	login := clusterlogin.Deps{Strategies: strategies, Access: access, Creds: creds}
 	ob := &onboard.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo}
+	cops := &clusterops.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo}
 
 	promReg := prometheus.NewRegistry()
 	promReg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	m := metrics.New(promReg)
 
 	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Authenticators: authn, Authorizer: authz,
-		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst}})
+		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops}})
 	opsH := api.NewOpsHandler(st, promReg)
 
 	apiL, opsL := o.apiL, o.opsL

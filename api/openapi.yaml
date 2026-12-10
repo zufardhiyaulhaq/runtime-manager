@@ -212,6 +212,44 @@ paths:
       responses:
         "200": {$ref: '#/components/responses/Cluster'}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}/argocd-auth:
+    parameters: [{name: c, in: path, required: true, schema: {type: string}}]
+    put:
+      operationId: putArgoCDAuth
+      tags: [clusters]
+      description: >-
+        Changes how ArgoCD logs in to a READY cluster and pushes the new login. A new config
+        replaces the stored auth config. Material and kubeconfig are used in memory only.
+        Returns 409 for a strategy that rotates its own token (use :rotate-token) and for a cluster that is not READY.
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      requestBody: {required: false, content: {application/json: {schema: {$ref: '#/components/schemas/AuthRequest'}}}}
+      responses:
+        "200": {$ref: '#/components/responses/Cluster'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}:rotate-token:
+    parameters: [{name: c, in: path, required: true, schema: {type: string}}]
+    post:
+      operationId: rotateClusterToken
+      tags: [clusters]
+      description: >-
+        Makes a new token on the cluster, pushes it to ArgoCD, and only then deletes the old tokens.
+        If ArgoCD refuses the new token the old one stays valid and the call returns 502; retry it.
+        Returns 409 for a strategy without token rotation and for a cluster that is not READY.
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                access:
+                  type: object
+                  properties:
+                    kubeconfig: {type: string, writeOnly: true, description: 'Base64 kubeconfig; used in memory only, never stored'}
+      responses:
+        "200": {$ref: '#/components/responses/Cluster'}
+        default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}/instances:
     parameters: [{name: c, in: path, required: true, schema: {type: string}}]
     get:
@@ -490,6 +528,18 @@ components:
             provider: {type: string, default: inline}
             kubeconfig: {type: string, description: 'Base64 kubeconfig; used in memory only, never stored'}
             kubeconfig_ref: {type: string}
+    AuthRequest:
+      type: object
+      properties:
+        config: {type: object, description: Replaces the stored auth config when set}
+        material:
+          type: object
+          writeOnly: true
+          description: Login material for this request only. It is never stored, logged or returned.
+        access:
+          type: object
+          properties:
+            kubeconfig: {type: string, writeOnly: true, description: 'Base64 kubeconfig; used in memory only, never stored'}
     Cluster:
       allOf:
         - $ref: '#/components/schemas/Timestamps'

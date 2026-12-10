@@ -5,9 +5,12 @@ package satoken
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -31,6 +34,11 @@ type Options struct {
 	// Clientset builds a client from a kubeconfig; tests inject a fake.
 	Clientset func(kubeconfig []byte) (kubernetes.Interface, error)
 }
+
+// TokenLabel marks the token Secrets of a ServiceAccount. Its value is the
+// ServiceAccount name. Secrets made by an older version have no label and are
+// named "<sa>-token"; they are found by that name.
+const TokenLabel = "runtime-manager.io/token-for"
 
 type saStrategy struct{ o Options }
 
@@ -73,28 +81,129 @@ type authConfig struct {
 	ClusterRole string `json:"cluster_role"`
 }
 
-// Login makes sure the objects exist (creating only what is missing), waits
-// for the token and returns it. in.CA (the endpoint CA the core resolved)
-// wins over the Secret's ca.crt, because ArgoCD may reach the API server
-// through a gateway.
-func (s *saStrategy) Login(ctx context.Context, in adapter.LoginInput) (argocd.ClusterConfig, error) {
-	if len(in.Kubeconfig) == 0 {
-		return argocd.ClusterConfig{}, errors.New("serviceaccount-token: an admin kubeconfig is needed")
-	}
+// config reads the auth config over the defaults.
+func (s *saStrategy) config(in adapter.LoginInput) (authConfig, error) {
 	ac := authConfig{Namespace: s.o.Namespace, Name: s.o.Name, ClusterRole: s.o.ClusterRole}
 	if len(in.Cluster.AuthConfig) > 0 {
 		if err := json.Unmarshal(in.Cluster.AuthConfig, &ac); err != nil {
-			return argocd.ClusterConfig{}, fmt.Errorf("serviceaccount-token: auth config: %w", err)
+			return ac, fmt.Errorf("serviceaccount-token: auth config: %w", err)
 		}
+	}
+	return ac, nil
+}
+
+// client reads the config and builds the cluster client.
+func (s *saStrategy) client(in adapter.LoginInput) (authConfig, kubernetes.Interface, error) {
+	if len(in.Kubeconfig) == 0 {
+		return authConfig{}, nil, errors.New("serviceaccount-token: an admin kubeconfig is needed")
+	}
+	ac, err := s.config(in)
+	if err != nil {
+		return ac, nil, err
 	}
 	cs, err := s.o.Clientset(in.Kubeconfig)
 	if err != nil {
-		return argocd.ClusterConfig{}, fmt.Errorf("serviceaccount-token: kubeconfig: %w", err)
+		return ac, nil, fmt.Errorf("serviceaccount-token: kubeconfig: %w", err)
+	}
+	return ac, cs, nil
+}
+
+// Login makes sure the objects exist (creating only what is missing), waits
+// for the token and returns it. It reuses the newest token Secret of the
+// ServiceAccount, so a rotation is not undone by the next login. in.CA (the
+// endpoint CA the core resolved) wins over the Secret's ca.crt, because
+// ArgoCD may reach the API server through a gateway.
+func (s *saStrategy) Login(ctx context.Context, in adapter.LoginInput) (argocd.ClusterConfig, error) {
+	ac, cs, err := s.client(in)
+	if err != nil {
+		return argocd.ClusterConfig{}, err
 	}
 	if err := ensure(ctx, ac, cs); err != nil {
 		return argocd.ClusterConfig{}, err
 	}
-	sec, err := s.waitToken(ctx, cs, ac)
+	name, err := newestToken(ctx, cs, ac)
+	if err != nil {
+		return argocd.ClusterConfig{}, err
+	}
+	if name == "" {
+		name = ac.Name + "-token"
+		if err := createToken(ctx, cs, ac, name); err != nil {
+			return argocd.ClusterConfig{}, err
+		}
+	}
+	return s.tokenConfig(ctx, cs, ac, name, in)
+}
+
+// Rotate creates a new token Secret and returns the login that uses it. finish
+// deletes every other token Secret of the ServiceAccount. The caller calls
+// finish only after ArgoCD accepted the login, so a failed push leaves the old
+// token valid. A failed rotation leaves the new Secret; the next rotation
+// makes another one and its finish deletes both.
+func (s *saStrategy) Rotate(ctx context.Context, in adapter.LoginInput) (argocd.ClusterConfig, func(context.Context) error, error) {
+	ac, cs, err := s.client(in)
+	if err != nil {
+		return argocd.ClusterConfig{}, nil, err
+	}
+	if err := ensure(ctx, ac, cs); err != nil {
+		return argocd.ClusterConfig{}, nil, err
+	}
+	var suffix [4]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return argocd.ClusterConfig{}, nil, err
+	}
+	name := ac.Name + "-token-" + hex.EncodeToString(suffix[:])
+	if err := createToken(ctx, cs, ac, name); err != nil {
+		return argocd.ClusterConfig{}, nil, err
+	}
+	cfg, err := s.tokenConfig(ctx, cs, ac, name, in)
+	if err != nil {
+		return argocd.ClusterConfig{}, nil, err
+	}
+	finish := func(ctx context.Context) error {
+		secs, err := tokenSecrets(ctx, cs, ac)
+		if err != nil {
+			return err
+		}
+		for _, sec := range secs {
+			if sec.Name == name {
+				continue
+			}
+			if err := cs.CoreV1().Secrets(ac.Namespace).Delete(ctx, sec.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("serviceaccount-token: delete old token Secret %s: %w", sec.Name, err)
+			}
+		}
+		return nil
+	}
+	return cfg, finish, nil
+}
+
+// Cleanup deletes the token Secrets, the ClusterRoleBinding and the
+// ServiceAccount. Objects that are already gone are not an error.
+func (s *saStrategy) Cleanup(ctx context.Context, in adapter.LoginInput) error {
+	ac, cs, err := s.client(in)
+	if err != nil {
+		return err
+	}
+	secs, err := tokenSecrets(ctx, cs, ac)
+	if err != nil {
+		return err
+	}
+	for _, sec := range secs {
+		if err := cs.CoreV1().Secrets(ac.Namespace).Delete(ctx, sec.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("serviceaccount-token: delete token Secret %s: %w", sec.Name, err)
+		}
+	}
+	if err := cs.RbacV1().ClusterRoleBindings().Delete(ctx, ac.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("serviceaccount-token: delete ClusterRoleBinding: %w", err)
+	}
+	if err := cs.CoreV1().ServiceAccounts(ac.Namespace).Delete(ctx, ac.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("serviceaccount-token: delete ServiceAccount: %w", err)
+	}
+	return nil
+}
+
+func (s *saStrategy) tokenConfig(ctx context.Context, cs kubernetes.Interface, ac authConfig, name string, in adapter.LoginInput) (argocd.ClusterConfig, error) {
+	sec, err := s.waitToken(ctx, cs, ac, name)
 	if err != nil {
 		return argocd.ClusterConfig{}, err
 	}
@@ -107,6 +216,60 @@ func (s *saStrategy) Login(ctx context.Context, in adapter.LoginInput) (argocd.C
 		TLSClientConfig: argocd.TLSClientConfig{CAData: ca, ServerName: in.Cluster.Endpoint.ServerName},
 		ProxyURL:        in.Cluster.Endpoint.ProxyURL,
 	}, nil
+}
+
+// tokenSecrets lists the token Secrets of the ServiceAccount: the labelled
+// ones and the legacy "<sa>-token".
+func tokenSecrets(ctx context.Context, cs kubernetes.Interface, ac authConfig) ([]corev1.Secret, error) {
+	list, err := cs.CoreV1().Secrets(ac.Namespace).List(ctx, metav1.ListOptions{LabelSelector: TokenLabel + "=" + ac.Name})
+	if err != nil {
+		return nil, fmt.Errorf("serviceaccount-token: list token Secrets: %w", err)
+	}
+	out := list.Items
+	legacy := ac.Name + "-token"
+	for _, s := range out {
+		if s.Name == legacy {
+			return out, nil
+		}
+	}
+	sec, err := cs.CoreV1().Secrets(ac.Namespace).Get(ctx, legacy, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return nil, fmt.Errorf("serviceaccount-token: get token Secret: %w", err)
+	default:
+		out = append(out, *sec)
+	}
+	return out, nil
+}
+
+// newestToken returns the name of the newest token Secret, or "" if none.
+func newestToken(ctx context.Context, cs kubernetes.Interface, ac authConfig) (string, error) {
+	secs, err := tokenSecrets(ctx, cs, ac)
+	if err != nil || len(secs) == 0 {
+		return "", err
+	}
+	sort.Slice(secs, func(i, j int) bool {
+		a, b := secs[i], secs[j]
+		if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+			return b.CreationTimestamp.Before(&a.CreationTimestamp)
+		}
+		return a.Name > b.Name
+	})
+	return secs[0].Name, nil
+}
+
+func createToken(ctx context.Context, cs kubernetes.Interface, ac authConfig, name string) error {
+	sec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ac.Namespace,
+			Labels:      map[string]string{TokenLabel: ac.Name},
+			Annotations: map[string]string{corev1.ServiceAccountNameKey: ac.Name}},
+		Type: corev1.SecretTypeServiceAccountToken,
+	}
+	if _, err := cs.CoreV1().Secrets(ac.Namespace).Create(ctx, sec, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("serviceaccount-token: create token Secret: %w", err)
+	}
+	return nil
 }
 
 func ensure(ctx context.Context, ac authConfig, cs kubernetes.Interface) error {
@@ -130,30 +293,18 @@ func ensure(ctx context.Context, ac authConfig, cs kubernetes.Interface) error {
 	} else if err != nil {
 		return fmt.Errorf("serviceaccount-token: get ClusterRoleBinding: %w", err)
 	}
-	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: ac.Name + "-token", Namespace: ac.Namespace,
-			Annotations: map[string]string{corev1.ServiceAccountNameKey: ac.Name}},
-		Type: corev1.SecretTypeServiceAccountToken,
-	}
-	if _, err := cs.CoreV1().Secrets(ac.Namespace).Get(ctx, sec.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
-		if _, err := cs.CoreV1().Secrets(ac.Namespace).Create(ctx, sec, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("serviceaccount-token: create token Secret: %w", err)
-		}
-	} else if err != nil {
-		return fmt.Errorf("serviceaccount-token: get token Secret: %w", err)
-	}
 	return nil
 }
 
-func (s *saStrategy) waitToken(ctx context.Context, cs kubernetes.Interface, ac authConfig) (*corev1.Secret, error) {
+func (s *saStrategy) waitToken(ctx context.Context, cs kubernetes.Interface, ac authConfig, name string) (*corev1.Secret, error) {
 	deadline := time.Now().Add(s.o.TokenWait)
 	for {
-		sec, err := cs.CoreV1().Secrets(ac.Namespace).Get(ctx, ac.Name+"-token", metav1.GetOptions{})
+		sec, err := cs.CoreV1().Secrets(ac.Namespace).Get(ctx, name, metav1.GetOptions{})
 		if err == nil && len(sec.Data["token"]) > 0 {
 			return sec, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("serviceaccount-token: Secret %s/%s-token has no token after %s", ac.Namespace, ac.Name, s.o.TokenWait)
+			return nil, fmt.Errorf("serviceaccount-token: Secret %s/%s has no token after %s", ac.Namespace, name, s.o.TokenWait)
 		}
 		select {
 		case <-ctx.Done():

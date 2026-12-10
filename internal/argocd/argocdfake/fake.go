@@ -105,6 +105,13 @@ func (s *Server) RejectServer(server string) {
 	s.rejectServer[server] = true
 }
 
+// AcceptServer undoes RejectServer.
+func (s *Server) AcceptServer(server string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.rejectServer, server)
+}
+
 // FailClusterDelete makes the next delete of the record at server fail.
 func (s *Server) FailClusterDelete(server string) {
 	s.mu.Lock()

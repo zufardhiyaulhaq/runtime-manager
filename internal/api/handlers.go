@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -18,11 +19,12 @@ import (
 
 // Services are the domain services handlers call.
 type Services struct {
-	Creds     adapter.CredentialStore
-	Registry  adapter.ArgoCDRegistry
-	NewArgoCD func(adapter.ArgoCDInstance) *argocd.Client
-	Onboard   *onboard.Service
-	Instances *instances.Service
+	Creds      adapter.CredentialStore
+	Registry   adapter.ArgoCDRegistry
+	NewArgoCD  func(adapter.ArgoCDInstance) *argocd.Client
+	Onboard    *onboard.Service
+	Instances  *instances.Service
+	ClusterOps *clusterops.Service
 }
 
 // handlers maps operationIds to their handlers; others answer 501.
@@ -52,6 +54,8 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"listClusters":         s.listClusters,
 		"onboardCluster":       s.onboardCluster,
 		"getCluster":           s.getCluster,
+		"putArgoCDAuth":        s.putArgoCDAuth,
+		"rotateClusterToken":   s.rotateClusterToken,
 		"listAudit":            s.listAudit,
 		"listInstances":        s.listInstances,
 		"getInstance":          s.getInstance,
