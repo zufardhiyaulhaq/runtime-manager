@@ -60,6 +60,26 @@ func fail(status int, format string, a ...any) *Error {
 	return &Error{Status: status, Msg: fmt.Sprintf(format, a...)}
 }
 
+// ValidateConfig checks an auth config before it is stored: it must be a
+// JSON object (or empty or null), and a strategy that implements
+// adapter.ConfigValidator must accept it. The error is a 422 and names no
+// value from the config.
+func (d Deps) ValidateConfig(strategy string, config json.RawMessage) error {
+	st, ok := d.Strategies[strategy]
+	if !ok {
+		return fail(http.StatusUnprocessableEntity, "auth strategy %q is not available", strategy)
+	}
+	if err := adapter.DecodeConfig(config, &map[string]json.RawMessage{}); err != nil {
+		return fail(http.StatusUnprocessableEntity, "auth.config must be a JSON object")
+	}
+	if v, ok := st.(adapter.ConfigValidator); ok {
+		if err := v.ValidateConfig(config); err != nil {
+			return fail(http.StatusUnprocessableEntity, "%v", err)
+		}
+	}
+	return nil
+}
+
 func accessName(cl store.Cluster) string {
 	if cl.AccessProvider == "" {
 		return "inline"

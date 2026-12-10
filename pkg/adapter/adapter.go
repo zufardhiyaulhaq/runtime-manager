@@ -4,8 +4,10 @@
 package adapter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
@@ -81,6 +83,36 @@ type TokenRotator interface {
 // the strategy created on the cluster.
 type Cleaner interface {
 	Cleanup(ctx context.Context, in LoginInput) error
+}
+
+// ConfigValidator is an optional part of a ClusterAuthStrategy.
+// ValidateConfig checks an auth config before the core stores it, at
+// onboarding and at PUT argocd-auth. It must refuse fields it does not know
+// (DecodeConfig does), so a secret put in the wrong field is never stored.
+// Its error must not hold any value from the config.
+type ConfigValidator interface {
+	ValidateConfig(config json.RawMessage) error
+}
+
+// ErrBadConfig is DecodeConfig's error. It holds no value from the config.
+var ErrBadConfig = errors.New("auth.config must be a JSON object with only known fields, of the right types")
+
+// DecodeConfig decodes an auth config strictly into v. The config must be a
+// JSON object with only fields v has; empty or null leaves v as it is.
+func DecodeConfig(config json.RawMessage, v any) error {
+	t := bytes.TrimSpace(config)
+	if len(t) == 0 || string(t) == "null" {
+		return nil
+	}
+	if t[0] != '{' || !json.Valid(t) {
+		return ErrBadConfig
+	}
+	dec := json.NewDecoder(bytes.NewReader(t))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return ErrBadConfig
+	}
+	return nil
 }
 
 // RefLister is an optional part of a ClusterAuthStrategy. Refs lists the

@@ -127,6 +127,15 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	if req.ArgoCDEndpoint.Server == "" {
 		return store.Cluster{}, false, fail(http.StatusUnprocessableEntity, "argocd_endpoint.server is required")
 	}
+	// Check auth.config before step 0 stores it: a secret put in a field
+	// the strategy does not know is refused here, never stored.
+	if err := s.Login.ValidateConfig(req.Auth.Strategy, req.Auth.Config); err != nil {
+		var le *clusterlogin.Error
+		if errors.As(err, &le) {
+			return store.Cluster{}, false, fail(le.Status, "%s", le.Msg)
+		}
+		return store.Cluster{}, false, err
+	}
 	inst, err := s.Store.GetArgoCDInstance(ctx, req.ArgoCDInstance)
 	if errors.Is(err, store.ErrNotFound) {
 		return store.Cluster{}, false, fail(http.StatusUnprocessableEntity, "ArgoCD instance %q does not exist", req.ArgoCDInstance)

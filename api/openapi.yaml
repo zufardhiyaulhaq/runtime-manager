@@ -676,7 +676,13 @@ components:
           required: [strategy]
           properties:
             strategy: {type: string, examples: [serviceaccount-token]}
-            config: {type: object}
+            config:
+              type: object
+              description: >-
+                Settings of the strategy. They are stored, so they must never hold a secret: put a token or key in
+                material, or in a credential store and send its ref. Each strategy accepts only its own fields; an
+                unknown field or a config that is not an object is 422 and nothing is stored. The exec strategy
+                stores exec_provider_config as it is, env included, so env must not hold secrets.
             material:
               type: object
               writeOnly: true
@@ -692,7 +698,11 @@ components:
     AuthRequest:
       type: object
       properties:
-        config: {type: object, description: Replaces the stored auth config when set}
+        config:
+          type: object
+          description: >-
+            Replaces the stored auth config when set. It is stored, so it must never hold a secret (exec env
+            included). Each strategy accepts only its own fields; an unknown field is 422 and nothing changes.
         material:
           type: object
           writeOnly: true

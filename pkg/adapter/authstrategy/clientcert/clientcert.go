@@ -34,6 +34,15 @@ func (strategy) Refs(c adapter.ClusterInfo) []string {
 	return []string{c.Endpoint.ClientCertRef}
 }
 
+// ValidateConfig refuses any field: client-cert has no auth config. The
+// bundle ref is argocd_endpoint.client_cert_ref.
+func (strategy) ValidateConfig(config json.RawMessage) error {
+	if err := adapter.DecodeConfig(config, &struct{}{}); err != nil {
+		return errors.New("client-cert: auth.config must be empty; set argocd_endpoint.client_cert_ref or send material")
+	}
+	return nil
+}
+
 type material struct {
 	CertData string `json:"cert_data"`
 	KeyData  string `json:"key_data"`
@@ -41,7 +50,10 @@ type material struct {
 
 // Login checks the pair and returns it. Errors name the field or source that
 // is wrong and never carry its value.
-func (strategy) Login(ctx context.Context, in adapter.LoginInput) (argocd.ClusterConfig, error) {
+func (s strategy) Login(ctx context.Context, in adapter.LoginInput) (argocd.ClusterConfig, error) {
+	if err := s.ValidateConfig(in.Cluster.AuthConfig); err != nil {
+		return argocd.ClusterConfig{}, err
+	}
 	ref := in.Cluster.Endpoint.ClientCertRef
 	hasMaterial := len(bytes.TrimSpace(in.Material)) > 0 && string(bytes.TrimSpace(in.Material)) != "null"
 	if hasMaterial == (ref != "") {

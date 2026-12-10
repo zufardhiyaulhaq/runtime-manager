@@ -286,3 +286,21 @@ func TestCleanupKeepsObjectsItDidNotCreate(t *testing.T) {
 		t.Errorf("token Secrets left: %v", n)
 	}
 }
+
+func TestValidateConfigIsStrict(t *testing.T) {
+	v, ok := New(Options{}).(adapter.ConfigValidator)
+	if !ok {
+		t.Fatal("not a ConfigValidator")
+	}
+	if err := v.ValidateConfig(json.RawMessage(`{"namespace":"ns","name":"n","cluster_role":"r"}`)); err != nil {
+		t.Errorf("valid config: %v", err)
+	}
+	for _, bad := range []string{`{"token":"SENTINEL"}`, `["SENTINEL"]`, `"SENTINEL"`} {
+		err := v.ValidateConfig(json.RawMessage(bad))
+		if err == nil {
+			t.Errorf("%s: accepted", bad)
+		} else if strings.Contains(err.Error(), "SENTINEL") {
+			t.Errorf("%s: error holds the value: %v", bad, err)
+		}
+	}
+}

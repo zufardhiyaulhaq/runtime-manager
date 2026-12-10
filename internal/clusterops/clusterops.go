@@ -193,6 +193,11 @@ func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster stri
 		return cl, fail(http.StatusConflict, "auth strategy %s rotates its own token: use :rotate-token", cl.AuthStrategy)
 	}
 	if !isNull(req.Config) {
+		// Check it before it can be pushed or saved: a secret in a field
+		// the strategy does not know is refused, never stored.
+		if err := s.Login.ValidateConfig(cl.AuthStrategy, req.Config); err != nil {
+			return cl, loginErr(err)
+		}
 		cl.AuthConfig = req.Config
 	}
 	in, err := req.Input()

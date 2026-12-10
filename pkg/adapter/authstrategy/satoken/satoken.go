@@ -92,13 +92,21 @@ type authConfig struct {
 
 // config reads the auth config over the defaults.
 func (s *saStrategy) config(in adapter.LoginInput) (authConfig, error) {
+	return s.parse(in.Cluster.AuthConfig)
+}
+
+func (s *saStrategy) parse(config json.RawMessage) (authConfig, error) {
 	ac := authConfig{Namespace: s.o.Namespace, Name: s.o.Name, ClusterRole: s.o.ClusterRole}
-	if len(in.Cluster.AuthConfig) > 0 {
-		if err := json.Unmarshal(in.Cluster.AuthConfig, &ac); err != nil {
-			return ac, fmt.Errorf("serviceaccount-token: auth config: %w", err)
-		}
+	if err := adapter.DecodeConfig(config, &ac); err != nil {
+		return ac, errors.New("serviceaccount-token: auth.config must be a JSON object with only namespace, name and cluster_role (strings)")
 	}
 	return ac, nil
+}
+
+// ValidateConfig refuses any field but namespace, name and cluster_role.
+func (s *saStrategy) ValidateConfig(config json.RawMessage) error {
+	_, err := s.parse(config)
+	return err
 }
 
 // client reads the config and builds the cluster client.

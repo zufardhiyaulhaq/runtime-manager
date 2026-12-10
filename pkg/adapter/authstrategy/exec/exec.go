@@ -37,18 +37,25 @@ type authConfig struct {
 	} `json:"aws_auth_config"`
 }
 
+// ValidateConfig checks auth.config as Login reads it. The config is stored
+// as it is, env included, so it must not hold secrets.
+func (strategy) ValidateConfig(config json.RawMessage) error {
+	_, err := build(config)
+	return err
+}
+
 // Login copies auth.config into ArgoCD's camelCase config.
 func (strategy) Login(_ context.Context, in adapter.LoginInput) (argocd.ClusterConfig, error) {
 	if m := bytes.TrimSpace(in.Material); len(m) > 0 && string(m) != "null" {
 		return argocd.ClusterConfig{}, errors.New("exec: this strategy takes no material")
 	}
+	return build(in.Cluster.AuthConfig)
+}
+
+func build(config json.RawMessage) (argocd.ClusterConfig, error) {
 	var ac authConfig
-	if len(bytes.TrimSpace(in.Cluster.AuthConfig)) > 0 {
-		dec := json.NewDecoder(bytes.NewReader(in.Cluster.AuthConfig))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&ac); err != nil {
-			return argocd.ClusterConfig{}, errors.New("exec: auth.config is not valid: use only exec_provider_config (command, args, env, api_version, install_hint) or aws_auth_config (cluster_name, role_arn, profile)")
-		}
+	if err := adapter.DecodeConfig(config, &ac); err != nil {
+		return argocd.ClusterConfig{}, errors.New("exec: auth.config is not valid: use only exec_provider_config (command, args, env, api_version, install_hint) or aws_auth_config (cluster_name, role_arn, profile)")
 	}
 	switch {
 	case ac.ExecProviderConfig != nil && ac.AWSAuthConfig != nil:

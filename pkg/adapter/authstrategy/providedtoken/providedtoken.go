@@ -27,15 +27,23 @@ type authConfig struct {
 	TokenRef string `json:"token_ref"`
 }
 
-func tokenRef(c adapter.ClusterInfo) (string, error) {
-	if len(bytes.TrimSpace(c.AuthConfig)) == 0 {
-		return "", nil
-	}
+func parseConfig(config json.RawMessage) (authConfig, error) {
 	var ac authConfig
-	if err := json.Unmarshal(c.AuthConfig, &ac); err != nil {
-		return "", errors.New("provided-token: auth.config must be a JSON object")
+	if err := adapter.DecodeConfig(config, &ac); err != nil {
+		return ac, errors.New("provided-token: auth.config must be a JSON object with only token_ref (a string); send the token itself as material")
 	}
-	return ac.TokenRef, nil
+	return ac, nil
+}
+
+func tokenRef(c adapter.ClusterInfo) (string, error) {
+	ac, err := parseConfig(c.AuthConfig)
+	return ac.TokenRef, err
+}
+
+// ValidateConfig refuses any field but token_ref.
+func (strategy) ValidateConfig(config json.RawMessage) error {
+	_, err := parseConfig(config)
+	return err
 }
 
 // Refs is auth.config.token_ref, when set.
