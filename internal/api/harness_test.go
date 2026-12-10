@@ -31,8 +31,10 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/registry"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
@@ -103,6 +105,10 @@ type harness struct {
 	kubeVersion *string
 	// logs holds everything the API logged, at debug level and up.
 	logs *syncBuffer
+	// rdeps are the reconciler's dependencies; startReconciler runs it.
+	rdeps reconcile.Deps
+	// rlogs holds everything the reconciler logged.
+	rlogs *syncBuffer
 }
 
 // fillTokens plays the token controller: it fills every token Secret on get.
@@ -177,7 +183,47 @@ func newHarness(t *testing.T) *harness {
 		Authorizer: authz,
 		Services:   api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops},
 	})
-	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, logs: logs}
+	rlogs := &syncBuffer{}
+	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, Login: ob.Login, NewArgoCD: newArgo,
+		Logger: slog.New(slog.NewTextHandler(rlogs, nil)), LeaderRetry: 100 * time.Millisecond}
+	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, logs: logs, rdeps: rdeps, rlogs: rlogs}
+}
+
+// startReconciler runs the reconciler against the harness until the test
+// ends. Zero fields of cfg get short test values.
+func (h *harness) startReconciler(cfg config.Reconcile) {
+	h.t.Helper()
+	if cfg.Interval == 0 {
+		cfg.Interval = 50 * time.Millisecond
+	}
+	if cfg.OperationTimeout == 0 {
+		cfg.OperationTimeout = time.Minute
+	}
+	if cfg.MaxBackoff == 0 {
+		cfg.MaxBackoff = 100 * time.Millisecond
+	}
+	d := h.rdeps
+	d.Config = cfg
+	m := reconcile.New(d)
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); _ = m.Run(ctx) }()
+	h.t.Cleanup(func() { cancel(); wg.Wait() })
+	eventually(h.t, 5*time.Second, "reconciler leads", m.IsLeader)
+}
+
+// eventually fails the test when cond is not true within d.
+func eventually(t *testing.T, d time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
 }
 
 type resp struct {

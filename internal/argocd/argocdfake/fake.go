@@ -40,13 +40,15 @@ type Server struct {
 	failDelete       map[string]bool
 	clusterCalls     []string
 	ignoreNameFilter bool
+	forbidMissing    bool
+	goneBeforeDelete map[string]bool
 }
 
 // New starts a fake that accepts only token.
 func New(token string) *Server {
 	s := &Server{token: token, apps: map[string]api.Application{}, clusters: map[string]api.Cluster{},
 		projects: map[string]api.AppProject{}, fail: map[string]int{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{},
-		rejectServer: map[string]bool{}, failDelete: map[string]bool{}}
+		rejectServer: map[string]bool{}, failDelete: map[string]bool{}, goneBeforeDelete: map[string]bool{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -117,6 +119,22 @@ func (s *Server) FailClusterDelete(server string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.failDelete[server] = true
+}
+
+// ForbidMissingClusterDelete makes a delete of a record that does not exist
+// answer 403, as real ArgoCD does. Without it the fake answers 404.
+func (s *Server) ForbidMissingClusterDelete() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.forbidMissing = true
+}
+
+// RemoveBeforeDelete makes the next delete of the record at server find it
+// already gone, as if someone else deleted it after our list.
+func (s *Server) RemoveBeforeDelete(server string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.goneBeforeDelete[server] = true
 }
 
 // IgnoreNameFilter makes the cluster list ignore its name filter, like a
@@ -282,7 +300,15 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"message": "injected delete failure"})
 			return
 		}
+		if s.goneBeforeDelete[server] {
+			delete(s.goneBeforeDelete, server)
+			delete(s.clusters, server)
+		}
 		if _, ok := s.clusters[server]; !ok {
+			if s.forbidMissing {
+				writeJSON(w, http.StatusForbidden, map[string]any{"message": "permission denied", "code": 7})
+				return
+			}
 			notFound(w, "cluster")
 			return
 		}

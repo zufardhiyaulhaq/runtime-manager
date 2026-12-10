@@ -212,6 +212,25 @@ paths:
       responses:
         "200": {$ref: '#/components/responses/Cluster'}
         default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: offboardCluster
+      tags: [clusters]
+      description: >-
+        Offboards a cluster as an Operation of kind offboard. A READY cluster becomes OFFBOARDING and its
+        instances are disabled; the reconciler then deletes the Applications, the AppProject and every ArgoCD
+        cluster record of the cluster, removes the ServiceAccount when the access provider still gives a
+        kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default)
+        deletes every Application without cascade, so all objects stay on the cluster. mode=uninstall removes
+        each instance with its addon's uninstall_policy, dependents first. Namespaces always stay. On an
+        OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts
+        a new one when the last one failed. Other states return 409. Applications in the project that no
+        instance owns are never deleted; the offboard waits until they are gone.
+      parameters:
+        - {$ref: '#/components/parameters/ifMatch'}
+        - {name: mode, in: query, schema: {type: string, enum: [orphan, uninstall], default: orphan}}
+      responses:
+        "202": {$ref: '#/components/responses/Operation'}
+        default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}/argocd-auth:
     parameters: [{name: c, in: path, required: true, schema: {type: string}}]
     put:
@@ -657,7 +676,7 @@ components:
       type: object
       properties:
         id: {type: string, format: uuid}
-        kind: {type: string, enum: [install, update, uninstall, update-endpoint]}
+        kind: {type: string, enum: [install, update, uninstall, update-endpoint, offboard]}
         cluster: {type: string}
         instance: {type: string}
         target_generation: {type: integer}

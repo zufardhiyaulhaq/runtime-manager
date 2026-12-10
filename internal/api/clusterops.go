@@ -101,3 +101,16 @@ func (s *Server) patchArgoCDEndpoint(w http.ResponseWriter, r *http.Request) {
 		Operation store.Operation `json:"operation"`
 	}{c, op})
 }
+
+func (s *Server) offboardCluster(w http.ResponseWriter, r *http.Request) {
+	rv, ok := requireIfMatch(w, r)
+	if !ok {
+		return
+	}
+	op, err := s.d.ClusterOps.Offboard(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), rv, r.URL.Query().Get("mode"))
+	if err != nil {
+		s.opsErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, op)
+}

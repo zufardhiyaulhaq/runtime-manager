@@ -139,3 +139,32 @@ func (s *Store) SetInstancesUnknown(ctx context.Context, clusters []string) erro
 	_, err := s.pool.Exec(ctx, `UPDATE instances SET state = 'UNKNOWN' WHERE cluster = ANY($1) AND desired AND state <> 'UNKNOWN'`, clusters)
 	return err
 }
+
+// DisableClusterInstances starts the offboarding of a cluster's instances:
+// every desired instance gets desired=false and a new generation. Every
+// unfinished Operation of an instance of the cluster ends SUPERSEDED, so no
+// install, update or uninstall keeps running while the cluster goes away.
+// It returns the instances it disabled.
+func (t *Tx) DisableClusterInstances(cluster string) ([]Instance, error) {
+	rows, err := t.tx.Query(t.ctx, `UPDATE instances SET desired = false, generation = generation + 1, rv = rv + 1, updated_at = now()
+		WHERE cluster = $1 AND desired RETURNING `+instanceCols, cluster)
+	if err != nil {
+		return nil, err
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByName[Instance])
+	if err != nil {
+		return nil, err
+	}
+	err = t.Exec(`UPDATE operations SET state = 'SUPERSEDED', message = 'the cluster is being offboarded', finished_at = now(), updated_at = now()
+		WHERE cluster = $1 AND instance <> '' AND state IN ('RUNNING', 'WAITING_APPROVAL')`, cluster)
+	return out, err
+}
+
+// FinishClusterInstances marks every instance of an offboarded cluster
+// DISABLED and observed. desired is set to false again in case a write got
+// in after DisableClusterInstances, so a later onboarding of the same name
+// installs nothing by itself.
+func (t *Tx) FinishClusterInstances(cluster string) error {
+	return t.Exec(`UPDATE instances SET desired = false, state = 'DISABLED', health = '', last_error = '', warnings = '{}',
+		observed_generation = generation, rv = rv + 1, updated_at = now() WHERE cluster = $1`, cluster)
+}

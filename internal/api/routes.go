@@ -44,6 +44,7 @@ var routes = []route{
 	{"GET", "/v1/clusters", "listClusters", read},
 	{"POST", "/v1/clusters", "onboardCluster", admin},
 	{"GET", "/v1/clusters/{c}", "getCluster", read},
+	{"DELETE", "/v1/clusters/{c}", "offboardCluster", admin},
 	{"PUT", "/v1/clusters/{c}/argocd-auth", "putArgoCDAuth", admin},
 	{"PATCH", "/v1/clusters/{c}/argocd-endpoint", "patchArgoCDEndpoint", admin},
 	{"POST", "/v1/clusters/{c}:rotate-token", "rotateClusterToken", admin},

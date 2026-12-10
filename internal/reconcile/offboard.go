@@ -1,0 +1,285 @@
+package reconcile
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
+)
+
+// offboard moves an OFFBOARDING cluster one step toward OFFBOARDED, while an
+// offboard Operation runs. Without one it does nothing: the last offboard
+// failed, and DELETE /v1/clusters/{c} starts a new one.
+//
+// Each step reads ArgoCD again, so a pass that stops anywhere continues from
+// the first step that is not done:
+//  1. delete the instance Applications (orphan: all at once, without cascade;
+//     uninstall: dependents first, each with its addon's uninstall_policy);
+//  2. delete <cluster>-namespaces without cascade;
+//  3. delete the AppProject, then every cluster record with our name, by server;
+//  4. remove what the auth strategy made on the cluster, if a kubeconfig exists;
+//  5. in one transaction: instances DISABLED, cluster OFFBOARDED, Operation
+//     SUCCEEDED, audit row.
+//
+// Timeouts follow progress: the Operation fails and the cluster stays
+// OFFBOARDING.
+func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster) error {
+	op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, "offboard")
+	if err != nil || op == nil {
+		return err
+	}
+	var params clusterops.OffboardParams
+	_ = json.Unmarshal(op.Params, &params)
+	project := onboard.ProjectName(cl.Name)
+
+	// Step 1.
+	apps, err := c.ListApplications(ctx, project)
+	if err != nil && !errors.Is(err, argocd.ErrNotFound) {
+		_ = m.progress(ctx, op, "listing the Applications", err.Error())
+		return err
+	}
+	live := map[string]bool{}
+	for _, a := range apps {
+		if a.Spec.Project == project { // in case a proxy dropped the filter
+			live[a.Metadata.Name] = true
+		}
+	}
+	list, err := m.d.Store.ClusterInstances(ctx, cl.Name)
+	if err != nil {
+		return err
+	}
+	var present []store.Instance
+	owned := map[string]bool{}
+	for _, i := range list {
+		name := cl.Name + "-" + i.Instance
+		owned[name] = true
+		if live[name] {
+			present = append(present, i)
+		}
+	}
+	if len(present) > 0 {
+		sent, err := m.deleteApps(ctx, c, inst, cl, present, params.Mode == clusterops.ModeUninstall)
+		if err != nil && workerWide(err) {
+			return err
+		}
+		msg := fmt.Sprintf("deleting %d Applications", len(present))
+		if sent == 0 && err == nil {
+			// uninstall mode, and each one waits for another: a cycle.
+			msg = fmt.Sprintf("waiting: %d Applications each wait for a dependent to go; check depends_on for a cycle, or offboard with mode=orphan", len(present))
+		}
+		cause := ""
+		if err != nil {
+			cause = err.Error()
+		}
+		if perr := m.progress(ctx, op, msg, cause); perr != nil {
+			return perr
+		}
+		return err
+	}
+	nsApp := cl.Name + "-namespaces"
+	var stray []string
+	for name := range live {
+		if !owned[name] && name != nsApp {
+			stray = append(stray, name)
+		}
+	}
+	if len(stray) > 0 {
+		// Never ours to delete (spec §13), and ArgoCD refuses to delete a
+		// project that Applications still use.
+		sort.Strings(stray)
+		return m.progress(ctx, op, fmt.Sprintf("waiting: Applications in %s that no instance owns: %s; delete them or move them to another project",
+			project, strings.Join(stray, ", ")), "")
+	}
+
+	// Step 2. The namespace objects carry Delete=false, so they stay either way.
+	if live[nsApp] {
+		err := c.DeleteApplication(ctx, nsApp, inst.Namespace, project, false)
+		if err != nil && !errors.Is(err, argocd.ErrNotFound) {
+			if workerWide(err) {
+				return err
+			}
+			_ = m.progress(ctx, op, "deleting the namespaces Application", err.Error())
+			return err
+		}
+		return m.progress(ctx, op, "deleting the namespaces Application", "")
+	}
+
+	// Step 3.
+	if err := c.DeleteProject(ctx, project); err != nil && !errors.Is(err, argocd.ErrNotFound) {
+		_ = m.progress(ctx, op, "deleting the AppProject", err.Error())
+		return err
+	}
+	if err := m.deleteRecords(ctx, c, cl.Name); err != nil {
+		_ = m.progress(ctx, op, "deleting the ArgoCD cluster record", err.Error())
+		return err
+	}
+
+	// Step 4.
+	final := "offboarded"
+	if kept := m.cleanup(ctx, cl); kept != "" {
+		final += "; ServiceAccount kept: " + kept
+	}
+
+	// Step 5.
+	return m.d.Store.InTx(ctx, func(tx *store.Tx) error {
+		cur, err := tx.GetClusterForUpdate(cl.Name)
+		if err != nil {
+			return err
+		}
+		if cur.State != store.ClusterOffboarding {
+			return nil
+		}
+		if err := tx.FinishClusterInstances(cl.Name); err != nil {
+			return err
+		}
+		out, err := tx.SetClusterState(cl.Name, store.ClusterOffboarded)
+		if err != nil {
+			return err
+		}
+		// Every running offboard of the cluster: a DELETE may have started
+		// a new one after this one timed out.
+		if err := tx.FinishClusterOperations(cl.Name, "offboard", store.OpSucceeded, final); err != nil {
+			return err
+		}
+		// The audit row holds the cluster as the API shows it: no auth
+		// config, no access config, no login material.
+		return tx.Audit(store.AuditEntry{Actor: op.Actor, Action: "offboard", ObjectKind: "cluster", ObjectKey: cl.Name, Before: cur, After: out})
+	})
+}
+
+// deleteApps deletes the Applications of the present instances. In uninstall
+// mode an Application waits while an Application of an addon that depends on
+// its addon is still present; cascade follows the addon's uninstall_policy.
+// In orphan mode every Application goes at once, without cascade. It tries
+// every delete and returns how many it sent and the first error.
+func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, present []store.Instance, uninstall bool) (sent int, err error) {
+	project := onboard.ProjectName(cl.Name)
+	addons := map[string]store.Addon{}
+	if uninstall {
+		for _, i := range present {
+			if _, ok := addons[i.Addon]; ok {
+				continue
+			}
+			ad, err := m.d.Store.GetAddon(ctx, i.Addon)
+			if err != nil {
+				return 0, err
+			}
+			addons[i.Addon] = ad
+		}
+	}
+	var first error
+	for _, i := range present {
+		cascade := false
+		if uninstall {
+			if dependentPresent(i, present, addons) {
+				continue
+			}
+			cascade = addons[i.Addon].UninstallPolicy == "cascade"
+		}
+		sent++
+		err := c.DeleteApplication(ctx, cl.Name+"-"+i.Instance, inst.Namespace, project, cascade)
+		if err == nil || errors.Is(err, argocd.ErrNotFound) {
+			continue
+		}
+		if workerWide(err) {
+			return sent, err
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	return sent, first
+}
+
+// dependentPresent reports whether another present instance belongs to an
+// addon that depends on the addon of i.
+func dependentPresent(i store.Instance, present []store.Instance, addons map[string]store.Addon) bool {
+	for _, j := range present {
+		if j.Instance == i.Instance || j.Addon == i.Addon {
+			continue
+		}
+		for _, dep := range addons[j.Addon].DependsOn {
+			if dep == i.Addon {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// deleteRecords deletes every ArgoCD cluster record named name, by server.
+// Real ArgoCD answers 403 for a record that is already gone, so after a
+// failed delete the list is read again: a server that is no longer listed is
+// done. An empty list means done.
+func (m *Manager) deleteRecords(ctx context.Context, c *argocd.Client, name string) error {
+	recs, err := named(ctx, c, name)
+	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		derr := c.DeleteClusterByServer(ctx, rec.Server)
+		if derr == nil || errors.Is(derr, argocd.ErrNotFound) {
+			continue
+		}
+		again, err := named(ctx, c, name)
+		if err != nil {
+			return errors.Join(derr, err)
+		}
+		for _, r := range again {
+			if r.Server == rec.Server {
+				return fmt.Errorf("delete the record at %s: %w", rec.Server, derr)
+			}
+		}
+	}
+	return nil
+}
+
+// named lists the cluster records with this name. It checks the names
+// itself, in case a proxy dropped the filter.
+func named(ctx context.Context, c *argocd.Client, name string) ([]api.Cluster, error) {
+	recs, err := c.ListClusters(ctx, name, "")
+	if err != nil && !errors.Is(err, argocd.ErrNotFound) {
+		return nil, err
+	}
+	var out []api.Cluster
+	for _, r := range recs {
+		if r.Name == name {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// cleanup removes what the auth strategy made on the cluster, when the
+// strategy can and the access provider still gives a kubeconfig. It returns
+// why the objects were kept, or "" when there was nothing to keep. It never
+// fails the offboard: ArgoCD no longer uses that login.
+func (m *Manager) cleanup(ctx context.Context, cl store.Cluster) string {
+	cleaner, ok := m.d.Login.Strategies[cl.AuthStrategy].(adapter.Cleaner)
+	if !ok {
+		return ""
+	}
+	kc, err := m.d.Login.Kubeconfig(ctx, cl, clusterlogin.Input{})
+	if err != nil {
+		return err.Error()
+	}
+	if len(kc) == 0 {
+		return fmt.Sprintf("access provider %q gives no kubeconfig", cl.AccessProvider)
+	}
+	in := adapter.LoginInput{Cluster: cl.Info(), Kubeconfig: kc, Credentials: m.d.Login.Creds}
+	if err := cleaner.Cleanup(ctx, in); err != nil {
+		m.d.Logger.Warn("reconciler: offboard cleanup", "cluster", cl.Name, "err", err)
+		return err.Error()
+	}
+	return ""
+}

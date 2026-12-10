@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -180,4 +181,33 @@ func (s *Store) SetClusterError(ctx context.Context, name, msg string) error {
 func (t *Tx) SetClusterError(name, msg string) (Cluster, error) {
 	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET last_error = $2 WHERE name = $1 RETURNING `+clusterCols, name, msg)
 	return one[Cluster](rows, err)
+}
+
+// ClusterState reads a cluster's state and holds a share lock on its row
+// until the transaction ends. A state change (GetClusterForUpdate) waits for
+// it, and it waits for a state change that is not committed yet.
+func (t *Tx) ClusterState(name string) (string, error) {
+	var state string
+	err := t.tx.QueryRow(t.ctx, `SELECT state FROM clusters WHERE name = $1 FOR SHARE`, name).Scan(&state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return state, err
+}
+
+// IfClusterReady runs fn only while the cluster is READY, and holds a share
+// lock on the cluster row while fn runs. A change of the cluster's state
+// waits until fn returns, so a write that fn makes to ArgoCD is either done
+// before the cluster leaves READY or not made at all. fn must not use the
+// store. ran reports whether fn ran; err is fn's error as it returned it.
+func (s *Store) IfClusterReady(ctx context.Context, name string, fn func() error) (ran bool, err error) {
+	err = s.InTx(ctx, func(tx *Tx) error {
+		state, err := tx.ClusterState(name)
+		if err != nil || state != ClusterReady {
+			return err
+		}
+		ran = true
+		return fn()
+	})
+	return ran, err
 }

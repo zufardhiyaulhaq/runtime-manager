@@ -84,6 +84,19 @@ func isNull(b json.RawMessage) bool {
 // and the state. Every side effect comes after it, so two operations on one
 // cluster never overlap. The caller calls unlock when it is done.
 func (s *Service) target(ctx context.Context, name string, ifMatch int64) (cl store.Cluster, unlock func(), err error) {
+	cl, unlock, err = s.lock(ctx, name, ifMatch)
+	if err != nil {
+		return cl, nil, err
+	}
+	if cl.State != store.ClusterReady {
+		unlock()
+		return cl, nil, fail(http.StatusConflict, "cluster %s is %s; this needs a READY cluster", name, cl.State)
+	}
+	return cl, unlock, nil
+}
+
+// lock is target without the state check.
+func (s *Service) lock(ctx context.Context, name string, ifMatch int64) (cl store.Cluster, unlock func(), err error) {
 	release, err := s.Store.LockCluster(ctx, name)
 	if errors.Is(err, store.ErrBusy) {
 		return cl, nil, fail(http.StatusConflict, "%v", err)
@@ -104,9 +117,6 @@ func (s *Service) target(ctx context.Context, name string, ifMatch int64) (cl st
 	}
 	if cl.RV != ifMatch {
 		return cl, nil, store.ErrConflict
-	}
-	if cl.State != store.ClusterReady {
-		return cl, nil, fail(http.StatusConflict, "cluster %s is %s; this needs a READY cluster", name, cl.State)
 	}
 	handed = true
 	return cl, release, nil

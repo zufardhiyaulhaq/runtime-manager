@@ -278,6 +278,24 @@ func sameSpec(cur store.Instance, next store.Instance) bool {
 		reflect.DeepEqual(norm(cur.Values), norm(next.Values))
 }
 
+// clusterReady checks, inside the write's transaction, that the cluster is
+// still READY, and holds a share lock on its row until the write commits. An
+// offboard start (which locks the row for update) therefore either sees this
+// write or runs first and makes it fail here.
+func clusterReady(tx *store.Tx, cluster string) error {
+	state, err := tx.ClusterState(cluster)
+	if errors.Is(err, store.ErrNotFound) {
+		return fail(http.StatusNotFound, "cluster %s does not exist", cluster)
+	}
+	if err != nil {
+		return err
+	}
+	if state != store.ClusterReady {
+		return fail(http.StatusConflict, "cluster %s is %s, not READY", cluster, state)
+	}
+	return nil
+}
+
 // Put creates or changes an instance. op is nil when nothing changed.
 func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name string, req PutRequest, ifMatch *int64) (inst store.Instance, op *store.Operation, created bool, err error) {
 	pl, err := s.check(ctx, p, cluster, name, req)
@@ -302,6 +320,9 @@ func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name st
 		kind = "update"
 	}
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+		if err := clusterReady(tx, cluster); err != nil {
+			return err
+		}
 		cur, err := tx.GetInstanceForUpdate(cluster, name)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -404,6 +425,9 @@ func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, name
 	}
 	var op store.Operation
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+		if err := clusterReady(tx, cluster); err != nil {
+			return err
+		}
 		locked, err := tx.GetInstanceForUpdate(cluster, name)
 		if err != nil {
 			return err
@@ -478,6 +502,9 @@ func (s *Service) Desired(ctx context.Context, cl store.Cluster, i store.Instanc
 func (s *Service) retryUninstall(ctx context.Context, p adapter.Principal, cur store.Instance) (*store.Operation, error) {
 	var op store.Operation
 	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
+		if err := clusterReady(tx, cur.Cluster); err != nil {
+			return err
+		}
 		locked, err := tx.GetInstanceForUpdate(cur.Cluster, cur.Instance)
 		if err != nil {
 			return err

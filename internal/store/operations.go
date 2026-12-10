@@ -153,3 +153,39 @@ func (s *Store) CountOperations(ctx context.Context) (map[string]int, error) {
 	}
 	return out, rows.Err()
 }
+
+// RunningClusterOperation returns the unfinished operation of a kind that
+// belongs to the cluster itself (not to an instance), if any.
+func (s *Store) RunningClusterOperation(ctx context.Context, cluster, kind string) (*Operation, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+opCols+` FROM operations WHERE cluster = $1 AND instance = '' AND kind = $2 AND state = 'RUNNING'
+		ORDER BY created_at DESC LIMIT 1`, cluster, kind)
+	o, err := one[Operation](rows, err)
+	if err == ErrNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &o, nil
+}
+
+// RunningClusterOperation is the same read inside the transaction.
+func (t *Tx) RunningClusterOperation(cluster, kind string) (*Operation, error) {
+	rows, err := t.tx.Query(t.ctx, `SELECT `+opCols+` FROM operations WHERE cluster = $1 AND instance = '' AND kind = $2 AND state = 'RUNNING'
+		ORDER BY created_at DESC LIMIT 1`, cluster, kind)
+	o, err := one[Operation](rows, err)
+	if err == ErrNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &o, nil
+}
+
+// FinishClusterOperations ends every running operation of a kind that belongs
+// to the cluster itself.
+func (t *Tx) FinishClusterOperations(cluster, kind, state, msg string) error {
+	return t.Exec(`UPDATE operations SET state = $3, message = $4, finished_at = now(), updated_at = now()
+		WHERE cluster = $1 AND instance = '' AND kind = $2 AND state = 'RUNNING'`, cluster, kind, state, msg)
+}

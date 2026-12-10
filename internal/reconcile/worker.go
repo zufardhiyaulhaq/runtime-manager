@@ -17,7 +17,9 @@ import (
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
-// pass reconciles every READY cluster of one ArgoCD instance.
+// pass reconciles every READY cluster of one ArgoCD instance and moves every
+// OFFBOARDING one toward OFFBOARDED. Only a READY cluster gets the instance
+// logic, the project upsert and the credential refresh.
 func (m *Manager) pass(ctx context.Context, name string) error {
 	inst, err := m.d.Registry.Get(ctx, name)
 	if err != nil {
@@ -39,6 +41,16 @@ func (m *Manager) pass(ctx context.Context, name string) error {
 		}
 	}
 	for _, cl := range clusters {
+		if cl.State == store.ClusterOffboarding {
+			if err := m.offboard(ctx, c, inst, cl); err != nil {
+				if workerWide(err) {
+					_ = m.d.Store.SetInstancesUnknown(ctx, ready)
+					return err
+				}
+				m.d.Logger.Warn("reconciler: offboard", "cluster", cl.Name, "err", err)
+			}
+			continue
+		}
 		if cl.State != store.ClusterReady {
 			continue
 		}
@@ -81,8 +93,17 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 	want := onboard.Project(cl.Name, repos)
 	got, err := c.GetProject(ctx, want.Metadata.Name)
 	if errors.Is(err, argocd.ErrNotFound) || (err == nil && !sameJSON(got.Spec, want.Spec)) {
-		if _, err := c.UpsertProject(ctx, want); err != nil {
+		// Only while the cluster is still READY: an offboard may have
+		// started since the pass read it (Review Focus 4).
+		ran, err := m.d.Store.IfClusterReady(ctx, cl.Name, func() error {
+			_, err := c.UpsertProject(ctx, want)
 			return err
+		})
+		if err != nil {
+			return err
+		}
+		if !ran {
+			return nil
 		}
 	} else if err != nil {
 		return err
@@ -152,12 +173,19 @@ func (m *Manager) apply(ctx context.Context, c *argocd.Client, inst adapter.Argo
 		}
 	}
 	live, err := c.GetApplication(ctx, appName, inst.Namespace, project)
+	// Every write below runs only while the cluster is still READY: an
+	// offboard may have started since the pass read it (Review Focus 4).
+	var ran bool
 	switch {
 	case errors.Is(err, argocd.ErrNotFound):
 		// Not found in our project. An app of this name may still exist in
 		// another project: create without upsert so ArgoCD refuses to
 		// overwrite it.
-		if _, err := c.CreateApplication(ctx, desired); err != nil {
+		ran, err = m.d.Store.IfClusterReady(ctx, cl.Name, func() error {
+			_, err := c.CreateApplication(ctx, desired)
+			return err
+		})
+		if err != nil || !ran {
 			return err
 		}
 		live = desired
@@ -165,7 +193,11 @@ func (m *Manager) apply(ctx context.Context, c *argocd.Client, inst adapter.Argo
 	case err != nil:
 		return err
 	case differs(desired, live):
-		if _, err := c.UpsertApplication(ctx, desired); err != nil {
+		ran, err = m.d.Store.IfClusterReady(ctx, cl.Name, func() error {
+			_, err := c.UpsertApplication(ctx, desired)
+			return err
+		})
+		if err != nil || !ran {
 			return err
 		}
 	}
