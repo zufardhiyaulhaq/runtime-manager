@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
@@ -466,5 +468,43 @@ func TestDeleteArgoCDAfterOffboard(t *testing.T) {
 	h.checkOffboarded("c2")
 	if r := del(); r.Code != http.StatusNoContent {
 		t.Fatalf("delete after offboarding: %d %s", r.Code, r.Body)
+	}
+}
+
+// A ServiceAccount and ClusterRoleBinding that were on the cluster before
+// onboarding are used for the login, but offboarding keeps them and says so.
+func TestOffboardKeepsServiceAccountItDidNotCreate(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	ctx := context.Background()
+	if _, err := h.kube.CoreV1().ServiceAccounts("kube-system").Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "argocd-manager", Namespace: "kube-system"}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.kube.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "argocd-manager"},
+		RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "cluster-admin"}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.creds.Put(ctx, "db://kubeconfigs/c1", []byte("admin-kubeconfig")); err != nil {
+		t.Fatal(err)
+	}
+	body := onboardBody("c1", "a1")
+	body["access"] = map[string]any{"kubeconfig_ref": "db://kubeconfigs/c1"}
+	if r := h.do("POST", "/v1/clusters", body); r.Code != 201 {
+		t.Fatalf("onboard: %d %s", r.Code, r.Body)
+	}
+	h.startReconciler(config.Reconcile{})
+	id := h.offboardOp(h.offboard("c1", ""))
+	op := h.waitOp(id, store.OpSucceeded)
+	if !strings.Contains(op.Message, "kept") || !strings.Contains(op.Message, "not created by runtime-manager") {
+		t.Errorf("message = %q", op.Message)
+	}
+	if _, err := h.kube.CoreV1().ServiceAccounts("kube-system").Get(ctx, "argocd-manager", metav1.GetOptions{}); err != nil {
+		t.Errorf("ServiceAccount deleted: %v", err)
+	}
+	if _, err := h.kube.RbacV1().ClusterRoleBindings().Get(ctx, "argocd-manager", metav1.GetOptions{}); err != nil {
+		t.Errorf("ClusterRoleBinding deleted: %v", err)
+	}
+	if s := h.tokenSecrets(t); len(s) != 0 {
+		t.Errorf("token Secrets = %v", s)
 	}
 }

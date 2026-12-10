@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -39,6 +40,14 @@ type Options struct {
 // ServiceAccount name. Secrets made by an older version have no label and are
 // named "<sa>-token"; they are found by that name.
 const TokenLabel = "runtime-manager.io/token-for"
+
+// ManagedByLabel with ManagedByValue marks every object satoken creates: the
+// ServiceAccount, the ClusterRoleBinding and the token Secrets. Cleanup
+// deletes only objects that carry it.
+const (
+	ManagedByLabel = "app.kubernetes.io/managed-by"
+	ManagedByValue = "runtime-manager"
+)
 
 type saStrategy struct{ o Options }
 
@@ -178,29 +187,61 @@ func (s *saStrategy) Rotate(ctx context.Context, in adapter.LoginInput) (argocd.
 }
 
 // Cleanup deletes the token Secrets, the ClusterRoleBinding and the
-// ServiceAccount. Objects that are already gone are not an error.
+// ServiceAccount, but only those satoken created (ManagedByLabel). Objects
+// that were there before are kept, and the error names them ("kept ...: not
+// created by runtime-manager"), so the offboard reports them. Objects that
+// are already gone are not an error.
 func (s *saStrategy) Cleanup(ctx context.Context, in adapter.LoginInput) error {
 	ac, cs, err := s.client(in)
 	if err != nil {
 		return err
 	}
+	var kept []string
 	secs, err := tokenSecrets(ctx, cs, ac)
 	if err != nil {
 		return err
 	}
 	for _, sec := range secs {
+		if !ours(sec.Labels) {
+			kept = append(kept, "token Secret "+ac.Namespace+"/"+sec.Name)
+			continue
+		}
 		if err := cs.CoreV1().Secrets(ac.Namespace).Delete(ctx, sec.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("serviceaccount-token: delete token Secret %s: %w", sec.Name, err)
 		}
 	}
-	if err := cs.RbacV1().ClusterRoleBindings().Delete(ctx, ac.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("serviceaccount-token: delete ClusterRoleBinding: %w", err)
+	crb, err := cs.RbacV1().ClusterRoleBindings().Get(ctx, ac.Name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return fmt.Errorf("serviceaccount-token: get ClusterRoleBinding: %w", err)
+	case !ours(crb.Labels):
+		kept = append(kept, "ClusterRoleBinding "+ac.Name)
+	default:
+		if err := cs.RbacV1().ClusterRoleBindings().Delete(ctx, ac.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("serviceaccount-token: delete ClusterRoleBinding: %w", err)
+		}
 	}
-	if err := cs.CoreV1().ServiceAccounts(ac.Namespace).Delete(ctx, ac.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("serviceaccount-token: delete ServiceAccount: %w", err)
+	sa, err := cs.CoreV1().ServiceAccounts(ac.Namespace).Get(ctx, ac.Name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return fmt.Errorf("serviceaccount-token: get ServiceAccount: %w", err)
+	case !ours(sa.Labels):
+		kept = append(kept, "ServiceAccount "+ac.Namespace+"/"+ac.Name)
+	default:
+		if err := cs.CoreV1().ServiceAccounts(ac.Namespace).Delete(ctx, ac.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("serviceaccount-token: delete ServiceAccount: %w", err)
+		}
+	}
+	if len(kept) > 0 {
+		return fmt.Errorf("serviceaccount-token: kept %s: not created by runtime-manager", strings.Join(kept, ", "))
 	}
 	return nil
 }
+
+// ours reports whether satoken created the object with these labels.
+func ours(labels map[string]string) bool { return labels[ManagedByLabel] == ManagedByValue }
 
 func (s *saStrategy) tokenConfig(ctx context.Context, cs kubernetes.Interface, ac authConfig, name string, in adapter.LoginInput) (argocd.ClusterConfig, error) {
 	sec, err := s.waitToken(ctx, cs, ac, name)
@@ -262,7 +303,7 @@ func newestToken(ctx context.Context, cs kubernetes.Interface, ac authConfig) (s
 func createToken(ctx context.Context, cs kubernetes.Interface, ac authConfig, name string) error {
 	sec := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ac.Namespace,
-			Labels:      map[string]string{TokenLabel: ac.Name},
+			Labels:      map[string]string{TokenLabel: ac.Name, ManagedByLabel: ManagedByValue},
 			Annotations: map[string]string{corev1.ServiceAccountNameKey: ac.Name}},
 		Type: corev1.SecretTypeServiceAccountToken,
 	}
@@ -273,7 +314,10 @@ func createToken(ctx context.Context, cs kubernetes.Interface, ac authConfig, na
 }
 
 func ensure(ctx context.Context, ac authConfig, cs kubernetes.Interface) error {
-	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: ac.Name, Namespace: ac.Namespace}}
+	// What is created here carries ManagedByLabel, so Cleanup deletes it.
+	// An object that already exists is reused as it is.
+	managed := map[string]string{ManagedByLabel: ManagedByValue}
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: ac.Name, Namespace: ac.Namespace, Labels: managed}}
 	if _, err := cs.CoreV1().ServiceAccounts(ac.Namespace).Get(ctx, ac.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
 		if _, err := cs.CoreV1().ServiceAccounts(ac.Namespace).Create(ctx, sa, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
 			return fmt.Errorf("serviceaccount-token: create ServiceAccount: %w", err)
@@ -282,7 +326,7 @@ func ensure(ctx context.Context, ac authConfig, cs kubernetes.Interface) error {
 		return fmt.Errorf("serviceaccount-token: get ServiceAccount: %w", err)
 	}
 	crb := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: ac.Name},
+		ObjectMeta: metav1.ObjectMeta{Name: ac.Name, Labels: managed},
 		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: ac.ClusterRole},
 		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: ac.Name, Namespace: ac.Namespace}},
 	}

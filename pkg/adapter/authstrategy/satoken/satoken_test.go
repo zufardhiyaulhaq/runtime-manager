@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -239,5 +240,49 @@ func TestCleanupRemovesObjects(t *testing.T) {
 	}
 	if err := s.(adapter.Cleaner).Cleanup(ctx, in); err != nil {
 		t.Errorf("second cleanup: %v", err)
+	}
+}
+
+func TestLoginLabelsWhatItCreates(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	tokenFiller(cs, 1)
+	login(t, strategy(cs, time.Second), adapter.ClusterInfo{Name: "c1"})
+	sa, _ := cs.CoreV1().ServiceAccounts("kube-system").Get(ctx, "argocd-manager", metav1.GetOptions{})
+	crb, _ := cs.RbacV1().ClusterRoleBindings().Get(ctx, "argocd-manager", metav1.GetOptions{})
+	sec, _ := cs.CoreV1().Secrets("kube-system").Get(ctx, "argocd-manager-token", metav1.GetOptions{})
+	for kind, l := range map[string]map[string]string{"ServiceAccount": sa.Labels, "ClusterRoleBinding": crb.Labels, "Secret": sec.Labels} {
+		if l[ManagedByLabel] != ManagedByValue {
+			t.Errorf("%s labels = %v", kind, l)
+		}
+	}
+}
+
+// An existing ServiceAccount and ClusterRoleBinding that satoken did not
+// create are reused for login, and Cleanup keeps them and says so. The token
+// Secret satoken made for it is deleted.
+func TestCleanupKeepsObjectsItDidNotCreate(t *testing.T) {
+	cs := fake.NewSimpleClientset(
+		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "argocd-manager", Namespace: "kube-system"}},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "argocd-manager"},
+			RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "cluster-admin"}},
+	)
+	tokenFiller(cs, 1)
+	s := strategy(cs, time.Second)
+	if tok, _ := login(t, s, adapter.ClusterInfo{Name: "c1"}); tok != "jwt-1" {
+		t.Fatalf("token = %q", tok)
+	}
+	in := adapter.LoginInput{Cluster: adapter.ClusterInfo{Name: "c1"}, Kubeconfig: []byte("k")}
+	err := s.(adapter.Cleaner).Cleanup(ctx, in)
+	if err == nil || !strings.Contains(err.Error(), "kept") || !strings.Contains(err.Error(), "not created by runtime-manager") {
+		t.Fatalf("cleanup = %v, want a kept report", err)
+	}
+	if _, err := cs.CoreV1().ServiceAccounts("kube-system").Get(ctx, "argocd-manager", metav1.GetOptions{}); err != nil {
+		t.Errorf("ServiceAccount deleted: %v", err)
+	}
+	if _, err := cs.RbacV1().ClusterRoleBindings().Get(ctx, "argocd-manager", metav1.GetOptions{}); err != nil {
+		t.Errorf("ClusterRoleBinding deleted: %v", err)
+	}
+	if n := secretNames(t, cs); len(n) != 0 {
+		t.Errorf("token Secrets left: %v", n)
 	}
 }
