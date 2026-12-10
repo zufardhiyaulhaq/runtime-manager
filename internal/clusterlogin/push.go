@@ -52,13 +52,13 @@ func Push(ctx context.Context, c *argocd.Client, next api.Cluster) (stale []stri
 	}
 	var first error
 	for _, r := range named {
-		// Check the name here too: never trust the server-side filter alone,
+		// Check the name here too: never trust a list filter alone,
 		// or a list that ignored it would delete other clusters' records.
 		if r.Name != next.Name || r.Server == next.Server {
 			continue
 		}
-		err := c.DeleteClusterByServer(ctx, r.Server)
-		if err == nil || errors.Is(err, argocd.ErrNotFound) {
+		err := DeleteRecord(ctx, c, r.Server)
+		if err == nil {
 			continue
 		}
 		stale = append(stale, r.Server)
@@ -67,6 +67,28 @@ func Push(ctx context.Context, c *argocd.Client, next api.Cluster) (stale []stri
 		}
 	}
 	return stale, first
+}
+
+// DeleteRecord deletes the record at server. The status of a failed delete
+// does not tell whether the record is gone: real ArgoCD answers 403 for a
+// record that is already gone, and 404 for a path its gateway cannot route.
+// So after any error the server is listed again, and the record counts as
+// deleted only when it is no longer listed.
+func DeleteRecord(ctx context.Context, c *argocd.Client, server string) error {
+	derr := c.DeleteClusterByServer(ctx, server)
+	if derr == nil {
+		return nil
+	}
+	recs, err := c.ListClusters(ctx, "", server)
+	if err != nil {
+		return errors.Join(derr, err)
+	}
+	for _, r := range recs {
+		if r.Server == server {
+			return derr
+		}
+	}
+	return nil
 }
 
 // LeftoverMessage is the cluster's last_error after a Push that saved the new

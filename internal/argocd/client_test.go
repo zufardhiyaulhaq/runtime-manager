@@ -113,7 +113,9 @@ func TestClusterListCreateDelete(t *testing.T) {
 	if f.Clusters()[cl.Server].Config.BearerToken != "tok" {
 		t.Error("fake did not keep the token")
 	}
-	if q := f.LastQuery("/api/v1/clusters"); q.Get("name") != "c1" || q.Has("server") {
+	// ArgoCD's name filter stops at the first match, so the name is
+	// filtered here, not sent.
+	if q := f.LastQuery("/api/v1/clusters"); q.Has("name") || q.Has("server") {
 		t.Errorf("list query = %v", q)
 	}
 	if got, _ := c.ListClusters(ctx, "", cl.Server); len(got) != 1 || got[0].Name != "c1" {
@@ -132,7 +134,7 @@ func TestClusterListCreateDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := f.ClusterCalls()
-	if last := calls[len(calls)-1]; last != "DELETE /api/v1/clusters/https:%2F%2F10.0.0.10:6443" {
+	if last := calls[len(calls)-1]; last != "DELETE /api/v1/clusters/https%3A%2F%2F10.0.0.10%3A6443" {
 		t.Errorf("delete call = %q", last)
 	}
 	if got, _ := c.ListClusters(ctx, "c1", ""); len(got) != 0 {
@@ -157,5 +159,54 @@ func TestProjectsAndList(t *testing.T) {
 	}
 	if err := c.DeleteProject(ctx, "addons-c1"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Real ArgoCD returns only the first record for ?name=, so ListClusters must
+// filter names itself to see every record with one name.
+func TestListClustersByNameFindsAll(t *testing.T) {
+	c, f := client(t, "fake-token")
+	for _, cl := range []api.Cluster{
+		{Name: "c1", Server: "https://10.0.0.10:6443"},
+		{Name: "c1", Server: "https://10.0.0.11:6443"},
+		{Name: "c2", Server: "https://10.0.0.12:6443"},
+	} {
+		f.PutCluster(cl)
+	}
+	got, err := c.ListClusters(ctx, "c1", "")
+	if err != nil || len(got) != 2 || got[0].Name != "c1" || got[1].Name != "c1" {
+		t.Fatalf("records named c1 = %+v err %v, want 2", got, err)
+	}
+	// The server filter stays on the ArgoCD side: one record per server.
+	if got, err := c.ListClusters(ctx, "", "https://10.0.0.11:6443"); err != nil || len(got) != 1 {
+		t.Fatalf("by server = %+v err %v", got, err)
+	}
+	if q := f.LastQuery("/api/v1/clusters"); q.Get("server") != "https://10.0.0.11:6443" {
+		t.Errorf("server query = %v", q)
+	}
+}
+
+// ArgoCD's gateway reads a raw ':' in the id as a custom verb and answers a
+// plain 404 without deleting. The client must escape ':' too.
+func TestDeleteClusterEscapesColon(t *testing.T) {
+	c, f := client(t, "fake-token")
+	server := "https://10.0.0.10:6443"
+	f.PutCluster(api.Cluster{Name: "c1", Server: server})
+	req, _ := http.NewRequest(http.MethodDelete, f.URL()+"/api/v1/clusters/https:%2F%2F10.0.0.10:6443", nil)
+	req.Header.Set("Authorization", "Bearer fake-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound || len(f.Clusters()) != 1 {
+		t.Fatalf("raw-colon delete = %d, records %v; want 404 and the record kept", resp.StatusCode, f.Clusters())
+	}
+	if err := c.DeleteClusterByServer(ctx, server); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Clusters()) != 0 {
+		t.Fatalf("record not deleted: %v", f.Clusters())
 	}
 }

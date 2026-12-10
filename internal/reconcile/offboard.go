@@ -218,34 +218,23 @@ func dependentPresent(i store.Instance, present []store.Instance, addons map[str
 }
 
 // deleteRecords deletes every ArgoCD cluster record named name, by server.
-// Real ArgoCD answers 403 for a record that is already gone, so after a
-// failed delete the list is read again: a server that is no longer listed is
-// done. An empty list means done.
+// clusterlogin.DeleteRecord decides "gone" by listing the server again, never
+// from the delete's status. An empty list means done.
 func (m *Manager) deleteRecords(ctx context.Context, c *argocd.Client, name string) error {
 	recs, err := named(ctx, c, name)
 	if err != nil {
 		return err
 	}
 	for _, rec := range recs {
-		derr := c.DeleteClusterByServer(ctx, rec.Server)
-		if derr == nil || errors.Is(derr, argocd.ErrNotFound) {
-			continue
-		}
-		again, err := named(ctx, c, name)
-		if err != nil {
-			return errors.Join(derr, err)
-		}
-		for _, r := range again {
-			if r.Server == rec.Server {
-				return fmt.Errorf("delete the record at %s: %w", rec.Server, derr)
-			}
+		if err := clusterlogin.DeleteRecord(ctx, c, rec.Server); err != nil {
+			return fmt.Errorf("delete the record at %s: %w", rec.Server, err)
 		}
 	}
 	return nil
 }
 
 // named lists the cluster records with this name. It checks the names
-// itself, in case a proxy dropped the filter.
+// itself again, so a list that ignored the filter deletes nothing of others.
 func named(ctx context.Context, c *argocd.Client, name string) ([]api.Cluster, error) {
 	recs, err := c.ListClusters(ctx, name, "")
 	if err != nil && !errors.Is(err, argocd.ErrNotFound) {

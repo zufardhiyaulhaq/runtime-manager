@@ -37,7 +37,7 @@ type Server struct {
 	calls    map[string]int
 	// Cluster record behaviour.
 	rejectServer     map[string]bool
-	failDelete       map[string]bool
+	failDelete       map[string]int
 	clusterCalls     []string
 	ignoreNameFilter bool
 	forbidMissing    bool
@@ -48,7 +48,7 @@ type Server struct {
 func New(token string) *Server {
 	s := &Server{token: token, apps: map[string]api.Application{}, clusters: map[string]api.Cluster{},
 		projects: map[string]api.AppProject{}, fail: map[string]int{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{},
-		rejectServer: map[string]bool{}, failDelete: map[string]bool{}, goneBeforeDelete: map[string]bool{}}
+		rejectServer: map[string]bool{}, failDelete: map[string]int{}, goneBeforeDelete: map[string]bool{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -114,11 +114,18 @@ func (s *Server) AcceptServer(server string) {
 	delete(s.rejectServer, server)
 }
 
-// FailClusterDelete makes the next delete of the record at server fail.
+// FailClusterDelete makes the next delete of the record at server fail with
+// 500.
 func (s *Server) FailClusterDelete(server string) {
+	s.FailClusterDeleteWith(server, http.StatusInternalServerError)
+}
+
+// FailClusterDeleteWith makes the next delete of the record at server answer
+// code and keep the record.
+func (s *Server) FailClusterDeleteWith(server string, code int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.failDelete[server] = true
+	s.failDelete[server] = code
 }
 
 // ForbidMissingClusterDelete makes a delete of a record that does not exist
@@ -267,6 +274,10 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i].Server < items[j].Server })
+		// Like ArgoCD: the name filter stops at the first match.
+		if name != "" && len(items) > 1 {
+			items = items[:1]
+		}
 		writeJSON(w, 200, map[string]any{"items": items})
 	case r.URL.Path == "/api/v1/clusters" && r.Method == http.MethodPost:
 		var c api.Cluster
@@ -289,15 +300,22 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 		s.clusters[c.Server] = c
 		writeJSON(w, 200, redact(c))
 	case strings.HasPrefix(r.URL.EscapedPath(), prefix) && r.Method == http.MethodDelete:
-		// The id is the server URL, path-escaped; ArgoCD's default id type.
-		server, err := url.PathUnescape(strings.TrimPrefix(r.URL.EscapedPath(), prefix))
+		// The id is the server URL, escaped; ArgoCD's default id type. Like
+		// ArgoCD's gateway, a raw ':' in the id reads as a custom verb, so no
+		// route matches: a plain-text 404 that never reaches the handler.
+		id := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
+		if strings.Contains(id, ":") {
+			http.Error(w, "Not Found", http.StatusNotFound)
+			return
+		}
+		server, err := url.PathUnescape(id)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "bad cluster id"})
 			return
 		}
-		if s.failDelete[server] {
+		if code := s.failDelete[server]; code != 0 {
 			delete(s.failDelete, server)
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"message": "injected delete failure"})
+			writeJSON(w, code, map[string]any{"message": "injected delete failure"})
 			return
 		}
 		if s.goneBeforeDelete[server] {

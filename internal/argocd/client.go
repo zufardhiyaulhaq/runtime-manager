@@ -130,19 +130,31 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 // filter is left out. ArgoCD keys records by server, so one name can have
 // several records. Always look a record up with this list: a GET by name
 // answers 403 for a name ArgoCD does not have.
+//
+// The server filter is sent to ArgoCD (there is at most one record per
+// server). The name filter is applied here: ArgoCD's stops at the first
+// match, so it would hide the other records with that name.
 func (c *Client) ListClusters(ctx context.Context, name, server string) ([]api.Cluster, error) {
 	q := url.Values{}
-	if name != "" {
-		q.Set("name", name)
-	}
 	if server != "" {
 		q.Set("server", server)
 	}
 	var out struct {
 		Items []api.Cluster `json:"items"`
 	}
-	err := c.do(ctx, http.MethodGet, "/api/v1/clusters", q, nil, &out)
-	return out.Items, err
+	if err := c.do(ctx, http.MethodGet, "/api/v1/clusters", q, nil, &out); err != nil {
+		return nil, err
+	}
+	if name == "" {
+		return out.Items, nil
+	}
+	var named []api.Cluster
+	for _, r := range out.Items {
+		if r.Name == name {
+			named = append(named, r)
+		}
+	}
+	return named, nil
 }
 
 // CreateCluster creates a cluster record. With upsert it replaces the record
@@ -160,9 +172,13 @@ func (c *Client) CreateCluster(ctx context.Context, cl api.Cluster, upsert bool)
 }
 
 // DeleteClusterByServer removes the record at server. A delete by name would
-// remove every record with that name.
+// remove every record with that name. The server is escaped, ':' included:
+// ArgoCD's gateway reads a raw ':' as a custom verb and answers 404 without
+// deleting. A missing record answers 403, so callers decide "gone" by listing
+// the server again, never from the delete's status.
 func (c *Client) DeleteClusterByServer(ctx context.Context, server string) error {
-	return c.do(ctx, http.MethodDelete, "/api/v1/clusters/"+url.PathEscape(server), nil, nil, nil)
+	id := strings.ReplaceAll(url.PathEscape(server), ":", "%3A")
+	return c.do(ctx, http.MethodDelete, "/api/v1/clusters/"+id, nil, nil, nil)
 }
 
 // UpsertProject creates or replaces an AppProject.

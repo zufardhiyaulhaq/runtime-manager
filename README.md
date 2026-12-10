@@ -25,7 +25,7 @@ The account also needs an API key: `accounts.runtime-manager: apiKey` in `argocd
 
 Why each part is needed:
 
-- `clusters` on `*`: runtime-manager finds cluster records with a list (`GET /api/v1/clusters?name=` or `?server=`), creates and updates them at onboarding and on every login change, and deletes them by server URL when an endpoint changes or a cluster is offboarded.
+- `clusters` on `*`: runtime-manager finds cluster records with a list (`GET /api/v1/clusters`, or `?server=`; it filters names itself, because ArgoCD's `?name=` filter returns only the first match), creates and updates them at onboarding and on every login change, and deletes them by server URL when an endpoint changes or a cluster is offboarded.
 - `projects` on `addons-*`: each cluster gets its own AppProject, `addons-<cluster>`.
 - `applications` in `addons-*`: each addon is an Application in its cluster's project.
 

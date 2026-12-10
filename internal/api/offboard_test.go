@@ -102,8 +102,9 @@ func (h *harness) clusterCall(prefix string) []string {
 	return out
 }
 
+// deleteCall is a delete by server as the client sends it: ':' escaped too.
 func deleteCall(server string) string {
-	return "DELETE /api/v1/clusters/" + url.PathEscape(server)
+	return "DELETE /api/v1/clusters/" + strings.ReplaceAll(url.PathEscape(server), ":", "%3A")
 }
 
 // checkOffboarded checks what every finished offboard leaves behind.
@@ -224,6 +225,22 @@ func TestOffboardMissingRecordForbidden(t *testing.T) {
 	// failed pass and a retry.
 	if logs := h.rlogs.String(); strings.Contains(logs, "permission denied") {
 		t.Errorf("the 403 failed a pass: %s", logs)
+	}
+}
+
+// A 404 on a delete is not proof the record is gone (a wrong path answers
+// 404 too). The offboard lists the server again, sees the record, and the next
+// pass deletes it.
+func TestOffboardDelete404IsNotDone(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.argo.FailClusterDeleteWith(argoServer, http.StatusNotFound)
+	h.startReconciler(config.Reconcile{})
+	id := h.offboardOp(h.offboard("c1", ""))
+	h.waitOp(id, store.OpSucceeded)
+	h.checkOffboarded("c1")
+	if n := len(h.clusterCall(deleteCall(argoServer))); n != 2 {
+		t.Errorf("deletes of %s = %d, want 2 (the 404, then the retry)", argoServer, n)
 	}
 }
 

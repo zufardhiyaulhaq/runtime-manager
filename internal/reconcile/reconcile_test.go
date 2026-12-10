@@ -420,7 +420,9 @@ func TestVersionReadUsesList(t *testing.T) {
 	calls := e.argo.ClusterCalls()
 	list := false
 	for _, c := range calls {
-		if c == "GET /api/v1/clusters?name=c1" {
+		// The whole list, filtered by name in the client: ArgoCD's name
+		// filter returns only the first match.
+		if c == "GET /api/v1/clusters" {
 			list = true
 		}
 		if strings.HasPrefix(c, "GET /api/v1/clusters/") {
@@ -428,6 +430,6 @@ func TestVersionReadUsesList(t *testing.T) {
 		}
 	}
 	if !list {
-		t.Errorf("no list by name; calls = %v", calls)
+		t.Errorf("no cluster list; calls = %v", calls)
 	}
 }
