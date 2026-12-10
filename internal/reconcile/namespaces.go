@@ -9,8 +9,9 @@ import (
 )
 
 // namespacesErrPrefix starts every last_error this step writes. A later
-// success clears last_error only when it starts with this prefix, so another
-// error on the cluster (an endpoint change, a credential refresh) is kept.
+// step sets or clears last_error only when it is empty or starts with this
+// prefix, so another error on the cluster (an endpoint change, a credential
+// refresh) is never overwritten or cleared.
 const namespacesErrPrefix = "namespaces: "
 
 // namespaces keeps the <cluster>-namespaces Application in step with the
@@ -28,7 +29,7 @@ func (m *Manager) namespaces(ctx context.Context, c *argocd.Client, inst adapter
 		if workerWide(err) {
 			return err
 		}
-		if serr := m.d.Store.SetClusterError(ctx, cl.Name, namespacesErrPrefix+err.Error()); serr != nil {
+		if serr := m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, namespacesErrPrefix, namespacesErrPrefix+err.Error()); serr != nil {
 			return serr
 		}
 		return err
@@ -36,7 +37,7 @@ func (m *Manager) namespaces(ctx context.Context, c *argocd.Client, inst adapter
 	if !ok {
 		return nil
 	}
-	return m.d.Store.ClearClusterErrorWithPrefix(ctx, cl.Name, namespacesErrPrefix)
+	return m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, namespacesErrPrefix, "")
 }
 
 func (m *Manager) ensureNamespaces(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, rows []store.Namespace) (bool, error) {

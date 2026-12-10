@@ -61,3 +61,16 @@ func TestNamespacesNoRowsNoApplication(t *testing.T) {
 		t.Error("an Application exists with no rows")
 	}
 }
+
+// A namespaces error never overwrites an error another flow set.
+func TestNamespacesErrorKeepsForeignError(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	foreign := "new endpoint is live; old record at https://x was not deleted"
+	e.setLastError(foreign)
+	e.nsRow("team-a") // no system-namespaces addon: the apply fails
+	e.start()
+	time.Sleep(700 * time.Millisecond) // several passes
+	if got := e.lastError(); got != foreign {
+		t.Errorf("last_error = %q, want the foreign error kept", got)
+	}
+}

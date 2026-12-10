@@ -90,9 +90,12 @@ func (s *Store) ClusterNamespaces(ctx context.Context, cluster string) ([]Namesp
 	return pgx.CollectRows(rows, pgx.RowToStructByName[Namespace])
 }
 
-// ClearClusterErrorWithPrefix clears the cluster's last_error only when it
-// starts with prefix. Any other error is left alone. It does not bump rv.
-func (s *Store) ClearClusterErrorWithPrefix(ctx context.Context, name, prefix string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE clusters SET last_error = '' WHERE name = $1 AND starts_with(last_error, $2)`, name, prefix)
+// SetClusterErrorIfOwned sets the cluster's last_error to msg, but only when
+// it is empty or starts with prefix: an error another flow set is never
+// overwritten. Use msg "" to clear. It writes nothing when the text is
+// unchanged, and it does not bump rv. One statement, so the rule is atomic.
+func (s *Store) SetClusterErrorIfOwned(ctx context.Context, name, prefix, msg string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE clusters SET last_error = $3
+		WHERE name = $1 AND (last_error = '' OR starts_with(last_error, $2)) AND last_error IS DISTINCT FROM $3`, name, prefix, msg)
 	return err
 }
