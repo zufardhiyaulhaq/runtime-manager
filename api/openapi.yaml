@@ -196,7 +196,9 @@ paths:
     post:
       operationId: onboardCluster
       tags: [clusters]
-      description: Onboards a cluster. Idempotent; the same request on a READY cluster returns 200.
+      description: >-
+        Onboards a cluster. Idempotent; the same request on a READY cluster returns 200.
+        Returns 409 when another cluster already has an ArgoCD record at the same server.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OnboardRequest'}}}}
       responses:
         "200": {$ref: '#/components/responses/Cluster'}
@@ -455,7 +457,8 @@ components:
       required: [server]
       properties:
         server: {type: string, format: uri}
-        ca_data: {type: string, description: Base64 PEM}
+        ca_data: {type: string, description: 'Base64 PEM. Set ca_data or ca_ref, not both.'}
+        ca_ref: {type: string, description: 'Credential ref to the CA PEM, for example k8s-secret://ns/name/ca.crt. Set ca_data or ca_ref, not both.'}
         server_name: {type: string}
         proxy_url: {type: string}
         client_cert_ref: {type: string}
@@ -475,6 +478,12 @@ components:
           properties:
             strategy: {type: string, examples: [serviceaccount-token]}
             config: {type: object}
+            material:
+              type: object
+              writeOnly: true
+              description: >-
+                Login material sent with this request only, for example {"token": "..."}.
+                It is used in memory and never stored, logged or returned.
         access:
           type: object
           properties:

@@ -2,7 +2,6 @@ package satoken
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"sync/atomic"
@@ -111,11 +110,15 @@ func TestLoginTimeout(t *testing.T) {
 	}
 }
 
-func TestLoginEndpointCAWins(t *testing.T) {
+// TestLoginInputCAWins: the core resolves the endpoint CA (ca_data or
+// ca_ref) into in.CA; it wins over the Secret's ca.crt, because ArgoCD may
+// reach the API server through a gateway. The strategy does not read
+// Endpoint.CAData itself.
+func TestLoginInputCAWins(t *testing.T) {
 	cs := fake.NewSimpleClientset()
 	tokenFiller(cs, 1)
-	c := adapter.ClusterInfo{Name: "c1", Endpoint: adapter.Endpoint{Server: "https://gw.example.com", CAData: base64.StdEncoding.EncodeToString([]byte("gateway-ca")), ServerName: "c1.example.com"}}
-	cfg, err := strategy(cs, time.Second).Login(ctx, adapter.LoginInput{Cluster: c, Kubeconfig: []byte("k")})
+	c := adapter.ClusterInfo{Name: "c1", Endpoint: adapter.Endpoint{Server: "https://gw.example.com", CAData: "not base64!", ServerName: "c1.example.com"}}
+	cfg, err := strategy(cs, time.Second).Login(ctx, adapter.LoginInput{Cluster: c, Kubeconfig: []byte("k"), CA: []byte("gateway-ca")})
 	if err != nil {
 		t.Fatal(err)
 	}

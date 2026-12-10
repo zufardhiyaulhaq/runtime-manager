@@ -54,8 +54,9 @@ func TestGetMissingIsNotFound(t *testing.T) {
 	if !errors.Is(err, argocd.ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
-	if _, err := c.GetCluster(ctx, "nope"); !errors.Is(err, argocd.ErrNotFound) {
-		t.Fatalf("cluster err = %v", err)
+	// A missing cluster is an empty list, not an error.
+	if recs, err := c.ListClusters(ctx, "nope", ""); err != nil || len(recs) != 0 {
+		t.Fatalf("clusters %+v err = %v", recs, err)
 	}
 }
 
@@ -92,25 +93,50 @@ func TestUnavailableOn503(t *testing.T) {
 	}
 }
 
-func TestClusterByName(t *testing.T) {
+func TestClusterListCreateDelete(t *testing.T) {
 	c, f := client(t, "fake-token")
 	cl := api.Cluster{Name: "c1", Server: "https://10.0.0.10:6443", Config: api.ClusterConfig{BearerToken: "tok", TLSClientConfig: api.TLSClientConfig{CAData: []byte("ca")}}}
-	if _, err := c.UpsertCluster(ctx, cl); err != nil {
+	if _, err := c.CreateCluster(ctx, cl, false); err != nil {
 		t.Fatal(err)
 	}
 	f.SetClusterInfo("c1", api.ClusterInfo{ServerVersion: "1.31", ConnectionState: api.ConnectionState{Status: "Successful"}})
-	got, err := c.GetCluster(ctx, "c1")
-	if err != nil {
-		t.Fatal(err)
+	got, err := c.ListClusters(ctx, "c1", "")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("clusters %+v err %v", got, err)
 	}
-	if got.Server != cl.Server || got.Info.ServerVersion != "1.31" {
-		t.Errorf("cluster = %+v", got)
+	if got[0].Server != cl.Server || got[0].Info.ServerVersion != "1.31" {
+		t.Errorf("cluster = %+v", got[0])
 	}
-	if f.Clusters()["c1"].Config.BearerToken != "tok" {
+	if got[0].Config.BearerToken != "" || got[0].Config.TLSClientConfig.CAData != nil {
+		t.Errorf("list did not redact the login: %+v", got[0].Config)
+	}
+	if f.Clusters()[cl.Server].Config.BearerToken != "tok" {
 		t.Error("fake did not keep the token")
 	}
-	if f.LastQuery("/api/v1/clusters/c1").Get("id.type") != "name" {
-		t.Error("GetCluster did not send id.type=name")
+	if q := f.LastQuery("/api/v1/clusters"); q.Get("name") != "c1" || q.Has("server") {
+		t.Errorf("list query = %v", q)
+	}
+	if got, _ := c.ListClusters(ctx, "", cl.Server); len(got) != 1 || got[0].Name != "c1" {
+		t.Errorf("by server = %+v", got)
+	}
+	// A create over an existing server with another spec needs upsert.
+	cl2 := cl
+	cl2.Config.BearerToken = "tok-2"
+	if _, err := c.CreateCluster(ctx, cl2, false); err == nil {
+		t.Error("create without upsert replaced a different record")
+	}
+	if _, err := c.CreateCluster(ctx, cl2, true); err != nil || f.Clusters()[cl.Server].Config.BearerToken != "tok-2" {
+		t.Errorf("upsert: err %v record %+v", err, f.Clusters()[cl.Server])
+	}
+	if err := c.DeleteClusterByServer(ctx, cl.Server); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.ClusterCalls()
+	if last := calls[len(calls)-1]; last != "DELETE /api/v1/clusters/https:%2F%2F10.0.0.10:6443" {
+		t.Errorf("delete call = %q", last)
+	}
+	if got, _ := c.ListClusters(ctx, "c1", ""); len(got) != 0 {
+		t.Errorf("after delete: %+v", got)
 	}
 }
 

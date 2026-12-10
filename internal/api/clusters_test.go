@@ -46,8 +46,12 @@ func TestOnboardHappyPath(t *testing.T) {
 	if r.Code != 201 || r.json(t)["state"] != "READY" {
 		t.Fatalf("onboard: %d %s", r.Code, r.Body)
 	}
-	cl, ok := h.argo.Clusters()["c1"]
-	if !ok || cl.Server != "https://10.0.0.10:6443" || cl.Config.BearerToken != "jwt-1" || string(cl.Config.TLSClientConfig.CAData) != "cluster-ca" {
+	recs := h.argo.ClustersNamed("c1")
+	if len(recs) != 1 {
+		t.Fatalf("argocd records = %+v", recs)
+	}
+	cl := recs[0]
+	if cl.Server != "https://10.0.0.10:6443" || cl.Config.BearerToken != "jwt-1" || string(cl.Config.TLSClientConfig.CAData) != "cluster-ca" {
 		t.Fatalf("argocd cluster = %+v", cl)
 	}
 	p, ok := h.argo.Projects()["addons-c1"]
@@ -94,8 +98,9 @@ func TestOnboardResumesAfterFailure(t *testing.T) {
 		t.Fatalf("retry: %d %s", r.Code, r.Body)
 	}
 	secs, _ := h.kube.CoreV1().Secrets("kube-system").List(context.Background(), metav1.ListOptions{})
-	if len(secs.Items) != 1 || h.argo.Clusters()["c1"].Config.BearerToken != "jwt-1" {
-		t.Errorf("secrets %d token %q", len(secs.Items), h.argo.Clusters()["c1"].Config.BearerToken)
+	recs := h.argo.ClustersNamed("c1")
+	if len(secs.Items) != 1 || len(recs) != 1 || recs[0].Config.BearerToken != "jwt-1" {
+		t.Errorf("secrets %d records %+v", len(secs.Items), recs)
 	}
 }
 

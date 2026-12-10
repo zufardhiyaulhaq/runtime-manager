@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
@@ -46,6 +47,9 @@ type Request struct {
 	Auth           struct {
 		Strategy string          `json:"strategy"`
 		Config   json.RawMessage `json:"config"`
+		// Material is login material for this request only. It is never
+		// stored, logged or returned.
+		Material json.RawMessage `json:"material"`
 	} `json:"auth"`
 	Access struct {
 		Provider      string `json:"provider"`
@@ -56,12 +60,10 @@ type Request struct {
 
 // Service runs onboarding.
 type Service struct {
-	Store      *store.Store
-	Registry   adapter.ArgoCDRegistry
-	Strategies map[string]adapter.ClusterAuthStrategy
-	Access     map[string]adapter.ClusterAccessProvider
-	Creds      adapter.CredentialStore
-	NewArgoCD  func(adapter.ArgoCDInstance) *argocd.Client
+	Store     *store.Store
+	Registry  adapter.ArgoCDRegistry
+	Login     clusterlogin.Deps
+	NewArgoCD func(adapter.ArgoCDInstance) *argocd.Client
 	// KubeVersion reads "major.minor" from a cluster with an admin
 	// kubeconfig. Nil means KubeVersionFromKubeconfig.
 	KubeVersion func(ctx context.Context, kubeconfig []byte) (string, error)
@@ -108,12 +110,11 @@ func (s *Service) Onboard(ctx context.Context, p adapter.Principal, req Request)
 	if req.Access.Provider == "" {
 		req.Access.Provider = "inline"
 	}
-	strategy, ok := s.Strategies[req.Auth.Strategy]
+	strategy, ok := s.Login.Strategies[req.Auth.Strategy]
 	if !ok {
 		return store.Cluster{}, false, fail(http.StatusUnprocessableEntity, "auth strategy %q is not available", req.Auth.Strategy)
 	}
-	access, ok := s.Access[req.Access.Provider]
-	if strategy.NeedsBootstrap() && !ok {
+	if _, ok := s.Login.Access[req.Access.Provider]; strategy.NeedsBootstrap() && !ok {
 		return store.Cluster{}, false, fail(http.StatusUnprocessableEntity, "access provider %q is not available", req.Access.Provider)
 	}
 	if req.ArgoCDEndpoint.Server == "" {
@@ -161,36 +162,32 @@ func (s *Service) Onboard(ctx context.Context, p adapter.Principal, req Request)
 		return row, false, err
 	}
 
-	// Steps 1-4.
-	info := row.Info()
+	// Steps 1-4: build the login, push it, then the project.
+	in := clusterlogin.Input{Material: req.Auth.Material}
 	if req.Access.Kubeconfig != "" {
 		kc, err := base64.StdEncoding.DecodeString(req.Access.Kubeconfig)
 		if err != nil {
 			return row, false, fail(http.StatusBadRequest, "access.kubeconfig is not base64")
 		}
-		info.BootstrapKubeconfig = kc
-	}
-	in := adapter.LoginInput{Cluster: info, Credentials: s.Creds}
-	if strategy.NeedsBootstrap() {
-		kc, err := access.AdminKubeconfig(ctx, info)
-		if err != nil {
-			return row, false, fail(http.StatusUnprocessableEntity, "admin kubeconfig: %v", err)
-		}
 		in.Kubeconfig = kc
 	}
-	cfg, err := strategy.Login(ctx, in)
-	if err != nil {
-		return row, false, fail(http.StatusBadGateway, "cluster setup: %v", err)
+	login, err := s.Login.Login(ctx, row, row.Endpoint, in)
+	var le *clusterlogin.Error
+	switch {
+	case errors.As(err, &le):
+		return row, false, fail(le.Status, "%s", le.Msg)
+	case err != nil:
+		return row, false, err
 	}
 	// ArgoCD reports a cluster's version only once it has Applications on
 	// it, so read it now when we hold a kubeconfig. Best effort: the
 	// reconciler refreshes it from ArgoCD later.
-	if in.Kubeconfig != nil {
+	if login.Kubeconfig != nil {
 		read := s.KubeVersion
 		if read == nil {
 			read = KubeVersionFromKubeconfig
 		}
-		if v, err := read(ctx, in.Kubeconfig); err == nil && v != "" {
+		if v, err := read(ctx, login.Kubeconfig); err == nil && v != "" {
 			if err := s.Store.SetK8sVersion(ctx, req.Name, v); err != nil {
 				return row, false, err
 			}
@@ -201,8 +198,14 @@ func (s *Service) Onboard(ctx context.Context, p adapter.Principal, req Request)
 		return row, false, fail(http.StatusUnprocessableEntity, "%v", err)
 	}
 	ac := s.NewArgoCD(resolved)
-	if _, err := ac.UpsertCluster(ctx, api.Cluster{Name: req.Name, Server: req.ArgoCDEndpoint.Server, Config: cfg}); err != nil {
-		return row, false, fail(http.StatusBadGateway, "ArgoCD cluster upsert: %v", err)
+	// A new name has no old records, so stale is empty here unless an
+	// earlier call left one; then this call fails and the next one retries.
+	_, err = clusterlogin.Push(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config})
+	switch {
+	case errors.Is(err, clusterlogin.ErrServerTaken):
+		return row, false, fail(http.StatusConflict, "%v", err)
+	case err != nil:
+		return row, false, fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
 	}
 	repos, err := s.Store.CatalogRepoURLs(ctx)
 	if err != nil {
@@ -214,6 +217,9 @@ func (s *Service) Onboard(ctx context.Context, p adapter.Principal, req Request)
 
 	// Step 5: READY.
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+		if _, err := tx.SetClusterLogin(req.Name, row.Endpoint, row.AuthConfig, login.RefsHash); err != nil {
+			return err
+		}
 		row, err = tx.SetClusterState(req.Name, store.ClusterReady)
 		if err != nil {
 			return err

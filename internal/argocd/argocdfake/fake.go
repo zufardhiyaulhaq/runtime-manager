@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
+	"sort"
 	"strings"
 	"sync"
 
@@ -26,19 +28,24 @@ type Server struct {
 
 	mu       sync.Mutex
 	apps     map[string]api.Application
-	clusters map[string]api.Cluster
+	clusters map[string]api.Cluster // by server, as in ArgoCD
 	projects map[string]api.AppProject
 	deletes  []Delete
 	fail     map[string]int
 	reject   map[string]int
 	queries  map[string]url.Values
 	calls    map[string]int
+	// Cluster record behaviour.
+	rejectServer map[string]bool
+	failDelete   map[string]bool
+	clusterCalls []string
 }
 
 // New starts a fake that accepts only token.
 func New(token string) *Server {
 	s := &Server{token: token, apps: map[string]api.Application{}, clusters: map[string]api.Cluster{},
-		projects: map[string]api.AppProject{}, fail: map[string]int{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{}}
+		projects: map[string]api.AppProject{}, fail: map[string]int{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{},
+		rejectServer: map[string]bool{}, failDelete: map[string]bool{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -70,13 +77,60 @@ func (s *Server) SetStatus(app string, st api.ApplicationStatus) {
 	s.apps[app] = a
 }
 
-// SetClusterInfo sets what ArgoCD reports about a cluster.
+// SetClusterInfo sets what ArgoCD reports about every record named name.
 func (s *Server) SetClusterInfo(name string, i api.ClusterInfo) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c := s.clusters[name]
-	c.Info = i
-	s.clusters[name] = c
+	for server, c := range s.clusters {
+		if c.Name == name {
+			c.Info = i
+			s.clusters[server] = c
+		}
+	}
+}
+
+// PutCluster stores a cluster record as if someone else created it.
+func (s *Server) PutCluster(c api.Cluster) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.clusters[c.Server] = c
+}
+
+// RejectServer makes every create or upsert of a record at server fail with
+// 400, as ArgoCD does when it cannot read the server's version.
+func (s *Server) RejectServer(server string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rejectServer[server] = true
+}
+
+// FailClusterDelete makes the next delete of the record at server fail.
+func (s *Server) FailClusterDelete(server string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failDelete[server] = true
+}
+
+// ClusterCalls lists every cluster request in order, as "METHOD path" with
+// "?query" when there is one. The path is the escaped path as sent.
+func (s *Server) ClusterCalls() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.clusterCalls...)
+}
+
+// ClustersNamed returns the records named name, sorted by server.
+func (s *Server) ClustersNamed(name string) []api.Cluster {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []api.Cluster
+	for _, c := range s.clusters {
+		if c.Name == name {
+			out = append(out, c)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Server < out[j].Server })
+	return out
 }
 
 // PutApp stores an application as if someone else created or edited it.
@@ -96,6 +150,7 @@ func (s *Server) Apps() map[string]api.Application {
 	return out
 }
 
+// Clusters returns every record by server, with its login (not redacted).
 func (s *Server) Clusters() map[string]api.Cluster {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,11 +201,91 @@ func notFound(w http.ResponseWriter, what string) {
 	writeJSON(w, http.StatusNotFound, map[string]any{"message": what + " not found", "code": 5})
 }
 
+// redact removes what ArgoCD never returns on read.
+func redact(c api.Cluster) api.Cluster {
+	c.Config.BearerToken = ""
+	c.Config.TLSClientConfig.CAData = nil
+	c.Config.TLSClientConfig.CertData = nil
+	c.Config.TLSClientConfig.KeyData = nil
+	c.Config.ExecProviderConfig = nil
+	return c
+}
+
+// sameRecord compares what a caller sends, as ArgoCD does before it refuses
+// a create without upsert.
+func sameRecord(a, b api.Cluster) bool {
+	a.Info, b.Info = api.ClusterInfo{}, api.ClusterInfo{}
+	return reflect.DeepEqual(a, b)
+}
+
+func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
+	const prefix = "/api/v1/clusters/"
+	switch {
+	case r.URL.Path == "/api/v1/clusters" && r.Method == http.MethodGet:
+		name, server := r.URL.Query().Get("name"), r.URL.Query().Get("server")
+		items := []api.Cluster{}
+		for _, c := range s.clusters {
+			if (name == "" || c.Name == name) && (server == "" || c.Server == server) {
+				items = append(items, redact(c))
+			}
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].Server < items[j].Server })
+		writeJSON(w, 200, map[string]any{"items": items})
+	case r.URL.Path == "/api/v1/clusters" && r.Method == http.MethodPost:
+		var c api.Cluster
+		_ = json.NewDecoder(r.Body).Decode(&c)
+		// Like ArgoCD: a create or update first reads the server's version.
+		if s.rejectServer[c.Server] {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "failed to get server version: dial tcp: connect: connection refused (fake)"})
+			return
+		}
+		old, ok := s.clusters[c.Server]
+		if ok && r.URL.Query().Get("upsert") != "true" {
+			if !sameRecord(old, c) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"message": "existing cluster spec is different; use upsert flag to force update"})
+				return
+			}
+			writeJSON(w, 200, redact(old))
+			return
+		}
+		c.Info = old.Info
+		s.clusters[c.Server] = c
+		writeJSON(w, 200, redact(c))
+	case strings.HasPrefix(r.URL.EscapedPath(), prefix) && r.Method == http.MethodDelete:
+		// The id is the server URL, path-escaped; ArgoCD's default id type.
+		server, err := url.PathUnescape(strings.TrimPrefix(r.URL.EscapedPath(), prefix))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "bad cluster id"})
+			return
+		}
+		if s.failDelete[server] {
+			delete(s.failDelete, server)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"message": "injected delete failure"})
+			return
+		}
+		if _, ok := s.clusters[server]; !ok {
+			notFound(w, "cluster")
+			return
+		}
+		delete(s.clusters, server)
+		writeJSON(w, 200, map[string]any{})
+	default:
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"message": "fake: " + r.Method + " " + r.URL.Path})
+	}
+}
+
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.queries[r.URL.Path] = r.URL.Query()
 	s.calls[r.Method+" "+r.URL.Path]++
+	if r.URL.Path == "/api/v1/clusters" || strings.HasPrefix(r.URL.Path, "/api/v1/clusters/") {
+		call := r.Method + " " + r.URL.EscapedPath()
+		if r.URL.RawQuery != "" {
+			call += "?" + r.URL.RawQuery
+		}
+		s.clusterCalls = append(s.clusterCalls, call)
+	}
 	for prefix, code := range s.fail {
 		if strings.HasPrefix(r.URL.Path, prefix) {
 			delete(s.fail, prefix)
@@ -176,25 +311,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/api/v1/session/userinfo":
 		writeJSON(w, 200, map[string]any{"loggedIn": true})
-	case path == "/api/v1/clusters" && r.Method == http.MethodPost:
-		var c api.Cluster
-		_ = json.NewDecoder(r.Body).Decode(&c)
-		c.Info = s.clusters[c.Name].Info
-		s.clusters[c.Name] = c
-		writeJSON(w, 200, c)
-	case strings.HasPrefix(path, "/api/v1/clusters/"):
-		name := strings.TrimPrefix(path, "/api/v1/clusters/")
-		c, ok := s.clusters[name]
-		if !ok {
-			notFound(w, "cluster")
-			return
-		}
-		if r.Method == http.MethodDelete {
-			delete(s.clusters, name)
-			writeJSON(w, 200, map[string]any{})
-			return
-		}
-		writeJSON(w, 200, c)
+	case path == "/api/v1/clusters" || strings.HasPrefix(path, "/api/v1/clusters/"):
+		s.serveClusters(w, r)
 	case path == "/api/v1/projects" && r.Method == http.MethodPost:
 		var body struct {
 			Project api.AppProject `json:"project"`

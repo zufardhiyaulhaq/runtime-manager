@@ -126,23 +126,43 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 	return v.Version, err
 }
 
-// UpsertCluster creates or replaces a cluster record.
-func (c *Client) UpsertCluster(ctx context.Context, cl api.Cluster) (api.Cluster, error) {
+// ListClusters lists cluster records, filtered by name and server. An empty
+// filter is left out. ArgoCD keys records by server, so one name can have
+// several records. Always look a record up with this list: a GET by name
+// answers 403 for a name ArgoCD does not have.
+func (c *Client) ListClusters(ctx context.Context, name, server string) ([]api.Cluster, error) {
+	q := url.Values{}
+	if name != "" {
+		q.Set("name", name)
+	}
+	if server != "" {
+		q.Set("server", server)
+	}
+	var out struct {
+		Items []api.Cluster `json:"items"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/v1/clusters", q, nil, &out)
+	return out.Items, err
+}
+
+// CreateCluster creates a cluster record. With upsert it replaces the record
+// at the same server, whatever its name; without it, ArgoCD refuses (400) a
+// record at that server with another spec. ArgoCD reads the server's version
+// first and saves nothing when it cannot.
+func (c *Client) CreateCluster(ctx context.Context, cl api.Cluster, upsert bool) (api.Cluster, error) {
+	var q url.Values
+	if upsert {
+		q = url.Values{"upsert": {"true"}}
+	}
 	var out api.Cluster
-	err := c.do(ctx, http.MethodPost, "/api/v1/clusters", url.Values{"upsert": {"true"}}, cl, &out)
+	err := c.do(ctx, http.MethodPost, "/api/v1/clusters", q, cl, &out)
 	return out, err
 }
 
-// GetCluster reads a cluster record by name.
-func (c *Client) GetCluster(ctx context.Context, name string) (api.Cluster, error) {
-	var out api.Cluster
-	err := c.do(ctx, http.MethodGet, "/api/v1/clusters/"+url.PathEscape(name), url.Values{"id.type": {"name"}}, nil, &out)
-	return out, err
-}
-
-// DeleteCluster removes a cluster record by name.
-func (c *Client) DeleteCluster(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodDelete, "/api/v1/clusters/"+url.PathEscape(name), url.Values{"id.type": {"name"}}, nil, nil)
+// DeleteClusterByServer removes the record at server. A delete by name would
+// remove every record with that name.
+func (c *Client) DeleteClusterByServer(ctx context.Context, server string) error {
+	return c.do(ctx, http.MethodDelete, "/api/v1/clusters/"+url.PathEscape(server), nil, nil, nil)
 }
 
 // UpsertProject creates or replaces an AppProject.

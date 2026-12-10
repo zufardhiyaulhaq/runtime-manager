@@ -118,8 +118,8 @@ func TestRunWithCustomStrategy(t *testing.T) {
 			t.Fatalf("%s %s = %d %s", step.method, step.path, resp.StatusCode, b)
 		}
 	}
-	if tok := argo.Clusters()["c1"].Config.BearerToken; tok != "from-test-strategy" {
-		t.Errorf("token = %q", tok)
+	if recs := argo.ClustersNamed("c1"); len(recs) != 1 || recs[0].Config.BearerToken != "from-test-strategy" {
+		t.Errorf("records = %+v", recs)
 	}
 }
 

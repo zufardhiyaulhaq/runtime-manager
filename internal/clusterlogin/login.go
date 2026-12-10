@@ -1,0 +1,211 @@
+// Package clusterlogin builds the ArgoCD login for a cluster and writes the
+// ArgoCD cluster record. Onboarding and every later flow that rewrites the
+// record use it, so there is one code path (plan decision D1).
+//
+// Login material sent with a request (Input) lives only in the memory of
+// that request. This package never stores it, logs it or puts it in an
+// error message.
+package clusterlogin
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
+)
+
+// Deps are the adapters a login needs.
+type Deps struct {
+	Strategies map[string]adapter.ClusterAuthStrategy
+	Access     map[string]adapter.ClusterAccessProvider
+	Creds      adapter.CredentialStore
+}
+
+// Input is what a request may carry. It is never stored.
+type Input struct {
+	Kubeconfig []byte          // access.kubeconfig, decoded
+	Material   json.RawMessage // auth.material
+}
+
+// Result is a login ready to push.
+type Result struct {
+	Config   api.ClusterConfig
+	RefsHash string
+	// Kubeconfig is the admin kubeconfig the login used, if any. It is held
+	// in memory only.
+	Kubeconfig []byte
+}
+
+// Error is a login failure with its HTTP status: 422 for bad or missing
+// input, 502 when the cluster failed.
+type Error struct {
+	Status int
+	Msg    string
+}
+
+func (e *Error) Error() string { return e.Msg }
+
+func fail(status int, format string, a ...any) *Error {
+	return &Error{Status: status, Msg: fmt.Sprintf(format, a...)}
+}
+
+func accessName(cl store.Cluster) string {
+	if cl.AccessProvider == "" {
+		return "inline"
+	}
+	return cl.AccessProvider
+}
+
+// Login builds the ArgoCD login for cl at endpoint ep. ep may differ from
+// cl.Endpoint when the endpoint is about to change.
+func (d Deps) Login(ctx context.Context, cl store.Cluster, ep adapter.Endpoint, in Input) (Result, error) {
+	strategy, ok := d.Strategies[cl.AuthStrategy]
+	if !ok {
+		return Result{}, fail(http.StatusUnprocessableEntity, "auth strategy %q is not available", cl.AuthStrategy)
+	}
+	ca, err := d.ca(ctx, ep)
+	if err != nil {
+		return Result{}, err
+	}
+	info := cl.Info()
+	info.Endpoint = ep
+	info.BootstrapKubeconfig = in.Kubeconfig
+	li := adapter.LoginInput{Cluster: info, Credentials: d.Creds, Material: in.Material, CA: ca}
+	if strategy.NeedsBootstrap() {
+		if _, ok := d.Access[accessName(cl)]; !ok {
+			return Result{}, fail(http.StatusUnprocessableEntity, "access provider %q is not available", accessName(cl))
+		}
+		kc, err := d.Kubeconfig(ctx, cl, in)
+		if err != nil {
+			return Result{}, err
+		}
+		if len(kc) == 0 {
+			return Result{}, fail(http.StatusUnprocessableEntity, "admin kubeconfig: access provider %q has none; send access.kubeconfig", accessName(cl))
+		}
+		li.Kubeconfig = kc
+	}
+	cfg, err := strategy.Login(ctx, li)
+	if err != nil {
+		// A strategy that needs no bootstrap reads only its config, its refs
+		// and the material, so its failure is bad input. One that bootstraps
+		// failed on the cluster.
+		status := http.StatusUnprocessableEntity
+		if strategy.NeedsBootstrap() {
+			status = http.StatusBadGateway
+		}
+		return Result{}, fail(status, "cluster login: %v", err)
+	}
+	cfg.TLSClientConfig.ServerName = ep.ServerName
+	cfg.ProxyURL = ep.ProxyURL
+	if ca != nil {
+		cfg.TLSClientConfig.CAData = ca
+	}
+	hash, err := d.RefsHash(ctx, cl, ep)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Config: cfg, RefsHash: hash, Kubeconfig: li.Kubeconfig}, nil
+}
+
+// ca resolves the endpoint CA: ca_data or ca_ref, not both. nil means the
+// endpoint sets none.
+func (d Deps) ca(ctx context.Context, ep adapter.Endpoint) ([]byte, error) {
+	switch {
+	case ep.CAData != "" && ep.CARef != "":
+		return nil, fail(http.StatusUnprocessableEntity, "argocd_endpoint: set ca_data or ca_ref, not both")
+	case ep.CAData != "":
+		ca, err := base64.StdEncoding.DecodeString(ep.CAData)
+		if err != nil {
+			return nil, fail(http.StatusUnprocessableEntity, "argocd_endpoint.ca_data is not base64")
+		}
+		return ca, nil
+	case ep.CARef != "":
+		ca, err := d.get(ctx, ep.CARef)
+		if err != nil {
+			return nil, fail(http.StatusUnprocessableEntity, "argocd_endpoint.ca_ref: %v", err)
+		}
+		return ca, nil
+	}
+	return nil, nil
+}
+
+func (d Deps) get(ctx context.Context, ref string) ([]byte, error) {
+	if d.Creds == nil {
+		return nil, fmt.Errorf("no credential store for %s", ref)
+	}
+	return d.Creds.Get(ctx, ref)
+}
+
+// Kubeconfig returns the cluster's admin kubeconfig: the one in the request,
+// else the one the access provider finds. It is nil, nil when the cluster's
+// access provider is not registered or gives an empty kubeconfig.
+func (d Deps) Kubeconfig(ctx context.Context, cl store.Cluster, in Input) ([]byte, error) {
+	p, ok := d.Access[accessName(cl)]
+	if !ok {
+		return nil, nil
+	}
+	info := cl.Info()
+	info.BootstrapKubeconfig = in.Kubeconfig
+	kc, err := p.AdminKubeconfig(ctx, info)
+	if err != nil {
+		return nil, fail(http.StatusUnprocessableEntity, "admin kubeconfig: %v; send access.kubeconfig", err)
+	}
+	if len(kc) == 0 {
+		return nil, nil
+	}
+	return kc, nil
+}
+
+// RefsHash is a SHA-256 over the sorted refs the login of cl at ep reads
+// (ca_ref, client_cert_ref and the strategy's own refs) and the bytes behind
+// each one. It changes when any of those bytes change.
+func (d Deps) RefsHash(ctx context.Context, cl store.Cluster, ep adapter.Endpoint) (string, error) {
+	set := map[string]bool{}
+	for _, r := range []string{ep.CARef, ep.ClientCertRef} {
+		if r != "" {
+			set[r] = true
+		}
+	}
+	if l, ok := d.Strategies[cl.AuthStrategy].(adapter.RefLister); ok {
+		info := cl.Info()
+		info.Endpoint = ep
+		for _, r := range l.Refs(info) {
+			if r != "" {
+				set[r] = true
+			}
+		}
+	}
+	refs := make([]string, 0, len(set))
+	for r := range set {
+		refs = append(refs, r)
+	}
+	sort.Strings(refs)
+	h := sha256.New()
+	for _, r := range refs {
+		v, err := d.get(ctx, r)
+		if err != nil {
+			return "", fail(http.StatusUnprocessableEntity, "read %s: %v", r, err)
+		}
+		writeField(h, []byte(r))
+		writeField(h, v)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// writeField writes a length-prefixed field, so "ab"+"c" and "a"+"bc" differ.
+func writeField(w io.Writer, b []byte) {
+	var n [8]byte
+	binary.BigEndian.PutUint64(n[:], uint64(len(b)))
+	_, _ = w.Write(n[:])
+	_, _ = w.Write(b)
+}

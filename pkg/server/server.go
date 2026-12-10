@@ -16,6 +16,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/metrics"
@@ -118,7 +119,8 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 			i, err := st.GetArgoCDInstance(ctx, name)
 			return i.Namespace, err
 		}}
-	ob := &onboard.Service{Store: st, Registry: reg, Strategies: strategies, Access: access, Creds: creds, NewArgoCD: newArgo}
+	login := clusterlogin.Deps{Strategies: strategies, Access: access, Creds: creds}
+	ob := &onboard.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo}
 
 	promReg := prometheus.NewRegistry()
 	promReg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))

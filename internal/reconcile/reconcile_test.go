@@ -369,6 +369,7 @@ func TestIncompatibleWarning(t *testing.T) {
 	}
 	e.start()
 	waitFor(t, 3*time.Second, "argocd cluster record", func() bool { return true })
+	e.argo.PutCluster(api.Cluster{Name: "c1", Server: "https://10.0.0.10:6443"})
 	e.argo.SetClusterInfo("c1", api.ClusterInfo{ServerVersion: "1.28", ConnectionState: api.ConnectionState{Status: "Successful"}})
 	waitFor(t, 3*time.Second, "incompatible warning", func() bool {
 		i, _ := e.store.GetInstance(bg, "c1", "a")
@@ -400,5 +401,29 @@ func TestPurgeOldOperations(t *testing.T) {
 	rows.Close()
 	if strings.Join(states, ",") != "FAILED,RUNNING" {
 		t.Errorf("left = %v", states)
+	}
+}
+
+func TestVersionReadUsesList(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	e.argo.PutCluster(api.Cluster{Name: "c1", Server: "https://10.0.0.10:6443"})
+	e.argo.SetClusterInfo("c1", api.ClusterInfo{ServerVersion: "1.31"})
+	e.start()
+	waitFor(t, 3*time.Second, "k8s version from ArgoCD", func() bool {
+		c, _ := e.store.GetCluster(bg, "c1")
+		return c.K8sVersion == "1.31"
+	})
+	calls := e.argo.ClusterCalls()
+	list := false
+	for _, c := range calls {
+		if c == "GET /api/v1/clusters?name=c1" {
+			list = true
+		}
+		if strings.HasPrefix(c, "GET /api/v1/clusters/") {
+			t.Errorf("GET by name sent: %s", c)
+		}
+	}
+	if !list {
+		t.Errorf("no list by name; calls = %v", calls)
 	}
 }

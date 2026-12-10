@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +29,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/registry"
@@ -40,7 +43,44 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/db"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/driver/argocdhelm"
+	argoapi "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
+
+// testMaterialStrategy names a test-only strategy that reads {"token": ...}
+// from the request material, like provided-token does.
+const testMaterialStrategy = "test-material"
+
+type materialStrategy struct{}
+
+func (materialStrategy) Name() string         { return testMaterialStrategy }
+func (materialStrategy) NeedsBootstrap() bool { return false }
+func (materialStrategy) Login(_ context.Context, in adapter.LoginInput) (argoapi.ClusterConfig, error) {
+	var m struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(in.Material, &m); err != nil || m.Token == "" {
+		return argoapi.ClusterConfig{}, errors.New("test-material: send material.token")
+	}
+	return argoapi.ClusterConfig{BearerToken: m.Token}, nil
+}
+
+// syncBuffer is a bytes.Buffer safe for the logger's concurrent writes.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
 
 var specDoc = func() *openapi3.T {
 	doc, err := openapi3.NewLoader().LoadFromData(apispec.OpenAPI)
@@ -59,6 +99,8 @@ type harness struct {
 	creds adapter.CredentialStore
 	// kubeVersion is what onboarding reads from the cluster ("" = unknown).
 	kubeVersion *string
+	// logs holds everything the API logged, at debug level and up.
+	logs *syncBuffer
 }
 
 // fillTokens plays the token controller: it fills every token Secret on get.
@@ -100,16 +142,22 @@ func newHarness(t *testing.T) *harness {
 		KubeVersion: func(context.Context, []byte) (string, error) { return *kubeVersion, nil },
 		Store:       st,
 		Registry:    reg,
-		Strategies: map[string]adapter.ClusterAuthStrategy{"serviceaccount-token": satoken.New(satoken.Options{
-			TokenWait: time.Second, Clientset: func([]byte) (kubernetes.Interface, error) { return kube, nil }})},
-		Access:    map[string]adapter.ClusterAccessProvider{"inline": inline.New(creds)},
-		Creds:     creds,
+		Login: clusterlogin.Deps{
+			Strategies: map[string]adapter.ClusterAuthStrategy{
+				"serviceaccount-token": satoken.New(satoken.Options{
+					TokenWait: time.Second, Clientset: func([]byte) (kubernetes.Interface, error) { return kube, nil }}),
+				testMaterialStrategy: materialStrategy{},
+			},
+			Access: map[string]adapter.ClusterAccessProvider{"inline": inline.New(creds)},
+			Creds:  creds,
+		},
 		NewArgoCD: newArgo,
 	}
 	authz := roles.New([]string{"admins"}, []string{"ops"}, []string{"view"})
 	inst := &instances.Service{Store: st, Drivers: map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}, Authorizer: authz}
+	logs := &syncBuffer{}
 	h := api.NewHandler(api.Deps{
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Store:  st,
 		Authenticators: []adapter.Authenticator{statictoken.New([]statictoken.Token{
 			{Name: "admin", Token: "admin-token", Groups: []string{"admins"}},
@@ -119,7 +167,7 @@ func newHarness(t *testing.T) *harness {
 		Authorizer: authz,
 		Services:   api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst},
 	})
-	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion}
+	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, logs: logs}
 }
 
 type resp struct {

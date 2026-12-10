@@ -5,7 +5,6 @@ package satoken
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,8 +74,9 @@ type authConfig struct {
 }
 
 // Login makes sure the objects exist (creating only what is missing), waits
-// for the token and returns it. The endpoint CA wins over the Secret's
-// ca.crt, because ArgoCD may reach the API server through a gateway.
+// for the token and returns it. in.CA (the endpoint CA the core resolved)
+// wins over the Secret's ca.crt, because ArgoCD may reach the API server
+// through a gateway.
 func (s *saStrategy) Login(ctx context.Context, in adapter.LoginInput) (argocd.ClusterConfig, error) {
 	if len(in.Kubeconfig) == 0 {
 		return argocd.ClusterConfig{}, errors.New("serviceaccount-token: an admin kubeconfig is needed")
@@ -98,19 +98,15 @@ func (s *saStrategy) Login(ctx context.Context, in adapter.LoginInput) (argocd.C
 	if err != nil {
 		return argocd.ClusterConfig{}, err
 	}
-	cfg := argocd.ClusterConfig{
+	ca := in.CA
+	if len(ca) == 0 {
+		ca = sec.Data["ca.crt"]
+	}
+	return argocd.ClusterConfig{
 		BearerToken:     string(sec.Data["token"]),
-		TLSClientConfig: argocd.TLSClientConfig{CAData: sec.Data["ca.crt"], ServerName: in.Cluster.Endpoint.ServerName},
+		TLSClientConfig: argocd.TLSClientConfig{CAData: ca, ServerName: in.Cluster.Endpoint.ServerName},
 		ProxyURL:        in.Cluster.Endpoint.ProxyURL,
-	}
-	if in.Cluster.Endpoint.CAData != "" {
-		ca, err := base64.StdEncoding.DecodeString(in.Cluster.Endpoint.CAData)
-		if err != nil {
-			return argocd.ClusterConfig{}, fmt.Errorf("serviceaccount-token: endpoint ca_data is not base64: %w", err)
-		}
-		cfg.TLSClientConfig.CAData = ca
-	}
-	return cfg, nil
+	}, nil
 }
 
 func ensure(ctx context.Context, ac authConfig, cs kubernetes.Interface) error {

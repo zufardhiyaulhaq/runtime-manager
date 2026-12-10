@@ -56,15 +56,21 @@ func (m *Manager) pass(ctx context.Context, name string) error {
 func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, repos []string) error {
 	now := m.d.Now()
 	if cl.K8sVersion == "" || cl.K8sCheckedAt == nil || now.Sub(*cl.K8sCheckedAt) >= time.Hour {
-		rec, err := c.GetCluster(ctx, cl.Name)
-		switch {
-		case err == nil && rec.Info.ServerVersion != "":
+		// A list, not a GET by name: ArgoCD answers 403 for a name it does
+		// not have. An empty list means "not there yet".
+		recs, err := c.ListClusters(ctx, cl.Name, "")
+		if err != nil && !errors.Is(err, argocd.ErrNotFound) {
+			return err
+		}
+		for _, rec := range recs {
+			if rec.Info.ServerVersion == "" {
+				continue
+			}
 			if err := m.d.Store.SetK8sVersion(ctx, cl.Name, rec.Info.ServerVersion); err != nil {
 				return err
 			}
 			cl.K8sVersion = rec.Info.ServerVersion
-		case err != nil && !errors.Is(err, argocd.ErrNotFound):
-			return err
+			break
 		}
 	}
 	want := onboard.Project(cl.Name, repos)
