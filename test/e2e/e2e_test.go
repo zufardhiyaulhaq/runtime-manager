@@ -660,8 +660,8 @@ func TestE2E(t *testing.T) {
 		// refused while the endpoint has the ref. Move the endpoint off the
 		// ref first, with the same cert as material.
 		code, m, _ := c.call("PUT", clusterPath(t2)+"/argocd-auth", map[string]any{"material": material}, "If-Match", c.etag(clusterPath(t2)))
-		if code != http.StatusUnprocessableEntity {
-			t.Fatalf("material while client_cert_ref is set = %d %v, want 422", code, m)
+		if code != http.StatusUnprocessableEntity || !strings.Contains(fmt.Sprint(m["detail"]), `PATCH argocd-endpoint with "client_cert_ref": ""`) {
+			t.Fatalf("material while client_cert_ref is set = %d %v, want 422 naming the PATCH fix", code, m)
 		}
 		c.must(200, "PATCH", clusterPath(t2)+"/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{"client_cert_ref": ""}, "material": material}, "If-Match", c.etag(clusterPath(t2)))
 		cl, _ := c.must(200, "PUT", clusterPath(t2)+"/argocd-auth", map[string]any{"material": material}, "If-Match", c.etag(clusterPath(t2)))

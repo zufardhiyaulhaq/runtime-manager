@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -23,6 +24,10 @@ const (
 	scheme    = "k8s-secret"
 	refFormat = "k8s-secret://<namespace>/<name>/<key>"
 )
+
+// requestTimeout bounds every call to the API server, so a stalled API
+// server cannot hang the caller (a reconciler pass, for example).
+var requestTimeout = 30 * time.Second
 
 // Options configures the store.
 type Options struct {
@@ -52,7 +57,7 @@ func New(o Options) (adapter.CredentialStore, error) {
 }
 
 // Clientset builds a client from a kubeconfig file. An empty path means
-// in-cluster.
+// in-cluster. Every request times out after 30 s.
 func Clientset(kubeconfigPath string) (kubernetes.Interface, error) {
 	var cfg *rest.Config
 	var err error
@@ -64,6 +69,7 @@ func Clientset(kubeconfigPath string) (kubernetes.Interface, error) {
 	if err != nil {
 		return nil, fmt.Errorf("k8s-secret: %w", err)
 	}
+	cfg.Timeout = requestTimeout
 	return kubernetes.NewForConfig(cfg)
 }
 

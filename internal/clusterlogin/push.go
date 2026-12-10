@@ -132,11 +132,12 @@ func DeleteRecord(ctx context.Context, c *argocd.Client, server string) error {
 // when nothing was left. Callers keep it on the cluster until a later push
 // cleans up.
 func LeftoverMessage(stale []string, err error) string {
+	const remedy = "; PATCH argocd-endpoint (an empty argocd_endpoint is fine) to delete it"
 	switch {
 	case len(stale) > 0:
-		return fmt.Sprintf("new endpoint is live; old record at %s was not deleted; Applications report a duplicate name until it is gone", strings.Join(stale, ", "))
+		return fmt.Sprintf("new endpoint is live; old record at %s was not deleted; Applications report a duplicate name until it is gone", strings.Join(stale, ", ")) + remedy
 	case errors.Is(err, ErrCleanup):
-		return fmt.Sprintf("new record is live; old records could not be checked: %v; Applications may report a duplicate name", err)
+		return fmt.Sprintf("new record is live; old records could not be checked: %v; Applications may report a duplicate name", err) + remedy
 	}
 	return ""
 }

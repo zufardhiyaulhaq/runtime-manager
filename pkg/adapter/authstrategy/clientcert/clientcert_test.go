@@ -174,3 +174,15 @@ func TestValidateConfigIsStrict(t *testing.T) {
 		}
 	}
 }
+
+// Material while the endpoint holds client_cert_ref is refused (Ruling 22),
+// and the error names the one call that switches from the ref to material.
+func TestMaterialWithRefNamesTheFix(t *testing.T) {
+	cert, key := pair(t)
+	m, _ := json.Marshal(map[string]string{"cert_data": base64.StdEncoding.EncodeToString(cert), "key_data": base64.StdEncoding.EncodeToString(key)})
+	in := adapter.LoginInput{Cluster: adapter.ClusterInfo{Endpoint: adapter.Endpoint{ClientCertRef: "db://bundle"}}, Material: m}
+	_, err := clientcert.New().Login(context.Background(), in)
+	if err == nil || !strings.Contains(err.Error(), `PATCH argocd-endpoint with "client_cert_ref": "" and the material`) {
+		t.Fatalf("err = %v, want it to name the PATCH fix", err)
+	}
+}

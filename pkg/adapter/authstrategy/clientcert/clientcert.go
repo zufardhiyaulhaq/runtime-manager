@@ -56,7 +56,10 @@ func (s strategy) Login(ctx context.Context, in adapter.LoginInput) (argocd.Clus
 	}
 	ref := in.Cluster.Endpoint.ClientCertRef
 	hasMaterial := len(bytes.TrimSpace(in.Material)) > 0 && string(bytes.TrimSpace(in.Material)) != "null"
-	if hasMaterial == (ref != "") {
+	if hasMaterial && ref != "" {
+		return argocd.ClusterConfig{}, errors.New(`client-cert: argocd_endpoint.client_cert_ref is set, so material is not used; to switch from the ref to material, PATCH argocd-endpoint with "client_cert_ref": "" and the material`)
+	}
+	if !hasMaterial && ref == "" {
 		return argocd.ClusterConfig{}, errors.New("client-cert: give either material (cert_data and key_data) or argocd_endpoint.client_cert_ref, exactly one")
 	}
 	var cert, key []byte

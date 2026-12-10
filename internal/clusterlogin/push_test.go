@@ -245,3 +245,15 @@ func TestPushTrimsServer(t *testing.T) {
 		t.Errorf("calls = %v", f.ClusterCalls())
 	}
 }
+
+// The leftover message tells the operator how to finish the cleanup.
+func TestLeftoverMessageNamesRemedy(t *testing.T) {
+	for _, msg := range []string{
+		clusterlogin.LeftoverMessage([]string{oldServer}, nil),
+		clusterlogin.LeftoverMessage(nil, clusterlogin.ErrCleanup),
+	} {
+		if !strings.Contains(msg, "PATCH argocd-endpoint (an empty argocd_endpoint is fine) to delete it") {
+			t.Errorf("message = %q, want the remedy", msg)
+		}
+	}
+}
