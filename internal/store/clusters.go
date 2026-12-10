@@ -170,9 +170,10 @@ func (s *Store) SetClusterRefsIf(ctx context.Context, name string, rv int64, ref
 }
 
 // SetClusterError records why the last attempt to reach the cluster failed.
-// It does not bump rv.
+// It does not bump rv, and it writes nothing when the text is the same, so a
+// repeated error does not wake the workers again.
 func (s *Store) SetClusterError(ctx context.Context, name, msg string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE clusters SET last_error = $2 WHERE name = $1`, name, msg)
+	_, err := s.pool.Exec(ctx, `UPDATE clusters SET last_error = $2 WHERE name = $1 AND last_error IS DISTINCT FROM $2`, name, msg)
 	return err
 }
 

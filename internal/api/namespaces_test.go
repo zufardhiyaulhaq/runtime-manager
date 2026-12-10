@@ -1,0 +1,190 @@
+package api_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+)
+
+func (h *harness) nsAddon() {
+	h.t.Helper()
+	if r := h.do("POST", "/v1/addons", map[string]any{"name": "system-namespaces", "target_namespace": "default"}); r.Code != 201 {
+		h.t.Fatalf("addon: %d %s", r.Code, r.Body)
+	}
+	art := map[string]any{"repo_url": "https://charts.example.com", "chart": "system-namespaces", "target_revision": "0.1.0"}
+	if r := h.do("POST", "/v1/addons/system-namespaces/versions", map[string]any{"version": "0.1.0", "artifact": art, "status": "default"}); r.Code != 201 {
+		h.t.Fatalf("version: %d %s", r.Code, r.Body)
+	}
+}
+
+func putNS(h *harness, name string, body map[string]any, hdr ...string) resp {
+	h.t.Helper()
+	return h.as("ops-token", "PUT", "/v1/clusters/c1/namespaces/"+name, body, hdr...)
+}
+
+func TestNamespacePutCreateUpdate(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.nsAddon()
+	r := putNS(h, "team-a", map[string]any{"labels": map[string]any{"team": "a"}})
+	if r.Code != 201 {
+		t.Fatalf("create: %d %s", r.Code, r.Body)
+	}
+	b := r.json(t)
+	if b["name"] != "team-a" || b["cluster"] != "c1" || b["desired"] != true || b["labels"].(map[string]any)["team"] != "a" {
+		t.Errorf("namespace = %v", b)
+	}
+	tag := etag(r)
+	if tag == "" {
+		t.Fatal("no ETag")
+	}
+	if r := putNS(h, "team-a", map[string]any{"labels": map[string]any{"team": "b"}}); r.Code != 428 {
+		t.Errorf("update without If-Match: %d %s", r.Code, r.Body)
+	}
+	if r := putNS(h, "team-a", map[string]any{"labels": map[string]any{"team": "b"}}, "If-Match", `"99"`); r.Code != 412 {
+		t.Errorf("update with a stale ETag: %d %s", r.Code, r.Body)
+	}
+	r = putNS(h, "team-a", map[string]any{"labels": map[string]any{"team": "b"}, "annotations": map[string]any{"note": "x"}}, "If-Match", tag)
+	if r.Code != 200 {
+		t.Fatalf("update: %d %s", r.Code, r.Body)
+	}
+	if etag(r) == tag || r.json(t)["labels"].(map[string]any)["team"] != "b" {
+		t.Errorf("update body %s etag %s", r.Body, etag(r))
+	}
+	if r := putNS(h, "team-a", map[string]any{}, "If-Match", etag(r)); r.Code != 200 {
+		t.Errorf("clear labels: %d %s", r.Code, r.Body)
+	}
+	if r := h.as("ops-token", "PUT", "/v1/clusters/c1/namespaces/team-new", map[string]any{}, "If-Match", `"1"`); r.Code != 412 {
+		t.Errorf("create with If-Match: %d %s", r.Code, r.Body)
+	}
+	if r := h.as("viewer-token", "PUT", "/v1/clusters/c1/namespaces/team-v", map[string]any{}); r.Code != 403 {
+		t.Errorf("viewer write: %d", r.Code)
+	}
+	if r := h.as("viewer-token", "GET", "/v1/clusters/c1/namespaces", nil); r.Code != 200 || len(r.json(t)["items"].([]any)) != 1 {
+		t.Errorf("viewer list: %d %s", r.Code, r.Body)
+	}
+	if n := h.do("GET", "/v1/audit?object=namespace/c1/team-a", nil); len(n.json(t)["items"].([]any)) != 3 {
+		t.Errorf("audit rows: %s", n.Body)
+	}
+}
+
+func TestNamespaceNameMustBeDNSLabel(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.nsAddon()
+	for _, name := range []string{"Team", "a_b", "-a", "a-", "dot.ted", "x1234567890123456789012345678901234567890123456789012345678901234"} {
+		if r := putNS(h, name, map[string]any{}); r.Code != 422 {
+			t.Errorf("name %q: %d %s", name, r.Code, r.Body)
+		}
+	}
+}
+
+func TestNamespaceDeleteKeepsRow(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.nsAddon()
+	r := putNS(h, "team-a", map[string]any{})
+	if d := h.as("ops-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil); d.Code != 428 {
+		t.Errorf("delete without If-Match: %d", d.Code)
+	}
+	d := h.as("ops-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil, "If-Match", etag(r))
+	if d.Code != 204 {
+		t.Fatalf("delete: %d %s", d.Code, d.Body)
+	}
+	g := h.do("GET", "/v1/clusters/c1/namespaces/team-a", nil)
+	if g.Code != 200 || g.json(t)["desired"] != false {
+		t.Fatalf("get after delete: %d %s", g.Code, g.Body)
+	}
+	if h.do("GET", "/v1/clusters/c1/namespaces/nope", nil).Code != 404 {
+		t.Error("missing namespace is not 404")
+	}
+	// A PUT with the new ETag brings it back.
+	if r := putNS(h, "team-a", map[string]any{}, "If-Match", etag(g)); r.Code != 200 || r.json(t)["desired"] != true {
+		t.Errorf("re-put: %d %s", r.Code, r.Body)
+	}
+}
+
+func TestNamespaceNeedsCatalogAddon(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	r := putNS(h, "team-a", map[string]any{})
+	if r.Code != 422 || !strings.Contains(r.Body.String(), "add addon system-namespaces to the catalog") {
+		t.Errorf("no addon: %d %s", r.Code, r.Body)
+	}
+}
+
+func TestNamespaceWriteNeedsReadyCluster(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.nsAddon()
+	r := putNS(h, "team-a", map[string]any{})
+	if _, err := h.store.Pool().Exec(context.Background(), `UPDATE clusters SET state = 'OFFBOARDING' WHERE name = 'c1'`); err != nil {
+		t.Fatal(err)
+	}
+	if p := putNS(h, "team-b", map[string]any{}); p.Code != 409 {
+		t.Errorf("put on OFFBOARDING: %d %s", p.Code, p.Body)
+	}
+	if d := h.as("ops-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil, "If-Match", etag(r)); d.Code != 409 {
+		t.Errorf("delete on OFFBOARDING: %d %s", d.Code, d.Body)
+	}
+	if p := h.as("ops-token", "PUT", "/v1/clusters/zz/namespaces/team-b", map[string]any{}); p.Code != 404 {
+		t.Errorf("put on a missing cluster: %d %s", p.Code, p.Body)
+	}
+}
+
+func TestNamespacesApplication(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.nsAddon()
+	putNS(h, "team-b", map[string]any{"labels": map[string]any{"x": "1"}})
+	ra := putNS(h, "team-a", map[string]any{"annotations": map[string]any{"note": "n"}})
+	h.startReconciler(config.Reconcile{})
+	names := func() []string {
+		app, ok := h.argo.Apps()["c1-namespaces"]
+		if !ok || app.Spec.Source.Helm == nil {
+			return nil
+		}
+		var out []string
+		list, _ := app.Spec.Source.Helm.ValuesObject["namespaces"].([]any)
+		for _, e := range list {
+			out = append(out, e.(map[string]any)["name"].(string))
+		}
+		return out
+	}
+	eventually(h.t, 5*time.Second, "app c1-namespaces with 2 entries", func() bool { return len(names()) == 2 })
+	if got := names(); got[0] != "team-a" || got[1] != "team-b" {
+		t.Errorf("order = %v", got)
+	}
+	app := h.argo.Apps()["c1-namespaces"]
+	if app.Spec.Project != "addons-c1" || app.Spec.Destination.Name != "c1" || app.Spec.Destination.Namespace != "default" || app.Spec.Source.Chart != "system-namespaces" {
+		t.Errorf("app spec = %+v", app.Spec)
+	}
+	first := app.Spec.Source.Helm.ValuesObject["namespaces"].([]any)[0].(map[string]any)
+	if first["annotations"].(map[string]any)["note"] != "n" {
+		t.Errorf("entry = %v", first)
+	}
+	if d := h.as("ops-token", "DELETE", "/v1/clusters/c1/namespaces/team-b", nil, "If-Match", etag(h.do("GET", "/v1/clusters/c1/namespaces/team-b", nil))); d.Code != 204 {
+		t.Fatalf("delete: %d %s", d.Code, d.Body)
+	}
+	eventually(h.t, 5*time.Second, "team-b gone from values", func() bool { n := names(); return len(n) == 1 && n[0] == "team-a" })
+	_ = ra
+	// The Application is never deleted by the service.
+	if len(h.argo.Deletes()) != 0 {
+		t.Errorf("deletes = %v", h.argo.Deletes())
+	}
+}
+
+func TestReservedInstanceName422(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	r := put(h, "namespaces", map[string]any{"addon": "a"})
+	if r.Code != 422 || !strings.Contains(r.Body.String(), "instance name namespaces is reserved") {
+		t.Errorf("reserved: %d %s", r.Code, r.Body)
+	}
+	if r := h.as("ops-token", "POST", "/v1/clusters/c1/instances/namespaces:preview", map[string]any{"addon": "a"}); r.Code != 422 {
+		t.Errorf("preview reserved: %d %s", r.Code, r.Body)
+	}
+}

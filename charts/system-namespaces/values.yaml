@@ -1,0 +1,5 @@
+# One entry per namespace. runtime-manager fills this list from its namespace rows.
+namespaces: []
+# - name: team-a
+#   labels: {team: a}
+#   annotations: {owner: team-a}

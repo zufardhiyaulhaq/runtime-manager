@@ -1,0 +1,49 @@
+package reconcile
+
+import (
+	"context"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+)
+
+// namespacesErrPrefix starts every last_error this step writes. A later
+// success clears last_error only when it starts with this prefix, so another
+// error on the cluster (an endpoint change, a credential refresh) is kept.
+const namespacesErrPrefix = "namespaces: "
+
+// namespaces keeps the <cluster>-namespaces Application in step with the
+// cluster's namespace rows. With no row it does nothing. The Application is
+// never deleted here: a namespace that leaves the service stays on the
+// cluster (the chart marks every Namespace Prune=false,Delete=false), and the
+// Application itself goes only at offboarding.
+func (m *Manager) namespaces(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster) error {
+	rows, err := m.d.Store.ClusterNamespaces(ctx, cl.Name)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	ok, err := m.ensureNamespaces(ctx, c, inst, cl, rows)
+	if err != nil {
+		if workerWide(err) {
+			return err
+		}
+		if serr := m.d.Store.SetClusterError(ctx, cl.Name, namespacesErrPrefix+err.Error()); serr != nil {
+			return serr
+		}
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	return m.d.Store.ClearClusterErrorWithPrefix(ctx, cl.Name, namespacesErrPrefix)
+}
+
+func (m *Manager) ensureNamespaces(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, rows []store.Namespace) (bool, error) {
+	desired, err := m.d.Instances.NamespacesApp(ctx, cl, rows, inst.Namespace)
+	if err != nil {
+		return false, err
+	}
+	_, ok, err := m.ensureApp(ctx, c, inst, cl, desired)
+	return ok, err
+}

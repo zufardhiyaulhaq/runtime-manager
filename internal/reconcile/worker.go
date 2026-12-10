@@ -129,6 +129,12 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 			m.d.Logger.Warn("reconciler: instance", "cluster", cl.Name, "instance", i.Instance, "err", err)
 		}
 	}
+	if err := m.namespaces(ctx, c, inst, cl); err != nil {
+		if workerWide(err) {
+			return err
+		}
+		m.d.Logger.Warn("reconciler: namespaces", "cluster", cl.Name, "err", err)
+	}
 	return nil
 }
 
@@ -172,34 +178,9 @@ func (m *Manager) apply(ctx context.Context, c *argocd.Client, inst adapter.Argo
 			return m.progress(ctx, op, "waiting for "+dep+" to be healthy", "")
 		}
 	}
-	live, err := c.GetApplication(ctx, appName, inst.Namespace, project)
-	// Every write below runs only while the cluster is still READY: an
-	// offboard may have started since the pass read it (Review Focus 4).
-	var ran bool
-	switch {
-	case errors.Is(err, argocd.ErrNotFound):
-		// Not found in our project. An app of this name may still exist in
-		// another project: create without upsert so ArgoCD refuses to
-		// overwrite it.
-		ran, err = m.d.Store.IfClusterReady(ctx, cl.Name, func() error {
-			_, err := c.CreateApplication(ctx, desired)
-			return err
-		})
-		if err != nil || !ran {
-			return err
-		}
-		live = desired
-		live.Status = api.ApplicationStatus{}
-	case err != nil:
+	live, ok, err := m.ensureApp(ctx, c, inst, cl, desired)
+	if err != nil || !ok {
 		return err
-	case differs(desired, live):
-		ran, err = m.d.Store.IfClusterReady(ctx, cl.Name, func() error {
-			_, err := c.UpsertApplication(ctx, desired)
-			return err
-		})
-		if err != nil || !ran {
-			return err
-		}
 	}
 	st := live.Status
 	applied := st.Sync.Status == "Synced" && st.Health.Status == "Healthy" && sameJSON(st.Sync.ComparedTo.Source, desired.Spec.Source)
@@ -223,6 +204,43 @@ func (m *Manager) apply(ctx context.Context, c *argocd.Client, inst adapter.Argo
 		return m.d.Store.FinishOperation(ctx, op.ID, store.OpSucceeded, "synced and healthy")
 	}
 	return m.progress(ctx, op, fmt.Sprintf("sync %s, health %s", orDash(st.Sync.Status), orDash(st.Health.Status)), argoMessage(st))
+}
+
+// ensureApp makes the Application match desired, and returns the live one.
+// It creates a missing Application and upserts one that differs, but only
+// while the cluster is still READY: an offboard may have started since the
+// pass read it (Review Focus 4). ok is false when it wrote nothing for that
+// reason, and the caller must stop.
+func (m *Manager) ensureApp(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, desired api.Application) (live api.Application, ok bool, err error) {
+	project := onboard.ProjectName(cl.Name)
+	live, err = c.GetApplication(ctx, desired.Metadata.Name, inst.Namespace, project)
+	var ran bool
+	switch {
+	case errors.Is(err, argocd.ErrNotFound):
+		// Not found in our project. An app of this name may still exist in
+		// another project: create without upsert so ArgoCD refuses to
+		// overwrite it.
+		ran, err = m.d.Store.IfClusterReady(ctx, cl.Name, func() error {
+			_, err := c.CreateApplication(ctx, desired)
+			return err
+		})
+		if err != nil || !ran {
+			return live, false, err
+		}
+		live = desired
+		live.Status = api.ApplicationStatus{}
+	case err != nil:
+		return live, false, err
+	case differs(desired, live):
+		ran, err = m.d.Store.IfClusterReady(ctx, cl.Name, func() error {
+			_, err := c.UpsertApplication(ctx, desired)
+			return err
+		})
+		if err != nil || !ran {
+			return live, false, err
+		}
+	}
+	return live, true, nil
 }
 
 // uninstall deletes the Application of a disabled instance, but only while an

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: system-namespaces
+description: Creates the namespaces runtime-manager keeps on a cluster. Every Namespace is marked Prune=false,Delete=false, so it stays when it leaves the list or when the Application is deleted.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

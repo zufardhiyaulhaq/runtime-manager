@@ -53,6 +53,10 @@ var routes = []route{
 	{"PUT", "/v1/clusters/{c}/instances/{n}", "putInstance", write},
 	{"DELETE", "/v1/clusters/{c}/instances/{n}", "deleteInstance", write},
 	{"POST", "/v1/clusters/{c}/instances/{n}:preview", "previewInstance", write},
+	{"GET", "/v1/clusters/{c}/namespaces", "listNamespaces", read},
+	{"GET", "/v1/clusters/{c}/namespaces/{ns}", "getNamespace", read},
+	{"PUT", "/v1/clusters/{c}/namespaces/{ns}", "putNamespace", write},
+	{"DELETE", "/v1/clusters/{c}/namespaces/{ns}", "deleteNamespace", write},
 	{"GET", "/v1/operations", "listOperations", read},
 	{"GET", "/v1/operations/{id}", "getOperation", read},
 	{"GET", "/v1/audit", "listAudit", read},
@@ -144,7 +148,7 @@ var matchMux = func() *http.ServeMux {
 	return buildMux(func(rt route) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Op", rt.opID)
-			for _, p := range []string{"i", "a", "v", "o", "c", "n", "id"} {
+			for _, p := range []string{"i", "a", "v", "o", "c", "n", "ns", "id"} {
 				if v := r.PathValue(p); v != "" {
 					w.Header().Set("X-Param-"+p, v)
 				}

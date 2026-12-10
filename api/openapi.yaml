@@ -309,6 +309,48 @@ paths:
       responses:
         "200": {$ref: '#/components/responses/Cluster'}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}/namespaces:
+    parameters: [{name: c, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: listNamespaces
+      tags: [namespaces]
+      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      responses:
+        "200": {$ref: '#/components/responses/NamespaceList'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}/namespaces/{ns}:
+    parameters:
+      - {name: c, in: path, required: true, schema: {type: string}}
+      - {name: ns, in: path, required: true, schema: {type: string}}
+    get:
+      operationId: getNamespace
+      tags: [namespaces]
+      description: Reads one namespace and its ETag, which a PUT or DELETE needs.
+      responses:
+        "200": {$ref: '#/components/responses/Namespace'}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: putNamespace
+      tags: [namespaces]
+      description: |
+        Declares a namespace on a READY cluster. The name must be a DNS label. The cluster gets it from the
+        system-namespaces addon (its default version must be in the catalog). The chart adds the annotation
+        argocd.argoproj.io/sync-options=Prune=false,Delete=false to every namespace; a given annotation of that
+        key does not change it. A new namespace needs no If-Match; an existing one needs it.
+      parameters: [{$ref: '#/components/parameters/ifMatchOptional'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NamespacePut'}}}}
+      responses:
+        "200": {$ref: '#/components/responses/Namespace'}
+        "201": {$ref: '#/components/responses/Namespace'}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: deleteNamespace
+      tags: [namespaces]
+      description: Stops managing the namespace (desired becomes false). The row stays, and the namespace stays on the cluster.
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      responses:
+        "204": {description: Done}
+        default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}/instances:
     parameters: [{name: c, in: path, required: true, schema: {type: string}}]
     get:
@@ -462,6 +504,13 @@ components:
     InstanceList:
       description: Instances
       content: {application/json: {schema: {$ref: '#/components/schemas/InstanceList'}}}
+    Namespace:
+      description: Namespace
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/Namespace'}}}
+    NamespaceList:
+      description: Namespaces
+      content: {application/json: {schema: {$ref: '#/components/schemas/NamespaceList'}}}
     Operation:
       description: Operation
       content: {application/json: {schema: {$ref: '#/components/schemas/Operation'}}}
@@ -656,6 +705,22 @@ components:
             health: {type: string}
             last_error: {type: string}
             warnings: {type: array, items: {type: string}}
+    NamespacePut:
+      type: object
+      additionalProperties: false
+      properties:
+        labels: {type: object, additionalProperties: {type: string}}
+        annotations: {type: object, additionalProperties: {type: string}}
+    Namespace:
+      allOf:
+        - $ref: '#/components/schemas/Timestamps'
+        - type: object
+          properties:
+            cluster: {type: string}
+            name: {type: string}
+            labels: {type: object, additionalProperties: {type: string}}
+            annotations: {type: object, additionalProperties: {type: string}}
+            desired: {type: boolean}
     InstanceWrite:
       type: object
       properties:
@@ -715,6 +780,8 @@ components:
       allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Cluster'}}}}]
     InstanceList:
       allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Instance'}}}}]
+    NamespaceList:
+      allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Namespace'}}}}]
     OperationList:
       allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Operation'}}}}]
     AuditList:

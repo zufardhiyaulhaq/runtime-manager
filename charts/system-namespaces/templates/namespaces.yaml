@@ -1,0 +1,14 @@
+{{- range .Values.namespaces }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .name | quote }}
+  {{- with .labels }}
+  labels:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  # The first map of merge wins, so a given annotation can not change sync-options.
+  annotations:
+    {{- toYaml (merge (dict "argocd.argoproj.io/sync-options" "Prune=false,Delete=false") (default (dict) .annotations)) | nindent 4 }}
+{{- end }}

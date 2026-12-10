@@ -69,10 +69,21 @@ type plan struct {
 	app      argocd.Application
 }
 
+// The managed namespaces are one Application, <cluster>-namespaces, from this
+// catalog addon (default version). The instance name is reserved for it.
+const (
+	NamespacesInstance        = "namespaces"
+	NamespacesAddon           = "system-namespaces"
+	namespacesTargetNamespace = "default"
+)
+
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
 // check runs every write rule in order and builds the result. It writes nothing.
 func (s *Service) check(ctx context.Context, p adapter.Principal, clusterName, name string, req PutRequest) (*plan, error) {
+	if name == NamespacesInstance {
+		return nil, fail(http.StatusUnprocessableEntity, "instance name %s is reserved", name)
+	}
 	cl, err := s.Store.GetCluster(ctx, clusterName)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, fail(http.StatusNotFound, "cluster %s does not exist", clusterName)
@@ -524,4 +535,51 @@ func (s *Service) retryUninstall(ctx context.Context, p adapter.Principal, cur s
 		return nil, err
 	}
 	return &op, nil
+}
+
+// NamespacesApp builds the <cluster>-namespaces Application from the cluster's
+// namespace rows: the default version of the system-namespaces addon, with the
+// desired rows as chart values, sorted by name. It reuses Desired, then sets
+// the namespace list after the values are built: labels and annotations are
+// the user's text and must not pass through the template renderer.
+func (s *Service) NamespacesApp(ctx context.Context, cl store.Cluster, rows []store.Namespace, appNS string) (argocd.Application, error) {
+	ver, err := s.Store.GetDefaultVersion(ctx, NamespacesAddon)
+	if errors.Is(err, store.ErrNotFound) {
+		return argocd.Application{}, fmt.Errorf("add addon %s to the catalog, with a default version", NamespacesAddon)
+	}
+	if err != nil {
+		return argocd.Application{}, err
+	}
+	list := []any{}
+	for _, n := range rows { // rows come sorted by name
+		if !n.Desired {
+			continue
+		}
+		list = append(list, map[string]any{"name": n.Name, "labels": stringMap(n.Labels), "annotations": stringMap(n.Annotations)})
+	}
+	app, _, _, err := s.Desired(ctx, cl, store.Instance{
+		Cluster: cl.Name, Instance: NamespacesInstance, Addon: NamespacesAddon, Namespace: namespacesTargetNamespace,
+		Version: ver.Version, Values: map[string]any{}, Generation: 1,
+	}, appNS)
+	if err != nil {
+		return argocd.Application{}, err
+	}
+	if app.Spec.Source.Helm == nil {
+		return argocd.Application{}, fmt.Errorf("addon %s: the driver set no Helm values", NamespacesAddon)
+	}
+	vals := map[string]any{}
+	for k, v := range app.Spec.Source.Helm.ValuesObject {
+		vals[k] = v
+	}
+	vals["namespaces"] = list
+	app.Spec.Source.Helm.ValuesObject = vals
+	return app, nil
+}
+
+func stringMap(m map[string]string) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }
