@@ -1,0 +1,143 @@
+package satoken
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+)
+
+var ctx = context.Background()
+
+// tokenFiller makes the token controller's job: fill the Secret on the nth get.
+func tokenFiller(cs *fake.Clientset, onGet int32) {
+	var gets int32
+	cs.PrependReactor("get", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if atomic.AddInt32(&gets, 1) < onGet {
+			return false, nil, nil
+		}
+		name := a.(k8stesting.GetAction).GetName()
+		obj, err := cs.Tracker().Get(corev1.SchemeGroupVersion.WithResource("secrets"), a.GetNamespace(), name)
+		if err != nil {
+			return true, nil, err
+		}
+		s := obj.(*corev1.Secret).DeepCopy()
+		s.Data = map[string][]byte{"token": []byte("jwt-1"), "ca.crt": []byte("secret-ca")}
+		_ = cs.Tracker().Update(corev1.SchemeGroupVersion.WithResource("secrets"), s, a.GetNamespace())
+		return true, s, nil
+	})
+}
+
+func strategy(cs kubernetes.Interface, wait time.Duration) adapter.ClusterAuthStrategy {
+	return New(Options{TokenWait: wait, Clientset: func([]byte) (kubernetes.Interface, error) { return cs, nil }})
+}
+
+func login(t *testing.T, s adapter.ClusterAuthStrategy, c adapter.ClusterInfo) (string, []byte) {
+	t.Helper()
+	cfg, err := s.Login(ctx, adapter.LoginInput{Cluster: c, Kubeconfig: []byte("kubeconfig")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg.BearerToken, cfg.TLSClientConfig.CAData
+}
+
+func TestLoginCreatesObjects(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	tokenFiller(cs, 1)
+	s := strategy(cs, time.Second)
+	if s.Name() != "serviceaccount-token" || !s.NeedsBootstrap() {
+		t.Fatalf("name/bootstrap = %s %v", s.Name(), s.NeedsBootstrap())
+	}
+	tok, ca := login(t, s, adapter.ClusterInfo{Name: "c1"})
+	if tok != "jwt-1" || string(ca) != "secret-ca" {
+		t.Errorf("token %q ca %q", tok, ca)
+	}
+	if _, err := cs.CoreV1().ServiceAccounts("kube-system").Get(ctx, "argocd-manager", metav1.GetOptions{}); err != nil {
+		t.Error(err)
+	}
+	crb, err := cs.RbacV1().ClusterRoleBindings().Get(ctx, "argocd-manager", metav1.GetOptions{})
+	if err != nil || crb.RoleRef.Name != "cluster-admin" || crb.Subjects[0].Name != "argocd-manager" {
+		t.Errorf("crb = %+v err %v", crb, err)
+	}
+	sec, err := cs.CoreV1().Secrets("kube-system").Get(ctx, "argocd-manager-token", metav1.GetOptions{})
+	if err != nil || sec.Type != corev1.SecretTypeServiceAccountToken || sec.Annotations[corev1.ServiceAccountNameKey] != "argocd-manager" {
+		t.Errorf("secret = %+v err %v", sec, err)
+	}
+}
+
+func TestLoginIdempotent(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	tokenFiller(cs, 1)
+	s := strategy(cs, time.Second)
+	tok1, _ := login(t, s, adapter.ClusterInfo{Name: "c1"})
+	before := len(cs.Actions())
+	tok2, _ := login(t, s, adapter.ClusterInfo{Name: "c1"})
+	for _, a := range cs.Actions()[before:] {
+		if a.GetVerb() == "create" {
+			t.Errorf("second login created %s", a.GetResource().Resource)
+		}
+	}
+	if tok1 != tok2 {
+		t.Errorf("tokens differ: %s %s", tok1, tok2)
+	}
+}
+
+func TestLoginWaitsForToken(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	tokenFiller(cs, 3)
+	tok, _ := login(t, strategy(cs, 5*time.Second), adapter.ClusterInfo{Name: "c1"})
+	if tok != "jwt-1" {
+		t.Errorf("token = %q", tok)
+	}
+}
+
+func TestLoginTimeout(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	_, err := strategy(cs, 100*time.Millisecond).Login(ctx, adapter.LoginInput{Cluster: adapter.ClusterInfo{Name: "c1"}, Kubeconfig: []byte("k")})
+	if err == nil || !strings.Contains(err.Error(), "token") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLoginEndpointCAWins(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	tokenFiller(cs, 1)
+	c := adapter.ClusterInfo{Name: "c1", Endpoint: adapter.Endpoint{Server: "https://gw.example.com", CAData: base64.StdEncoding.EncodeToString([]byte("gateway-ca")), ServerName: "c1.example.com"}}
+	cfg, err := strategy(cs, time.Second).Login(ctx, adapter.LoginInput{Cluster: c, Kubeconfig: []byte("k")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(cfg.TLSClientConfig.CAData) != "gateway-ca" || cfg.TLSClientConfig.ServerName != "c1.example.com" {
+		t.Errorf("tls = %+v", cfg.TLSClientConfig)
+	}
+}
+
+func TestLoginAuthConfigOverrides(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	tokenFiller(cs, 1)
+	ac, _ := json.Marshal(map[string]string{"namespace": "ops", "name": "argo", "cluster_role": "argo-limited"})
+	login(t, strategy(cs, time.Second), adapter.ClusterInfo{Name: "c1", AuthConfig: ac})
+	crb, err := cs.RbacV1().ClusterRoleBindings().Get(ctx, "argo", metav1.GetOptions{})
+	if err != nil || crb.RoleRef.Name != "argo-limited" || crb.Subjects[0].Namespace != "ops" {
+		t.Errorf("crb = %+v err %v", crb, err)
+	}
+}
+
+func TestLoginNeedsKubeconfig(t *testing.T) {
+	_, err := strategy(fake.NewSimpleClientset(), time.Second).Login(ctx, adapter.LoginInput{Cluster: adapter.ClusterInfo{Name: "c1"}})
+	if err == nil || !strings.Contains(err.Error(), "kubeconfig") {
+		t.Fatalf("err = %v", err)
+	}
+}
