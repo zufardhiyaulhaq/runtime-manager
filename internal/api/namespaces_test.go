@@ -188,3 +188,21 @@ func TestReservedInstanceName422(t *testing.T) {
 		t.Errorf("preview reserved: %d %s", r.Code, r.Body)
 	}
 }
+
+func TestNamespaceReservedAnnotations422(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.nsAddon()
+	for _, key := range []string{"argocd.argoproj.io/hook", "argocd.argoproj.io/hook-delete-policy", "helm.sh/hook", "helm.sh/resource-policy"} {
+		r := putNS(h, "team-a", map[string]any{"annotations": map[string]any{"ok": "1", key: "x"}})
+		if r.Code != 422 || !strings.Contains(r.Body.String(), key) || !strings.Contains(r.Body.String(), "reserved") {
+			t.Errorf("key %s: %d %s", key, r.Code, r.Body)
+		}
+	}
+	if r := h.do("GET", "/v1/clusters/c1/namespaces/team-a", nil); r.Code != 404 {
+		t.Errorf("a refused PUT left a row: %d", r.Code)
+	}
+	if r := putNS(h, "team-a", map[string]any{"annotations": map[string]any{"example.com/argocd": "1"}}); r.Code != 201 {
+		t.Errorf("a harmless annotation: %d %s", r.Code, r.Body)
+	}
+}

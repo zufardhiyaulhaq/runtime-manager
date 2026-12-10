@@ -5,12 +5,19 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
 var nsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// reservedAnnotationPrefixes are annotation keys a namespace may not carry.
+// ArgoCD and Helm read hook annotations and hook delete policies from them,
+// and a hook deletion removes the namespace with every workload in it. The
+// chart drops these keys too.
+var reservedAnnotationPrefixes = []string{"argocd.argoproj.io/", "helm.sh/"}
 
 // namespaceReq is the body of PUT .../namespaces/{ns}.
 type namespaceReq struct {
@@ -74,6 +81,14 @@ func (s *Server) putNamespace(w http.ResponseWriter, r *http.Request) {
 	if len(name) > 63 || !nsLabel.MatchString(name) {
 		WriteProblem(w, http.StatusUnprocessableEntity, "", "namespace name "+name+" must be a DNS label")
 		return
+	}
+	for key := range req.Annotations {
+		for _, prefix := range reservedAnnotationPrefixes {
+			if strings.HasPrefix(key, prefix) {
+				WriteProblem(w, http.StatusUnprocessableEntity, "", "annotation "+key+" is reserved: keys under "+strings.Join(reservedAnnotationPrefixes, " and ")+" can make ArgoCD or Helm delete the namespace")
+				return
+			}
+		}
 	}
 	cur, err := s.d.Store.GetNamespace(r.Context(), cluster, name)
 	exists := err == nil

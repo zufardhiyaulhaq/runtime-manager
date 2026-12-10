@@ -26,10 +26,15 @@ func TestNamespaceChartKeepsNamespaces(t *testing.T) {
 	if !strings.Contains(tpl, "argocd.argoproj.io/sync-options") || !strings.Contains(tpl, "Prune=false,Delete=false") {
 		t.Error("the Namespace does not carry sync-options Prune=false,Delete=false")
 	}
-	// The service's annotation is merged last-wins on the user's side only if
-	// the user map comes second: the user must not be able to override it.
-	if !strings.Contains(tpl, `merge (dict "argocd.argoproj.io/sync-options" "Prune=false,Delete=false")`) {
-		t.Error("the sync-options annotation must be the first (winning) map of the merge")
+	// Defence in depth: user annotations under these prefixes are dropped
+	// (they can make ArgoCD run the Namespace as a hook and delete it).
+	for _, p := range []string{`hasPrefix "argocd.argoproj.io/"`, `hasPrefix "helm.sh/"`} {
+		if !strings.Contains(tpl, p) {
+			t.Errorf("the template does not drop user annotations with %s", p)
+		}
+	}
+	if !strings.Contains(tpl, `set $ann "argocd.argoproj.io/sync-options" "Prune=false,Delete=false"`) {
+		t.Error("the sync-options annotation must be set after the user's annotations are copied")
 	}
 }
 
@@ -41,7 +46,7 @@ func TestNamespaceChartRenders(t *testing.T) {
 		t.Skip("helm is not installed")
 	}
 	vals := filepath.Join(t.TempDir(), "values.yaml")
-	body := "namespaces:\n  - name: team-a\n    labels: {team: a}\n    annotations: {\"argocd.argoproj.io/sync-options\": \"Prune=true\", note: x}\n  - name: team-b\n"
+	body := "namespaces:\n  - name: team-a\n    labels: {team: a}\n    annotations: {\"argocd.argoproj.io/sync-options\": \"Prune=true\", \"argocd.argoproj.io/hook\": PostSync, \"argocd.argoproj.io/hook-delete-policy\": HookSucceeded, \"helm.sh/hook\": post-install, \"helm.sh/resource-policy\": delete, note: x}\n  - name: team-b\n"
 	if err := os.WriteFile(vals, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +63,11 @@ func TestNamespaceChartRenders(t *testing.T) {
 	}
 	if strings.Contains(got, "Prune=true") {
 		t.Errorf("a given annotation changed sync-options\n%s", got)
+	}
+	for _, k := range []string{"hook", "hook-delete-policy", "resource-policy", "PostSync", "HookSucceeded", "helm.sh/"} {
+		if strings.Contains(got, k) {
+			t.Errorf("a reserved annotation (%s) reached the Namespace\n%s", k, got)
+		}
 	}
 	if !strings.Contains(got, "note: x") || !strings.Contains(got, "team: a") {
 		t.Errorf("labels or annotations were lost\n%s", got)

@@ -1,4 +1,12 @@
 {{- range .Values.namespaces }}
+{{- /* Annotations under these prefixes can make ArgoCD or Helm run the Namespace as a hook and delete it, so they are dropped. */}}
+{{- $ann := dict }}
+{{- range $k, $v := (default (dict) .annotations) }}
+{{- if not (or (hasPrefix "argocd.argoproj.io/" $k) (hasPrefix "helm.sh/" $k)) }}
+{{- $_ := set $ann $k $v }}
+{{- end }}
+{{- end }}
+{{- $_ := set $ann "argocd.argoproj.io/sync-options" "Prune=false,Delete=false" }}
 ---
 apiVersion: v1
 kind: Namespace
@@ -8,7 +16,6 @@ metadata:
   labels:
     {{- toYaml . | nindent 4 }}
   {{- end }}
-  # The first map of merge wins, so a given annotation can not change sync-options.
   annotations:
-    {{- toYaml (merge (dict "argocd.argoproj.io/sync-options" "Prune=false,Delete=false") (default (dict) .annotations)) | nindent 4 }}
+    {{- toYaml $ann | nindent 4 }}
 {{- end }}
