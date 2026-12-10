@@ -137,13 +137,9 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 	}
 	var out store.Cluster
 	err = s.Store.InTx(done, func(tx *store.Tx) error {
-		cur, err := tx.GetClusterForUpdate(cl.Name)
-		if err != nil {
-			return err
-		}
-		if cur.RV != cl.RV {
-			return store.ErrConflict
-		}
+		// No RV re-check: the cluster lock is held, and ArgoCD already
+		// changed, so a 412 here would hide what happened.
+		var err error
 		if out, err = tx.SetClusterLogin(cl.Name, next, cl.AuthConfig, res.RefsHash); err != nil {
 			return err
 		}
@@ -160,9 +156,13 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "update-endpoint-applied", ObjectKind: "cluster", ObjectKey: cl.Name, Before: cl, After: out})
 	})
 	if err != nil {
-		// ArgoCD has the new record but the row could not follow.
-		_ = s.Store.FinishOperation(done, op.ID, store.OpFailed, "new endpoint is live in ArgoCD, but the cluster row was not updated: "+err.Error())
-		return cl, op, err
+		// ArgoCD has the new record but the row could not follow. Tell the
+		// caller, and end the Operation in its own write.
+		msg := "new endpoint is live in ArgoCD, but the cluster row was not updated: " + err.Error()
+		if ferr := s.Store.FinishOperation(done, op.ID, store.OpFailed, msg); ferr != nil && s.Log != nil {
+			s.Log.Error("could not finish operation after a failed row save", "operation", op.ID, "cluster", cl.Name, "err", ferr)
+		}
+		return cl, op, &Error{Status: http.StatusBadGateway, Msg: msg, OperationID: op.ID}
 	}
 	op, err = s.Store.GetOperation(done, op.ID)
 	if err != nil {

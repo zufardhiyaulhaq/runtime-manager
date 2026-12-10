@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
@@ -42,6 +43,7 @@ type Service struct {
 	Registry  adapter.ArgoCDRegistry
 	Login     clusterlogin.Deps
 	NewArgoCD func(adapter.ArgoCDInstance) *argocd.Client
+	Log       *slog.Logger // optional
 }
 
 // AuthRequest is PUT /v1/clusters/{c}/argocd-auth. Config replaces the

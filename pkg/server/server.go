@@ -125,7 +125,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		}}
 	login := clusterlogin.Deps{Strategies: strategies, Access: access, Creds: creds}
 	ob := &onboard.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo}
-	cops := &clusterops.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo}
+	cops := &clusterops.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo, Log: log}
 
 	promReg := prometheus.NewRegistry()
 	promReg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))

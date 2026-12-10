@@ -279,3 +279,36 @@ func TestEndpointStaleETag412(t *testing.T) {
 		t.Errorf("operator: %d", r.Code)
 	}
 }
+
+// TestEndpointRowSaveFails: ArgoCD took the new record, but the cluster row
+// cannot be updated. The caller must learn that, with the Operation id, and
+// the Operation must not stay RUNNING.
+func TestEndpointRowSaveFails(t *testing.T) {
+	h := newHarness(t)
+	cur := endpointCluster(t, h, "c1")
+	ctx := t.Context()
+	for _, q := range []string{
+		`CREATE FUNCTION rm_block_cluster_update() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'blocked by test'; END $$ LANGUAGE plpgsql`,
+		`CREATE TRIGGER rm_block BEFORE UPDATE ON clusters FOR EACH ROW EXECUTE FUNCTION rm_block_cluster_update()`,
+	} {
+		if _, err := h.store.Pool().Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := h.patchEndpoint("c1", map[string]any{"server": newServer}, cur)
+	if r.Code != 502 || r.Header().Get("Content-Type") != "application/problem+json" {
+		t.Fatalf("patch: %d %s", r.Code, r.Body)
+	}
+	j := r.json(t)
+	id, _ := j["operation_id"].(string)
+	if id == "" || !strings.Contains(j["detail"].(string), "new endpoint is live") || !strings.Contains(j["detail"].(string), "row was not updated") {
+		t.Fatalf("problem = %s", r.Body)
+	}
+	op := h.do("GET", "/v1/operations/"+id, nil).json(t)
+	if op["state"] != "FAILED" || !strings.Contains(op["message"].(string), "new endpoint is live") {
+		t.Errorf("op = %v", op)
+	}
+	if g := h.argo.ClustersNamed("c1"); len(g) != 1 || g[0].Server != newServer {
+		t.Errorf("argocd = %+v", g)
+	}
+}
