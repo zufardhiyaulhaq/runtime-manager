@@ -1,0 +1,101 @@
+package store_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+	"github.com/zufardhiyaulhaq/addon-manager/internal/store/storetest"
+)
+
+var ctx = context.Background()
+
+func TestMigrateIdempotent(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if want := len(store.MigrationNames()); n != want {
+		t.Errorf("schema_migrations rows = %d, want %d", n, want)
+	}
+}
+
+func TestMigrateConcurrent(t *testing.T) {
+	t.Parallel()
+	s := storetest.Open(t)
+	errs := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		go func() { errs <- s.Migrate(ctx) }()
+	}
+	for i := 0; i < 4; i++ {
+		if err := <-errs; err != nil {
+			t.Errorf("concurrent Migrate: %v", err)
+		}
+	}
+}
+
+func TestMigrationNumbersUnique(t *testing.T) {
+	seen := map[string]string{}
+	for _, n := range store.MigrationNames() {
+		num, _, ok := strings.Cut(n, "_")
+		if !ok {
+			t.Errorf("%s has no numeric prefix", n)
+		}
+		if other, dup := seen[num]; dup {
+			t.Errorf("%s and %s share number %s", other, n, num)
+		}
+		seen[num] = n
+	}
+	if len(seen) == 0 {
+		t.Fatal("no migrations embedded")
+	}
+}
+
+func TestOneDefaultVersionPerAddon(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	storetest.Exec(t, s, `INSERT INTO addons (name, target_namespace) VALUES ('a', 'ns')`)
+	storetest.Exec(t, s, `INSERT INTO addon_versions (addon, version, artifact, status) VALUES ('a', '1', '{}', 'default')`)
+	_, err := s.Pool().Exec(ctx, `INSERT INTO addon_versions (addon, version, artifact, status) VALUES ('a', '2', '{}', 'default')`)
+	if err == nil || !strings.Contains(err.Error(), "unique") {
+		t.Fatalf("err = %v, want unique violation", err)
+	}
+}
+
+func TestNotifyOnInstanceWrite(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	storetest.Exec(t, s, `INSERT INTO argocd_instances (name, url) VALUES ('notify-a1', 'https://argocd.example.com')`)
+	storetest.Exec(t, s, `INSERT INTO clusters (name, argocd_instance, auth_strategy, state) VALUES ('c1', 'notify-a1', 'serviceaccount-token', 'READY')`)
+	storetest.Exec(t, s, `INSERT INTO addons (name, target_namespace) VALUES ('a', 'ns')`)
+
+	conn, err := pgx.Connect(ctx, storetest.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `LISTEN addon_manager`); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, s, `INSERT INTO instances (cluster, instance, addon, namespace, version) VALUES ('c1', 'a', 'a', 'ns', '1')`)
+
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		n, err := conn.WaitForNotification(wctx)
+		if err != nil {
+			t.Fatalf("no notification with payload notify-a1: %v", err)
+		}
+		if n.Payload == "notify-a1" {
+			return
+		}
+	}
+}
