@@ -36,6 +36,8 @@ var (
 type Store struct {
 	pool   *pgxpool.Pool
 	schema string
+	// lockPool serves only LockCluster, so held locks never starve pool.
+	lockPool *pgxpool.Pool
 }
 
 // Open connects with the server's default search_path.
@@ -66,20 +68,45 @@ func open(ctx context.Context, url, schema string) (*Store, error) {
 			return nil, fmt.Errorf("store: create schema: %w", err)
 		}
 	}
-	return &Store{pool: pool, schema: schema}, nil
+	lcfg := cfg.Copy()
+	lcfg.MaxConns, lcfg.MinConns = lockPoolSize, 0
+	lockPool, err := pgxpool.NewWithConfig(ctx, lcfg)
+	if err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	return &Store{pool: pool, lockPool: lockPool, schema: schema}, nil
 }
 
+// clusterLockClass is the first key of every cluster lock (0x726d636c, "rmcl"),
+// so cluster locks stay apart from the migration and leader locks.
+const clusterLockClass = 1919773548
+
+// lockPoolSize is the most cluster operations that run at once per replica.
+const lockPoolSize = 8
+
+// lockWait is how long LockCluster waits for a free lock connection.
+const lockWait = 2 * time.Second
+
 // LockCluster takes an exclusive lock on one cluster name for the caller's
-// operation, or returns ErrBusy at once if another holder has it. The lock is a
-// Postgres advisory lock held on one pooled connection, so it also works
-// across replicas, and it is dropped if the connection dies. Call unlock
-// once, usually with defer.
+// operation, or returns ErrBusy at once if another holder has it. It also
+// returns ErrBusy when all lock connections are in use for 2 seconds.
+//
+// The lock is a Postgres advisory lock that lives on one connection of a
+// separate pool, so a long operation never holds a connection of the main
+// pool. It works across replicas. If that connection dies, Postgres drops the
+// lock. Call unlock once, usually with defer.
 func (s *Store) LockCluster(ctx context.Context, name string) (unlock func(), err error) {
-	conn, err := s.pool.Acquire(ctx)
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockWait)
+	defer cancel()
+	conn, err := s.lockPool.Acquire(actx)
 	if err != nil {
+		if ctx.Err() == nil && actx.Err() != nil {
+			return nil, fmt.Errorf("%w: too many cluster operations running; retry", ErrBusy)
+		}
 		return nil, err
 	}
-	const key = `hashtext('runtime-manager/cluster/' || current_schema() || '/' || $1)`
+	const key = `1919773548, hashtext(current_schema() || '/' || $1)`
 	var ok bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+key+`)`, name).Scan(&ok); err != nil {
 		conn.Release()
@@ -107,8 +134,11 @@ func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 // ConnConfig returns a copy of the connection config, search_path included.
 func (s *Store) ConnConfig() *pgx.ConnConfig { return s.pool.Config().ConnConfig.Copy() }
 
-// Close closes the pool.
-func (s *Store) Close() { s.pool.Close() }
+// Close closes both pools.
+func (s *Store) Close() {
+	s.lockPool.Close()
+	s.pool.Close()
+}
 
 // DropSchema drops the store's schema; only for stores from OpenInSchema.
 func (s *Store) DropSchema(ctx context.Context) error {

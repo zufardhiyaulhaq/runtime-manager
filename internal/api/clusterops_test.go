@@ -268,6 +268,9 @@ func TestRotateConcurrentKeepsOneToken(t *testing.T) {
 	second := h.do("POST", "/v1/clusters/c1:rotate-token", rotateKubeconfig, "If-Match", etag(cur))
 	close(release)
 	r1 := <-first
+	if ct := second.Header().Get("Content-Type"); ct != "application/problem+json" {
+		t.Errorf("409 Content-Type = %q", ct)
+	}
 	if r1.Code != 200 || second.Code != 409 {
 		t.Fatalf("first %d %s, second %d %s", r1.Code, r1.Body, second.Code, second.Body)
 	}

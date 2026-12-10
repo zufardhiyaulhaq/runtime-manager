@@ -86,8 +86,10 @@ func (s *Service) target(ctx context.Context, name string, ifMatch int64) (cl st
 	if err != nil {
 		return cl, nil, err
 	}
+	handed := false
 	defer func() {
-		if err != nil {
+		// Also runs on a panic below: the lock must not leak.
+		if !handed {
 			release()
 		}
 	}()
@@ -101,6 +103,7 @@ func (s *Service) target(ctx context.Context, name string, ifMatch int64) (cl st
 	if cl.State != store.ClusterReady {
 		return cl, nil, fail(http.StatusConflict, "cluster %s is %s; this needs a READY cluster", name, cl.State)
 	}
+	handed = true
 	return cl, release, nil
 }
 

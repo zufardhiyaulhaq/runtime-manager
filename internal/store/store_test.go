@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -121,4 +122,36 @@ func TestLockClusterExclusive(t *testing.T) {
 		t.Fatalf("after unlock: %v", err)
 	}
 	again()
+}
+
+// TestLockClusterDoesNotUseMainPool: locks live on their own pool, so many
+// held locks neither block the main pool nor wait for it.
+func TestLockClusterDoesNotUseMainPool(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	var unlocks []func()
+	defer func() {
+		for _, u := range unlocks {
+			u()
+		}
+	}()
+	for i := 0; i < 8; i++ {
+		u, err := s.LockCluster(ctx, "held-"+string(rune('a'+i)))
+		if err != nil {
+			t.Fatalf("lock %d: %v", i, err)
+		}
+		unlocks = append(unlocks, u)
+	}
+	start := time.Now()
+	if _, err := s.LockCluster(ctx, "ninth"); !errors.Is(err, store.ErrBusy) {
+		t.Fatalf("ninth lock: %v, want ErrBusy", err)
+	}
+	if d := time.Since(start); d > 4*time.Second {
+		t.Errorf("ninth lock took %s", d)
+	}
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if _, _, err := s.ListClusters(rctx, store.Page{}); err != nil {
+		t.Fatalf("main pool read while locks are held: %v", err)
+	}
 }
