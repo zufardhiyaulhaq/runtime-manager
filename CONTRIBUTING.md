@@ -1,0 +1,23 @@
+# Contributing
+
+## Sign your commits (DCO)
+
+Every commit must carry a `Signed-off-by` line, which certifies the
+[Developer Certificate of Origin](https://developercertificate.org/). Use `git commit -s`.
+
+## Before you open a PR
+
+```bash
+make check
+```
+
+Database tests read `ADDON_MANAGER_TEST_DATABASE_URL`. Without it they are skipped locally; CI always sets it.
+
+```bash
+docker run -d --name am-test-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=am_test -p 55432:5432 postgres:17
+export ADDON_MANAGER_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:55432/am_test?sslmode=disable'
+```
+
+## Naming
+
+Examples, tests and fixtures use neutral names only: `example.com`, `10.0.0.x`, clusters `c1`, `c2`.
