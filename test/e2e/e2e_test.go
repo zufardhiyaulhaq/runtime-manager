@@ -203,7 +203,18 @@ type argo struct {
 
 func (a *argo) do(method, path string) (int, []byte) {
 	a.t.Helper()
-	req, _ := http.NewRequest(method, a.url+path, nil)
+	return a.send(method, path, nil)
+}
+
+// send is do with a JSON body.
+func (a *argo) send(method, path string, body any) (int, []byte) {
+	a.t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, a.url+path, rd)
 	req.Header.Set("Authorization", "Bearer "+a.token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
@@ -507,9 +518,9 @@ func TestE2E(t *testing.T) {
 	ok = ok && t.Run("TestE2ENamespacesSurvive", func(t *testing.T) {
 		use(t)
 		ns := clusterPath(t1) + "/namespaces/team-a"
-		// team-b keeps the list non-empty. With an empty list ArgoCD skips
-		// the automated sync ("auto-sync will wipe out all resources"), so
-		// the prune that Prune=false must stop would never be tried.
+		// team-b keeps the list non-empty, so the Application never has an
+		// empty source ("auto-sync will wipe out all resources") and the
+		// sync with prune below has a real list to apply.
 		for _, team := range []string{"a", "b"} {
 			c.must(201, "PUT", clusterPath(t1)+"/namespaces/team-"+team, map[string]any{"labels": map[string]string{"team": team}})
 		}
@@ -525,12 +536,19 @@ func TestE2E(t *testing.T) {
 		}
 		deleted := time.Now().Add(-time.Second)
 		c.must(204, "DELETE", ns, nil, "If-Match", c.etag(ns))
-		// Wait until ArgoCD has compared the new list (team-a is extraneous)
-		// and its automated sync after that has ended: a prune would be done.
-		waitFor(t, 3*time.Minute, "ArgoCD synced the namespaces Application without team-a", func() bool {
-			app := ad.app(t1 + "-namespaces")
-			st, _ := app["status"].(map[string]any)
-			extraneous := false
+		appName := t1 + "-namespaces"
+		survives := func(when string) {
+			t.Helper()
+			n, err := k1.CoreV1().Namespaces().Get(bg, "team-a", metav1.GetOptions{})
+			if err != nil || n.DeletionTimestamp != nil {
+				t.Fatalf("namespace team-a %s: %v err %v", when, n, err)
+			}
+			if _, err := k1.CoreV1().ConfigMaps("team-a").Get(bg, marker.Name, metav1.GetOptions{}); err != nil {
+				t.Fatalf("workload in team-a %s: %v", when, err)
+			}
+		}
+		status := func() (st map[string]any, extraneous bool, lastSync time.Time, phase any) {
+			st, _ = ad.app(appName)["status"].(map[string]any)
 			res, _ := st["resources"].([]any)
 			for _, r := range res {
 				if rm, _ := r.(map[string]any); rm["kind"] == "Namespace" && rm["name"] == "team-a" && rm["requiresPruning"] == true {
@@ -538,17 +556,47 @@ func TestE2E(t *testing.T) {
 				}
 			}
 			ops, _ := st["operationState"].(map[string]any)
-			started, _ := time.Parse(time.RFC3339, fmt.Sprint(ops["startedAt"]))
-			phase := ops["phase"]
-			return extraneous && started.After(deleted) && (phase == "Succeeded" || phase == "Failed" || phase == "Error")
+			lastSync, _ = time.Parse(time.RFC3339, fmt.Sprint(ops["startedAt"]))
+			return st, extraneous, lastSync, ops["phase"]
+		}
+
+		// Layer 1: the Application never prunes on its own. ArgoCD skips
+		// the automated sync when only pruning is left ("need to prune extra
+		// resources only but automated prune is disabled"). Wait until the
+		// controller compared the new list (team-a extraneous, OutOfSync).
+		waitFor(t, 3*time.Minute, "ArgoCD compared the namespaces Application without team-a", func() bool {
+			st, extraneous, _, _ := status()
+			sync, _ := st["sync"].(map[string]any)
+			rec, _ := time.Parse(time.RFC3339, fmt.Sprint(st["reconciledAt"]))
+			return extraneous && sync["status"] == "OutOfSync" && rec.After(deleted)
 		})
-		n, err := k1.CoreV1().Namespaces().Get(bg, "team-a", metav1.GetOptions{})
-		if err != nil || n.DeletionTimestamp != nil {
-			t.Fatalf("namespace team-a after DELETE: %v err %v", n, err)
+		time.Sleep(15 * time.Second) // more controller passes, each one able to auto-sync
+		if _, _, lastSync, _ := status(); lastSync.After(deleted) {
+			t.Fatalf("an automated sync started at %s after the DELETE; with prune off ArgoCD should skip it", lastSync)
 		}
-		if _, err := k1.CoreV1().ConfigMaps("team-a").Get(bg, marker.Name, metav1.GetOptions{}); err != nil {
-			t.Fatalf("workload in team-a: %v", err)
+		survives("after the DELETE")
+
+		// Layer 2: a sync with prune, started with the ArgoCD admin session,
+		// not runtime-manager's token. The chart's Prune=false annotation on
+		// the Namespace must stop the prune.
+		pruneAt := time.Now().Add(-time.Second)
+		if code, raw := ad.send("POST", "/api/v1/applications/"+appName+"/sync", map[string]any{"prune": true}); code != 200 {
+			t.Fatalf("ArgoCD sync with prune = %d: %s", code, raw)
 		}
+		waitFor(t, 3*time.Minute, "the sync with prune to finish", func() bool {
+			_, _, started, phase := status()
+			return started.After(pruneAt) && (phase == "Succeeded" || phase == "Failed" || phase == "Error")
+		})
+		st, _, _, phase := status()
+		ops, _ := st["operationState"].(map[string]any)
+		sr, _ := ops["syncResult"].(map[string]any)
+		res, _ := sr["resources"].([]any)
+		for _, r := range res {
+			if rm, _ := r.(map[string]any); rm["kind"] == "Namespace" && rm["name"] == "team-a" {
+				t.Logf("sync with prune: phase %v; team-a result: status %v, message %v", phase, rm["status"], rm["message"])
+			}
+		}
+		survives("after a sync with prune")
 	})
 	ok = ok && t.Run("TestE2ERotateToken", func(t *testing.T) {
 		use(t)
