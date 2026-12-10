@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/metrics"
@@ -26,6 +27,7 @@ type Deps struct {
 	Store       *store.Store
 	Registry    adapter.ArgoCDRegistry
 	Instances   *instances.Service
+	Login       clusterlogin.Deps
 	NewArgoCD   func(adapter.ArgoCDInstance) *argocd.Client
 	Config      config.Reconcile
 	Metrics     *metrics.M
@@ -47,6 +49,9 @@ func New(d Deps) *Manager {
 	}
 	if d.Logger == nil {
 		d.Logger = slog.Default()
+	}
+	if d.Config.CredentialRefresh == 0 {
+		d.Config.CredentialRefresh = time.Hour
 	}
 	if d.LeaderRetry == 0 {
 		d.LeaderRetry = 5 * time.Second

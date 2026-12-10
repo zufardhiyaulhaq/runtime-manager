@@ -42,6 +42,11 @@ func (m *Manager) pass(ctx context.Context, name string) error {
 		if cl.State != store.ClusterReady {
 			continue
 		}
+		// A refresh problem is shown on the cluster and logged here, once
+		// per pass. It never stops the instance work or the worker.
+		if err := m.refresh(ctx, c, cl); err != nil && ctx.Err() == nil {
+			m.d.Logger.Warn("reconciler: refresh credentials", "cluster", cl.Name, "err", err)
+		}
 		if err := m.cluster(ctx, c, inst, cl, repos); err != nil {
 			if workerWide(err) {
 				_ = m.d.Store.SetInstancesUnknown(ctx, ready)

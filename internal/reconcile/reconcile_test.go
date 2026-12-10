@@ -16,6 +16,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/metrics"
@@ -24,6 +25,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/providedtoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/db"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/driver/argocdhelm"
@@ -35,6 +37,7 @@ var bg = context.Background()
 var admin = adapter.Principal{Subject: "test", Groups: []string{"admins"}}
 
 type env struct {
+	creds adapter.CredentialStore
 	t     *testing.T
 	store *store.Store
 	argo  *argocdfake.Server
@@ -69,10 +72,11 @@ func newEnv(t *testing.T, cfg config.Reconcile) *env {
 	if cfg.MaxBackoff == 0 {
 		cfg.MaxBackoff = 200 * time.Millisecond
 	}
-	e := &env{t: t, store: st, argo: argo, svc: svc}
+	e := &env{t: t, store: st, argo: argo, svc: svc, creds: creds}
 	e.deps = reconcile.Deps{
 		Store: st, Registry: registry.NewBuiltin(st, creds), Instances: svc,
 		NewArgoCD: func(i adapter.ArgoCDInstance) *argocd.Client { return argocd.New(i, http.DefaultClient) },
+		Login:     clusterlogin.Deps{Strategies: map[string]adapter.ClusterAuthStrategy{"provided-token": providedtoken.New()}, Creds: creds},
 		Config:    cfg, Metrics: metrics.New(prometheus.NewRegistry()),
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), LeaderRetry: 100 * time.Millisecond,
 	}

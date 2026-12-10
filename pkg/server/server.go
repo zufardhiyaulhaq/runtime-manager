@@ -151,7 +151,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	opsSrv := &http.Server{Handler: opsH, ReadHeaderTimeout: 10 * time.Second}
 
 	rctx, rcancel := context.WithCancel(context.Background())
-	mgr := reconcile.New(reconcile.Deps{Store: st, Registry: reg, Instances: inst, NewArgoCD: newArgo, Config: cfg.Reconcile, Metrics: m, Logger: log})
+	mgr := reconcile.New(reconcile.Deps{Store: st, Registry: reg, Instances: inst, Login: login, NewArgoCD: newArgo, Config: cfg.Reconcile, Metrics: m, Logger: log})
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	wg.Add(3)
