@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/onboard"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 )
 
 func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {

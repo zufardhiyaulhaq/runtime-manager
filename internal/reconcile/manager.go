@@ -13,12 +13,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/config"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/instances"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/metrics"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/metrics"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 // Deps are the reconciler's dependencies.
@@ -81,13 +81,13 @@ func (m *Manager) tryLead(ctx context.Context) error {
 	}
 	defer conn.Close(context.Background())
 	var got bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext('addon-manager/' || current_schema()))`).Scan(&got); err != nil {
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext('runtime-manager/' || current_schema()))`).Scan(&got); err != nil {
 		return err
 	}
 	if !got {
 		return nil
 	}
-	if _, err := conn.Exec(ctx, `LISTEN addon_manager`); err != nil {
+	if _, err := conn.Exec(ctx, `LISTEN runtime_manager`); err != nil {
 		return err
 	}
 	m.leader.Store(true)

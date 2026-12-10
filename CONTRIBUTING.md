@@ -11,11 +11,11 @@ Every commit must carry a `Signed-off-by` line, which certifies the
 make check
 ```
 
-Database tests read `ADDON_MANAGER_TEST_DATABASE_URL`. Without it they are skipped locally; CI always sets it.
+Database tests read `RUNTIME_MANAGER_TEST_DATABASE_URL`. Without it they are skipped locally; CI always sets it.
 
 ```bash
-docker run -d --name am-test-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=am_test -p 55432:5432 postgres:17
-export ADDON_MANAGER_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:55432/am_test?sslmode=disable'
+docker run -d --name rm-test-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=rm_test -p 55432:5432 postgres:17
+export RUNTIME_MANAGER_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:55432/rm_test?sslmode=disable'
 ```
 
 ## Naming

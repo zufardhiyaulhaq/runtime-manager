@@ -18,8 +18,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // Options are the defaults; a cluster's auth config may override

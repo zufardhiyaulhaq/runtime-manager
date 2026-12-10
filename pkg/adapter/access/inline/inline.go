@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 type provider struct{ creds adapter.CredentialStore }

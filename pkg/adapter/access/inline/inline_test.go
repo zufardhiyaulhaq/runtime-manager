@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 type memStore map[string][]byte

@@ -1,4 +1,4 @@
-// Package adapter holds the public interfaces between the addon-manager core
+// Package adapter holds the public interfaces between the runtime-manager core
 // and outside systems. A private build implements them and passes them to
 // server.Run with the server.With... options.
 package adapter
@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // ClusterInfo is what adapters know about a cluster.

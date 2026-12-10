@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 // Router implements adapter.CredentialStore over several stores.

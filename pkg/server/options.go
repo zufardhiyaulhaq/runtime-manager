@@ -1,14 +1,14 @@
-// Package server runs addon-manager. A private build imports it and adds its
+// Package server runs runtime-manager. A private build imports it and adds its
 // own adapters with the With... options:
 //
-//	server.Run(ctx, "/etc/addon-manager/config.yaml", server.WithAuthStrategy(myStrategy))
+//	server.Run(ctx, "/etc/runtime-manager/config.yaml", server.WithAuthStrategy(myStrategy))
 package server
 
 import (
 	"log/slog"
 	"net"
 
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 // Option adds an adapter or changes how Run starts.

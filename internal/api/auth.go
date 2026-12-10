@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 type principalKey struct{}
@@ -32,7 +32,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 				return
 			}
 		}
-		w.Header().Set("WWW-Authenticate", `Bearer realm="addon-manager"`)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="runtime-manager"`)
 		WriteProblem(w, http.StatusUnauthorized, "", "log in with a bearer token")
 	})
 }

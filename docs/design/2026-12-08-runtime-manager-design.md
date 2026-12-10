@@ -1,4 +1,4 @@
-# addon-manager: design
+# runtime-manager: design
 
 **Summary:** one service, with an API and a small UI, that onboards Kubernetes clusters to ArgoCD and manages the full lifecycle (day 0, day 1, day 2) of cluster addons on many clusters across many ArgoCD instances, with every outside system behind a public adapter interface.
 
@@ -6,7 +6,7 @@
 |-|-|
 | **State** | Draft, decisions settled |
 | **Date** | 2026-12-08 |
-| **Repo** | `github.com/zufardhiyaulhaq/addon-manager` (working name) |
+| **Repo** | `github.com/zufardhiyaulhaq/runtime-manager` (working name) |
 | **License** | Apache-2.0, DCO sign-off |
 
 ## 1. Problem
@@ -45,7 +45,7 @@ Platform teams with hundreds of clusters install the same addons on each one (ac
         \          |          /
          REST /v1 (OpenAPI 3.1)
  +---------------------------------+
- | addon-manager (one Go binary)   |  api + embedded UI (go:embed)
+ | runtime-manager (one Go binary)   |  api + embedded UI (go:embed)
  | reconciler: 1 worker per ArgoCD |  leader = Postgres advisory lock
  | outbound adapters (compiled in) |
  +----------------+----------------+
@@ -214,9 +214,9 @@ Each interface has a local default, a generic `http` adapter where it makes sens
 The ArgoCD token per instance is scoped to the service's own objects:
 
 ```
-p, role:addon-manager, clusters,     create|get|update|delete, *,        allow
-p, role:addon-manager, projects,     create|get|update|delete, addons-*, allow
-p, role:addon-manager, applications, *,                 addons-*/*, allow
+p, role:runtime-manager, clusters,     create|get|update|delete, *,        allow
+p, role:runtime-manager, projects,     create|get|update|delete, addons-*, allow
+p, role:runtime-manager, applications, *,                 addons-*/*, allow
 ```
 
 ## 12. UI

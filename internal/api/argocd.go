@@ -3,9 +3,9 @@ package api
 import (
 	"net/http"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/registry"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/registry"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 type argocdView struct {

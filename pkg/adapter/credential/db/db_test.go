@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store/storetest"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/credential"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/credential/db"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/db"
 )
 
 var ctx = context.Background()

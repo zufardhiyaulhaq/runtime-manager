@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store/storetest"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 )
 
 var ctx = context.Background()
@@ -82,7 +82,7 @@ func TestNotifyOnInstanceWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, `LISTEN addon_manager`); err != nil {
+	if _, err := conn.Exec(ctx, `LISTEN runtime_manager`); err != nil {
 		t.Fatal(err)
 	}
 	storetest.Exec(t, s, `INSERT INTO instances (cluster, instance, addon, namespace, version) VALUES ('c1', 'a', 'a', 'ns', '1')`)

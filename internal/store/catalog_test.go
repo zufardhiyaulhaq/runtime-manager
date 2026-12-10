@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store/storetest"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 )
 
 func mustTx(t *testing.T, s *store.Store, fn func(*store.Tx) error) {

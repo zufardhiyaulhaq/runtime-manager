@@ -1,4 +1,4 @@
-// Package config loads the addon-manager configuration file. Secrets never
+// Package config loads the runtime-manager configuration file. Secrets never
 // live in the file: it names environment variables, and Load reads them.
 package config
 
@@ -76,7 +76,7 @@ func Load(path string) (Config, error) {
 			Reconcile: Reconcile{Interval: 60 * time.Second, OperationTimeout: 15 * time.Minute, MaxBackoff: 5 * time.Minute},
 		},
 		DatabaseURLEnv: "DATABASE_URL",
-		DBKeyEnv:       "ADDON_MANAGER_DB_KEY",
+		DBKeyEnv:       "RUNTIME_MANAGER_DB_KEY",
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	api "github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // Delete records one application delete.

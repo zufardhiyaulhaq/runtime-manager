@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: addon-manager
+  title: runtime-manager
   version: v1
   description: |
     Onboards Kubernetes clusters to ArgoCD and manages cluster addons.

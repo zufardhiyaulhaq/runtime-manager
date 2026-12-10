@@ -1,4 +1,4 @@
-module github.com/zufardhiyaulhaq/addon-manager
+module github.com/zufardhiyaulhaq/runtime-manager
 
 go 1.26.0
 

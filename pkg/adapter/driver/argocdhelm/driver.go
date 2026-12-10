@@ -6,17 +6,17 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // Label and annotation keys on every Application.
 const (
-	LabelManagedBy       = "addon-manager.io/managed-by"
-	LabelCluster         = "addon-manager.io/cluster"
-	LabelInstance        = "addon-manager.io/instance"
-	LabelAddon           = "addon-manager.io/addon"
-	AnnotationGeneration = "addon-manager.io/generation"
+	LabelManagedBy       = "runtime-manager.io/managed-by"
+	LabelCluster         = "runtime-manager.io/cluster"
+	LabelInstance        = "runtime-manager.io/instance"
+	LabelAddon           = "runtime-manager.io/addon"
+	AnnotationGeneration = "runtime-manager.io/generation"
 )
 
 type driver struct{}
@@ -55,7 +55,7 @@ func (driver) Application(in adapter.DriverInput) (argocd.Application, error) {
 			Name:      name,
 			Namespace: in.AppNamespace,
 			Labels: map[string]string{
-				LabelManagedBy: "addon-manager", LabelCluster: in.Cluster.Name,
+				LabelManagedBy: "runtime-manager", LabelCluster: in.Cluster.Name,
 				LabelInstance: in.Instance, LabelAddon: in.Version.Addon,
 			},
 			Annotations: ann,

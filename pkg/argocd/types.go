@@ -1,4 +1,4 @@
-// Package argocd holds the subset of ArgoCD API types addon-manager uses.
+// Package argocd holds the subset of ArgoCD API types runtime-manager uses.
 // They are hand-written JSON mirrors; the argo-cd Go module is not imported.
 package argocd
 
@@ -71,7 +71,7 @@ type GroupKind struct {
 	Kind  string `json:"kind"`
 }
 
-// Destination is a target cluster and namespace. addon-manager sets Name only.
+// Destination is a target cluster and namespace. runtime-manager sets Name only.
 type Destination struct {
 	Name      string `json:"name,omitempty"`
 	Server    string `json:"server,omitempty"`

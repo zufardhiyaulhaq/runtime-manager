@@ -7,10 +7,10 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd/argocdfake"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
-	api "github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 var ctx = context.Background()

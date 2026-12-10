@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/config"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store/storetest"
-	api "github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // One Application that ArgoCD refuses must not block the other instances of

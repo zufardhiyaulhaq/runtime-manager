@@ -14,23 +14,23 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/api"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/config"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/instances"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/metrics"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/onboard"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/reconcile"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/registry"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/access/inline"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/authn/statictoken"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/authstrategy/satoken"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/authz/roles"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/credential"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/credential/db"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/driver/argocdhelm"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/metrics"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/registry"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/inline"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/statictoken"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/satoken"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/db"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/driver/argocdhelm"
 )
 
 // Run starts the API, the ops endpoints and the reconciler, and blocks until
@@ -138,7 +138,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	go func() { defer wg.Done(); _ = mgr.Run(rctx) }()
 	go func() { defer wg.Done(); errs <- serve(apiSrv, apiL) }()
 	go func() { defer wg.Done(); errs <- serve(opsSrv, opsL) }()
-	log.Info("addon-manager started", "api", apiL.Addr().String(), "ops", opsL.Addr().String())
+	log.Info("runtime-manager started", "api", apiL.Addr().String(), "ops", opsL.Addr().String())
 
 	var runErr error
 	select {

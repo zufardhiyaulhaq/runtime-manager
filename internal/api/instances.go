@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/instances"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
 func (s *Server) instErr(w http.ResponseWriter, r *http.Request, err error) {

@@ -3,7 +3,7 @@ package roles
 import (
 	"testing"
 
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 func TestRolesMatrix(t *testing.T) {

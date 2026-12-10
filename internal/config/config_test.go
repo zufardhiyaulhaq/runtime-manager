@@ -22,7 +22,7 @@ func key(n int) string { return base64.StdEncoding.EncodeToString(make([]byte, n
 
 func TestLoadDefaults(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://x")
-	t.Setenv("ADDON_MANAGER_DB_KEY", key(32))
+	t.Setenv("RUNTIME_MANAGER_DB_KEY", key(32))
 	c, err := Load(writeFile(t, "{}\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +40,7 @@ func TestLoadDefaults(t *testing.T) {
 
 func TestLoadMissingEnvSecret(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://x")
-	t.Setenv("ADDON_MANAGER_DB_KEY", key(32))
+	t.Setenv("RUNTIME_MANAGER_DB_KEY", key(32))
 	_, err := Load(writeFile(t, "auth:\n  static_tokens:\n  - name: ci\n    token_env: X_TOKEN\n    groups: [admins]\n"))
 	if err == nil || !strings.Contains(err.Error(), "X_TOKEN") {
 		t.Fatalf("err = %v, want mention of X_TOKEN", err)
@@ -49,7 +49,7 @@ func TestLoadMissingEnvSecret(t *testing.T) {
 
 func TestLoadStaticTokenFromEnv(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://x")
-	t.Setenv("ADDON_MANAGER_DB_KEY", key(32))
+	t.Setenv("RUNTIME_MANAGER_DB_KEY", key(32))
 	t.Setenv("X_TOKEN", "s3cret")
 	c, err := Load(writeFile(t, "auth:\n  static_tokens:\n  - name: ci\n    token_env: X_TOKEN\n    groups: [admins]\n  roles:\n    admin: [admins]\n"))
 	if err != nil {
@@ -62,7 +62,7 @@ func TestLoadStaticTokenFromEnv(t *testing.T) {
 
 func TestLoadDBKeyWrongLength(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://x")
-	t.Setenv("ADDON_MANAGER_DB_KEY", key(16))
+	t.Setenv("RUNTIME_MANAGER_DB_KEY", key(16))
 	_, err := Load(writeFile(t, "{}\n"))
 	if err == nil || !strings.Contains(err.Error(), "32 bytes") {
 		t.Fatalf("err = %v, want mention of 32 bytes", err)
@@ -71,7 +71,7 @@ func TestLoadDBKeyWrongLength(t *testing.T) {
 
 func TestLoadRejectsUnknownField(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://x")
-	t.Setenv("ADDON_MANAGER_DB_KEY", key(32))
+	t.Setenv("RUNTIME_MANAGER_DB_KEY", key(32))
 	if _, err := Load(writeFile(t, "listn: \":1\"\n")); err == nil {
 		t.Fatal("want error for unknown field")
 	}

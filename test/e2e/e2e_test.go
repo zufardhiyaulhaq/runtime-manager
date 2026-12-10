@@ -1,6 +1,6 @@
 //go:build e2e
 
-// Package e2e drives addon-manager against real ArgoCD and a real target
+// Package e2e drives runtime-manager against real ArgoCD and a real target
 // cluster on kind. Run test/e2e/setup.sh first (make e2e does both).
 package e2e
 
@@ -27,10 +27,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/server"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/server"
 )
 
-const cluster = "am-target"
+const cluster = "rm-target"
 
 var bg = context.Background()
 
@@ -121,7 +121,7 @@ func startServer(t *testing.T, env map[string]string) *client {
 	}
 	conn.Close(bg)
 	t.Setenv("DATABASE_URL", env["E2E_DATABASE_URL"])
-	t.Setenv("ADDON_MANAGER_DB_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	t.Setenv("RUNTIME_MANAGER_DB_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	t.Setenv("E2E_ADMIN_TOKEN", "e2e-admin")
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
 	_ = os.WriteFile(cfg, []byte("reconcile:\n  interval: 2s\n  operation_timeout: 5m\nauth:\n  static_tokens:\n  - {name: e2e, token_env: E2E_ADMIN_TOKEN, groups: [admins]}\n  roles:\n    admin: [admins]\n"), 0o600)

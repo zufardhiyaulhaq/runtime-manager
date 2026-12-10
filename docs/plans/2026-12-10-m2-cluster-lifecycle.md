@@ -8,7 +8,7 @@
 
 **Tech stack:** as M1 (Go 1.26, `pgx/v5`, `client-go`, kin-openapi in tests). New: a `k8s-secret` CredentialStore on `client-go`, a Helm chart `charts/system-namespaces`.
 
-**Spec:** [docs/design/2026-12-08-addon-manager-design.md](../design/2026-12-08-addon-manager-design.md) §9 (onboard table, offboard, retire, endpoint, namespaces), §11. Roadmap: [2026-12-09-v1-roadmap.md](2026-12-09-v1-roadmap.md). M1 plan: [2026-12-09-m1-core-loop.md](2026-12-09-m1-core-loop.md).
+**Spec:** [docs/design/2026-12-08-runtime-manager-design.md](../design/2026-12-08-runtime-manager-design.md) §9 (onboard table, offboard, retire, endpoint, namespaces), §11. Roadmap: [2026-12-09-v1-roadmap.md](2026-12-09-v1-roadmap.md). M1 plan: [2026-12-09-m1-core-loop.md](2026-12-09-m1-core-loop.md).
 
 ## Global Constraints
 
@@ -19,7 +19,7 @@ All M1 Global Constraints still apply. In addition:
 - Every new endpoint goes into `api/openapi.yaml` and the route table in `internal/api/routes.go`; `TestEveryOperationHasAction` keeps passing and every API test validates its response against the spec.
 - The ArgoCD cluster record keeps the name `clusters.name`. Applications keep `destination.name`, so no flow in M2 rewrites an Application because an endpoint or login changed.
 - An Application is deleted only by an uninstall or an offboard Operation (M1 rule, spec §13).
-- The e2e uses 2 target clusters (`am-target-1`, `am-target-2`) and the same pinned ArgoCD and kind versions as M1.
+- The e2e uses 2 target clusters (`rm-target-1`, `rm-target-2`) and the same pinned ArgoCD and kind versions as M1.
 - ArgoCD cluster records are found with `GET /api/v1/clusters?name=` or `?server=` (a list), never with a GET by name: ArgoCD answers `403` for a name it does not have. An empty list means "not there"; a `403` is an error; a `401` is worker-wide (M1). Records are deleted by server URL, never by name: a delete by name removes every record with that name.
 - The ArgoCD token needs `clusters: get, create, update, delete` on `*`. The README lists the full ArgoCD RBAC policy (the one `test/e2e/setup.sh` already uses). A token without `clusters, get` sees every cluster as missing.
 - The new cluster operations (`argocd-auth`, `:rotate-token`, `argocd-endpoint`, offboard) are admin-only. Namespace writes are operator.
@@ -49,7 +49,7 @@ The spec leaves these open. Each one is a ruling; change it here before Task 1 i
 | D3 | `PATCH .../argocd-endpoint` runs inside the request (a few seconds: one create and one delete) and still records an Operation (`update-endpoint`). Its `params` hold the old and new endpoint only, never material. `argocd-auth` and `:rotate-token` are synchronous too (`200`). Offboarding is a normal async Operation (`202`). No flow waits for `connectionState`. | Inline material may exist only in the memory of the request that carried it. In M3, a gated endpoint change runs later from `params`, so a cluster whose login needs inline material gets `422` ("a gated endpoint change needs a login built from refs"); M2 changes nothing for that. |
 | D4 | The CA can be `argocd_endpoint.ca_data` (base64 PEM) or the new `argocd_endpoint.ca_ref`, not both. `client-cert` reads its PEM bundle (cert + key) from `argocd_endpoint.client_cert_ref`, or from inline `material`. `provided-token` reads `auth.config.token_ref`, or inline `material`. | Matches spec §6 (client cert ref on the endpoint) and §9 (CA as a ref). |
 | D5 | The refresh compares a SHA-256 over the bytes of every ref the cluster uses (`clusters.refs_hash`), not the login itself. | A `serviceaccount-token` login cannot be rebuilt each hour without a kubeconfig; the refs can be read. |
-| D6 | `serviceaccount-token` token Secrets carry the label `addon-manager.io/token-for=<sa>`. A rotation creates `<sa>-token-<8 hex>`, pushes it to ArgoCD, then deletes every other token Secret of that ServiceAccount. The M1 name `<sa>-token` is still found and reused. | Stateless: nothing about the current Secret is stored. |
+| D6 | `serviceaccount-token` token Secrets carry the label `runtime-manager.io/token-for=<sa>`. A rotation creates `<sa>-token-<8 hex>`, pushes it to ArgoCD, then deletes every other token Secret of that ServiceAccount. The M1 name `<sa>-token` is still found and reused. | Stateless: nothing about the current Secret is stored. |
 | D7 | Offboarding sets every instance `desired=false` in the API transaction (generation +1, running instance Operations superseded). The reconciler does the deletes. After `OFFBOARDED` the instance rows stay `DISABLED`, so a later onboarding of the same name installs nothing by itself. | Keeps history; makes "offboard, onboard elsewhere, adopt" (M3) start from known rows. |
 | D8 | The namespaces Application is `<cluster>-namespaces` and uses the **default** version of the catalog addon `system-namespaces`. The instance name `namespaces` is reserved (`422`). Every Namespace object in the chart carries `argocd.argoproj.io/sync-options: Prune=false,Delete=false`. | Spec §9 namespaces; `Delete=false` keeps namespaces when the Application itself is deleted at offboarding. |
 | D9 | `GET /v1/clusters/{c}/namespaces/{ns}` is added (not in spec §8) so a caller can read the ETag before a `PUT` or `DELETE`. | Every write needs `If-Match`. |
@@ -134,7 +134,7 @@ TestSetClusterRefsKeepsRV        // rv unchanged, refs_checked_at set
 credential_stores:
   k8s_secret:              # absent = store not enabled
     kubeconfig_path: ""    # "" = in-cluster
-    namespaces: [am-e2e]   # required, non-empty (D13)
+    namespaces: [rm-e2e]   # required, non-empty (D13)
 reconcile:
   credential_refresh: 1h   # default
 ```
@@ -419,16 +419,16 @@ TestInstallSelectorFailureListed // matching version with k8s range on a cluster
 **Files:** change `test/e2e/versions.env`, `setup.sh`, `teardown.sh`, `e2e_test.go`; create `test/e2e/chartserver.yaml`.
 
 **Interfaces:**
-- Consumes: the public REST API only, plus `client-go` against the target clusters and the `am-argocd` cluster to check results and to write Secrets for the `k8s-secret` store.
+- Consumes: the public REST API only, plus `client-go` against the target clusters and the `rm-argocd` cluster to check results and to write Secrets for the `k8s-secret` store.
 
 `setup.sh` changes:
-- Clusters `am-argocd`, `am-target-1` and `am-target-2` (replacing `am-target`).
-- A chart server in `am-argocd`: `charts/system-namespaces` packaged with `tar czf`, a hand-written `index.yaml`, both in a ConfigMap served by an nginx Deployment at `http://charts.am-charts.svc`.
-- Namespace `am-e2e` in `am-argocd` with these Secrets, used by the `k8s-secret` store (the test sets `credential_stores.k8s_secret.kubeconfig_path` to the `am-argocd` kubeconfig and `namespaces` to `[am-e2e]`):
+- Clusters `rm-argocd`, `rm-target-1` and `rm-target-2` (replacing `rm-target`).
+- A chart server in `rm-argocd`: `charts/system-namespaces` packaged with `tar czf`, a hand-written `index.yaml`, both in a ConfigMap served by an nginx Deployment at `http://charts.rm-charts.svc`.
+- Namespace `rm-e2e` in `rm-argocd` with these Secrets, used by the `k8s-secret` store (the test sets `credential_stores.k8s_secret.kubeconfig_path` to the `rm-argocd` kubeconfig and `namespaces` to `[rm-e2e]`):
   - `target1-admin` (`kubeconfig`: target 1's kubeconfig with the in-network server URL).
   - `target2-login` (`ca.crt`, and `client.pem` holding kind's admin cert and key).
   - `target1-token` (a ServiceAccount token on target 1, used for the provided-token onboarding).
-- `.work/env` also gets `E2E_TARGET1_IP`, the container IP of `am-target-1-control-plane` on the `kind` network. kind's API server certificate includes it.
+- `.work/env` also gets `E2E_TARGET1_IP`, the container IP of `rm-target-1-control-plane` on the `kind` network. kind's API server certificate includes it.
 
 - [ ] **Tests** (in order, one `t.Run` chain like M1):
 ```go

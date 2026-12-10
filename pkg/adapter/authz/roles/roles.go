@@ -1,7 +1,7 @@
 // Package roles maps groups to the admin, operator and viewer roles.
 package roles
 
-import "github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+import "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 
 // Authorizer allows actions by role: viewer reads, operator also writes
 // instances, admin does everything.

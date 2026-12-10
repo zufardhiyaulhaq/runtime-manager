@@ -3,7 +3,7 @@
 VERSION ?= dev
 
 build:
-	go build -ldflags "-X main.version=$(VERSION)" -o bin/addon-manager ./cmd/addon-manager
+	go build -ldflags "-X main.version=$(VERSION)" -o bin/runtime-manager ./cmd/runtime-manager
 
 generate:
 	go generate ./...

@@ -16,15 +16,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd/argocdfake"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/config"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/reconcile"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/registry"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store/storetest"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
-	api "github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/server"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/registry"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/server"
 )
 
 type testStrategy struct{ name string }
@@ -57,7 +57,7 @@ func start(t *testing.T, opts ...server.Option) *running {
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	t.Setenv("DATABASE_URL", url+sep+"search_path="+schema)
-	t.Setenv("ADDON_MANAGER_DB_KEY", base64.StdEncoding.EncodeToString(key))
+	t.Setenv("RUNTIME_MANAGER_DB_KEY", base64.StdEncoding.EncodeToString(key))
 	t.Setenv("TEST_ADMIN_TOKEN", "admin-token")
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
 	_ = os.WriteFile(cfg, []byte("reconcile:\n  interval: 200ms\nauth:\n  static_tokens:\n  - {name: admin, token_env: TEST_ADMIN_TOKEN, groups: [admins]}\n  roles:\n    admin: [admins]\n"), 0o600)

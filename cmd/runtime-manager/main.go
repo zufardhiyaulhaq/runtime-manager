@@ -1,4 +1,4 @@
-// Command addon-manager runs the API, the UI and the reconciler.
+// Command runtime-manager runs the API, the UI and the reconciler.
 package main
 
 import (
@@ -9,7 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/server"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/server"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -20,7 +20,7 @@ func main() {
 		fmt.Println(version)
 		return
 	}
-	configPath := flag.String("config", "/etc/addon-manager/config.yaml", "path to the config file")
+	configPath := flag.String("config", "/etc/runtime-manager/config.yaml", "path to the config file")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

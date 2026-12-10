@@ -8,11 +8,11 @@ import (
 	"os"
 	"testing"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
 // URLEnv names the env var with the test database URL.
-const URLEnv = "ADDON_MANAGER_TEST_DATABASE_URL"
+const URLEnv = "RUNTIME_MANAGER_TEST_DATABASE_URL"
 
 // URL returns the test database URL, or skips the test when it is unset.
 func URL(t testing.TB) string {

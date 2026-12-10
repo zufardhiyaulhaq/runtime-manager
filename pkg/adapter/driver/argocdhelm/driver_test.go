@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 func input() adapter.DriverInput {
@@ -37,12 +37,12 @@ func TestApplicationShape(t *testing.T) {
 	if m.Name != "c1-cm" || m.Namespace != "argocd" {
 		t.Errorf("meta = %+v", m)
 	}
-	for k, v := range map[string]string{"addon-manager.io/managed-by": "addon-manager", "addon-manager.io/cluster": "c1", "addon-manager.io/instance": "cm", "addon-manager.io/addon": "cert-manager"} {
+	for k, v := range map[string]string{"runtime-manager.io/managed-by": "runtime-manager", "runtime-manager.io/cluster": "c1", "runtime-manager.io/instance": "cm", "runtime-manager.io/addon": "cert-manager"} {
 		if m.Labels[k] != v {
 			t.Errorf("label %s = %q, want %q", k, m.Labels[k], v)
 		}
 	}
-	if m.Annotations["addon-manager.io/generation"] != "7" || m.Annotations["argocd.argoproj.io/sync-wave"] != "3" {
+	if m.Annotations["runtime-manager.io/generation"] != "7" || m.Annotations["argocd.argoproj.io/sync-wave"] != "3" {
 		t.Errorf("annotations = %v", m.Annotations)
 	}
 	s := a.Spec

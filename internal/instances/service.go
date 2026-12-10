@@ -13,11 +13,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/values"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/driver/argocdhelm"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/values"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/driver/argocdhelm"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // Error is a refused write with its HTTP status.

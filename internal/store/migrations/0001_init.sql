@@ -175,7 +175,7 @@ BEGIN
         SELECT argocd_instance INTO payload FROM clusters WHERE name = cname;
         payload := COALESCE(payload, '*');
     END IF;
-    PERFORM pg_notify('addon_manager', payload);
+    PERFORM pg_notify('runtime_manager', payload);
     RETURN NULL;
 END;
 $$;

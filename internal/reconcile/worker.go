@@ -9,12 +9,12 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/instances"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/onboard"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
-	api "github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // pass reconciles every READY cluster of one ArgoCD instance.

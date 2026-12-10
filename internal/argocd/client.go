@@ -12,8 +12,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
-	api "github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 var (

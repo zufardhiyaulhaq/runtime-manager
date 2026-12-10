@@ -12,12 +12,12 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/prometheus/client_golang/prometheus"
 
-	apispec "github.com/zufardhiyaulhaq/addon-manager/api"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/api"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store/storetest"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/authn/statictoken"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter/authz/roles"
+	apispec "github.com/zufardhiyaulhaq/runtime-manager/api"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/statictoken"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
 )
 
 func TestOpenAPIValid(t *testing.T) {

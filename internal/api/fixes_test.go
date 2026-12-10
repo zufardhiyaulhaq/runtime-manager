@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
 // uninstalling installs "a", deletes it, and returns the uninstall op id.

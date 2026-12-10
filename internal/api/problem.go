@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
 // WriteProblem writes an RFC 9457 problem. An empty title uses the status text.

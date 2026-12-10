@@ -17,10 +17,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
-	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
-	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
-	"github.com/zufardhiyaulhaq/addon-manager/pkg/adapter"
-	api "github.com/zufardhiyaulhaq/addon-manager/pkg/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // Error is an onboarding failure with its HTTP status.
@@ -230,9 +230,9 @@ func Project(cluster string, repos []string) api.AppProject {
 		repos = []string{}
 	}
 	return api.AppProject{
-		Metadata: api.ObjectMeta{Name: ProjectName(cluster), Labels: map[string]string{"addon-manager.io/managed-by": "addon-manager"}},
+		Metadata: api.ObjectMeta{Name: ProjectName(cluster), Labels: map[string]string{"runtime-manager.io/managed-by": "runtime-manager"}},
 		Spec: api.AppProjectSpec{
-			Description:              "Addons of cluster " + cluster + ", managed by addon-manager",
+			Description:              "Addons of cluster " + cluster + ", managed by runtime-manager",
 			SourceRepos:              repos,
 			Destinations:             []api.Destination{{Name: cluster, Namespace: "*"}},
 			ClusterResourceWhitelist: []api.GroupKind{{Group: "*", Kind: "*"}},
