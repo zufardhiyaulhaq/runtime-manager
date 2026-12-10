@@ -30,6 +30,7 @@ type Server struct {
 	projects map[string]api.AppProject
 	deletes  []Delete
 	fail     map[string]int
+	reject   map[string]int
 	queries  map[string]url.Values
 	calls    map[string]int
 }
@@ -37,7 +38,7 @@ type Server struct {
 // New starts a fake that accepts only token.
 func New(token string) *Server {
 	s := &Server{token: token, apps: map[string]api.Application{}, clusters: map[string]api.Cluster{},
-		projects: map[string]api.AppProject{}, fail: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{}}
+		projects: map[string]api.AppProject{}, fail: map[string]int{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -50,6 +51,14 @@ func (s *Server) FailNext(prefix string, code int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.fail[prefix] = code
+}
+
+// RejectApp makes every create or update of the named application return
+// code, like ArgoCD refusing a bad source or a forbidden project.
+func (s *Server) RejectApp(name string, code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reject[name] = code
 }
 
 // SetStatus sets an application's status.
@@ -209,6 +218,20 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/v1/applications" && r.Method == http.MethodPost:
 		var a api.Application
 		_ = json.NewDecoder(r.Body).Decode(&a)
+		if code, ok := s.reject[a.Metadata.Name]; ok {
+			writeJSON(w, code, map[string]any{"message": "application spec is invalid: rejected by the fake"})
+			return
+		}
+		// Like ArgoCD: without upsert=true, a create over an existing app
+		// with another spec is refused.
+		if old, ok := s.apps[a.Metadata.Name]; ok && r.URL.Query().Get("upsert") != "true" {
+			ob, _ := json.Marshal(old.Spec)
+			nb, _ := json.Marshal(a.Spec)
+			if string(ob) != string(nb) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"message": "existing application spec is different, use upsert flag to force update"})
+				return
+			}
+		}
 		a.Status = s.apps[a.Metadata.Name].Status
 		s.apps[a.Metadata.Name] = a
 		writeJSON(w, 200, a)
@@ -224,6 +247,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/api/v1/applications/"):
 		name := strings.TrimPrefix(path, "/api/v1/applications/")
 		a, ok := s.apps[name]
+		// Like ArgoCD: with ?project=, an app in another project is not found.
+		if p := r.URL.Query().Get("project"); ok && p != "" && a.Spec.Project != p {
+			ok = false
+		}
 		if !ok {
 			notFound(w, "application")
 			return

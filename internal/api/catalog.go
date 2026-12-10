@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -94,7 +95,13 @@ func (s *Server) updateAddon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, ok := patch(w, r, cur, "name", "source", "created_at", "updated_at")
-	if !ok || !checkAddon(w, a) {
+	if !ok {
+		return
+	}
+	if a.Type != cur.Type && !s.notInUse(w, r, cur.Name, "", "addon "+cur.Name+" has instances; its type cannot change") {
+		return
+	}
+	if !checkAddon(w, a) {
 		return
 	}
 	err = s.d.Store.InTx(r.Context(), func(tx *store.Tx) (err error) {
@@ -213,7 +220,19 @@ func (s *Server) updateAddonVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, ok := patch(w, r, cur, "addon", "version", "created_at", "updated_at")
-	if !ok || !checkVersion(w, v) {
+	if !ok {
+		return
+	}
+	// What a version installs is fixed once instances run it: a change would
+	// rewrite every Application with no Operation. Status, the k8s range and
+	// the secret list stay editable.
+	if !sameJSON(
+		[]any{cur.Artifact, cur.DefaultValues, cur.ValuesSchema, cur.ArgoCD},
+		[]any{v.Artifact, v.DefaultValues, v.ValuesSchema, v.ArgoCD}) &&
+		!s.notInUse(w, r, cur.Addon, cur.Version, "version "+cur.Addon+"/"+cur.Version+" has instances; create a new version instead") {
+		return
+	}
+	if !checkVersion(w, v) {
 		return
 	}
 	err = s.d.Store.InTx(r.Context(), func(tx *store.Tx) (err error) {
@@ -351,4 +370,26 @@ func (s *Server) deleteOverlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// notInUse writes 409 with msg and returns false when instances use the addon
+// (or the version, when given).
+func (s *Server) notInUse(w http.ResponseWriter, r *http.Request, addon, version, msg string) bool {
+	used, err := s.d.Store.InUse(r.Context(), addon, version)
+	if err != nil {
+		s.storeErr(w, r, err)
+		return false
+	}
+	if used {
+		WriteProblem(w, http.StatusConflict, "", msg)
+		return false
+	}
+	return true
+}
+
+// sameJSON compares two values by their JSON form.
+func sameJSON(a, b any) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return jsonEqual(x, y)
 }

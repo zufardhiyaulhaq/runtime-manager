@@ -26,7 +26,7 @@ func (h *harness) catalog() {
 		{"/v1/addons", map[string]any{"name": "b", "target_namespace": "b-ns", "depends_on": []string{"a"}}},
 		{"/v1/addons", map[string]any{"name": "free", "target_namespace": "free", "allow_freeform_values": true}},
 		{"/v1/addons/a/versions", map[string]any{"version": "1.0.0", "artifact": art("1.0.0"), "status": "default", "values_schema": schema,
-			"default_values": map[string]any{"replicas": 1, "name": "{{ .Cluster.Name }}-{{ .Instance }}"},
+			"default_values":   map[string]any{"replicas": 1, "name": "{{ .Cluster.Name }}-{{ .Instance }}"},
 			"requires_secrets": []map[string]any{{"name": "a-creds", "namespace": "a-ns"}}}},
 		{"/v1/addons/a/versions", map[string]any{"version": "0.9.0", "artifact": art("0.9.0"), "status": "deprecated"}},
 		{"/v1/addons/a/versions", map[string]any{"version": "2.0.0", "artifact": art("2.0.0"), "k8s_min": "1.30", "values_schema": schema}},

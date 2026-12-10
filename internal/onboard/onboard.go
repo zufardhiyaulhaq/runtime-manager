@@ -11,6 +11,11 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
+	"time"
+
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/zufardhiyaulhaq/addon-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
@@ -57,6 +62,9 @@ type Service struct {
 	Access     map[string]adapter.ClusterAccessProvider
 	Creds      adapter.CredentialStore
 	NewArgoCD  func(adapter.ArgoCDInstance) *argocd.Client
+	// KubeVersion reads "major.minor" from a cluster with an admin
+	// kubeconfig. Nil means KubeVersionFromKubeconfig.
+	KubeVersion func(ctx context.Context, kubeconfig []byte) (string, error)
 }
 
 // ProjectName is the AppProject of a cluster.
@@ -174,6 +182,20 @@ func (s *Service) Onboard(ctx context.Context, p adapter.Principal, req Request)
 	if err != nil {
 		return row, false, fail(http.StatusBadGateway, "cluster setup: %v", err)
 	}
+	// ArgoCD reports a cluster's version only once it has Applications on
+	// it, so read it now when we hold a kubeconfig. Best effort: the
+	// reconciler refreshes it from ArgoCD later.
+	if in.Kubeconfig != nil {
+		read := s.KubeVersion
+		if read == nil {
+			read = KubeVersionFromKubeconfig
+		}
+		if v, err := read(ctx, in.Kubeconfig); err == nil && v != "" {
+			if err := s.Store.SetK8sVersion(ctx, req.Name, v); err != nil {
+				return row, false, err
+			}
+		}
+	}
 	resolved, err := s.Registry.Get(ctx, req.ArgoCDInstance)
 	if err != nil {
 		return row, false, fail(http.StatusUnprocessableEntity, "%v", err)
@@ -216,4 +238,22 @@ func Project(cluster string, repos []string) api.AppProject {
 			ClusterResourceWhitelist: []api.GroupKind{{Group: "*", Kind: "*"}},
 		},
 	}
+}
+
+// KubeVersionFromKubeconfig reads the API server version as "major.minor".
+func KubeVersionFromKubeconfig(ctx context.Context, kubeconfig []byte) (string, error) {
+	cfg, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+	if err != nil {
+		return "", err
+	}
+	cfg.Timeout = 10 * time.Second
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return "", err
+	}
+	v, err := cs.Discovery().ServerVersion()
+	if err != nil {
+		return "", err
+	}
+	return v.Major + "." + strings.TrimRight(v.Minor, "+"), nil
 }

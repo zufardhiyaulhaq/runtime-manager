@@ -6,7 +6,6 @@ package reconcile
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -136,10 +135,12 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 
 	workers := map[string]*worker{}
 	syncWorkers := func() {
+		// List may return the instances it could resolve together with an
+		// error for the others. Start what it returned; stop nothing on an
+		// error, so one bad credential cannot stop the other workers.
 		list, err := m.d.Registry.List(lctx)
 		if err != nil {
 			m.d.Logger.Warn("reconciler: list ArgoCD instances", "err", err)
-			return
 		}
 		seen := map[string]bool{}
 		for _, inst := range list {
@@ -154,7 +155,7 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 			go func(name string) { defer wg.Done(); m.runWorker(wctx, name, w.wake) }(inst.Name)
 		}
 		for name, w := range workers {
-			if !seen[name] {
+			if err == nil && !seen[name] {
 				w.cancel()
 				delete(workers, name)
 			}
@@ -229,7 +230,7 @@ func (m *Manager) runWorker(ctx context.Context, name string, wake <-chan struct
 			return
 		}
 		m.d.Logger.Warn("reconciler: pass failed", "argocd", name, "err", err)
-		if errors.Is(err, argocd.ErrUnavailable) || errors.Is(err, argocd.ErrUnauthorized) {
+		if workerWide(err) {
 			if m.d.Metrics != nil {
 				m.d.Metrics.ArgoCDErrors.WithLabelValues(name).Inc()
 			}

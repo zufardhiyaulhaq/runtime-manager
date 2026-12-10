@@ -71,7 +71,8 @@ type ArgoCDInstance struct {
 	Status    string
 }
 
-// ArgoCDRegistry lists the ArgoCD instances.
+// ArgoCDRegistry lists the ArgoCD instances. List may return the instances it
+// could resolve together with a non-nil error for the ones it could not.
 type ArgoCDRegistry interface {
 	List(ctx context.Context) ([]ArgoCDInstance, error)
 	Get(ctx context.Context, name string) (ArgoCDInstance, error)

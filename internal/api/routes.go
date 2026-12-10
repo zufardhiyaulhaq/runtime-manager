@@ -172,6 +172,6 @@ func Match(method, path string) (opID string, params map[string]string, ok bool)
 
 type headerRecorder struct{ h http.Header }
 
-func (h *headerRecorder) Header() http.Header       { return h.h }
+func (h *headerRecorder) Header() http.Header         { return h.h }
 func (h *headerRecorder) Write(b []byte) (int, error) { return len(b), nil }
-func (h *headerRecorder) WriteHeader(int)            {}
+func (h *headerRecorder) WriteHeader(int)             {}

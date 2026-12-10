@@ -57,6 +57,8 @@ type harness struct {
 	argo  *argocdfake.Server
 	kube  *fake.Clientset
 	creds adapter.CredentialStore
+	// kubeVersion is what onboarding reads from the cluster ("" = unknown).
+	kubeVersion *string
 }
 
 // fillTokens plays the token controller: it fills every token Secret on get.
@@ -93,9 +95,11 @@ func newHarness(t *testing.T) *harness {
 	fillTokens(kube, "jwt-1")
 	reg := registry.NewBuiltin(st, creds)
 	newArgo := func(i adapter.ArgoCDInstance) *argocd.Client { return argocd.New(i, http.DefaultClient) }
+	kubeVersion := new(string)
 	ob := &onboard.Service{
-		Store:    st,
-		Registry: reg,
+		KubeVersion: func(context.Context, []byte) (string, error) { return *kubeVersion, nil },
+		Store:       st,
+		Registry:    reg,
 		Strategies: map[string]adapter.ClusterAuthStrategy{"serviceaccount-token": satoken.New(satoken.Options{
 			TokenWait: time.Second, Clientset: func([]byte) (kubernetes.Interface, error) { return kube, nil }})},
 		Access:    map[string]adapter.ClusterAccessProvider{"inline": inline.New(creds)},
@@ -115,7 +119,7 @@ func newHarness(t *testing.T) *harness {
 		Authorizer: authz,
 		Services:   api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst},
 	})
-	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds}
+	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion}
 }
 
 type resp struct {

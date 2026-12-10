@@ -164,7 +164,17 @@ func (c *Client) DeleteProject(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(name), nil, nil, nil)
 }
 
-// UpsertApplication creates or replaces an Application.
+// CreateApplication creates an Application. ArgoCD refuses it (400) when an
+// Application of that name already exists with another spec, in any project.
+func (c *Client) CreateApplication(ctx context.Context, a api.Application) (api.Application, error) {
+	var out api.Application
+	a.Status = api.ApplicationStatus{}
+	err := c.do(ctx, http.MethodPost, "/api/v1/applications", nil, a, &out)
+	return out, err
+}
+
+// UpsertApplication creates or replaces an Application. Use it only for an
+// Application just read from our own project.
 func (c *Client) UpsertApplication(ctx context.Context, a api.Application) (api.Application, error) {
 	var out api.Application
 	a.Status = api.ApplicationStatus{}

@@ -195,6 +195,14 @@ func (t *Tx) UpdateAddon(a Addon, ifMatch int64) (Addon, error) {
 	return out, t.updated(err, `SELECT EXISTS (SELECT 1 FROM addons WHERE name = $1)`, a.Name)
 }
 
+// InUse reports whether any instance uses the addon (version "" means any
+// version of it).
+func (s *Store) InUse(ctx context.Context, addon, version string) (bool, error) {
+	var used bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM instances WHERE addon = $1 AND ($2 = '' OR version = $2))`, addon, version).Scan(&used)
+	return used, err
+}
+
 // DeleteAddon deletes an addon, its versions and overlays; refused while any instance uses it.
 func (t *Tx) DeleteAddon(name string, ifMatch int64) error {
 	if err := t.lockRV(`SELECT rv FROM addons WHERE name = $1 FOR UPDATE`, ifMatch, name); err != nil {

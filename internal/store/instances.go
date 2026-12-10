@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -46,7 +47,10 @@ func (t *Tx) GetInstanceForUpdate(cluster, name string) (Instance, error) {
 	return one[Instance](rows, err)
 }
 
-// PutInstance inserts the instance or replaces its spec, desired flag and generation.
+// PutInstance creates the instance when i.RV is 0, or else replaces its spec,
+// desired flag and generation only if its rv is still i.RV. A second create
+// returns ErrExists and a stale rv returns ErrConflict, so two writers
+// cannot both win.
 func (t *Tx) PutInstance(i Instance) (Instance, error) {
 	if i.Values == nil {
 		i.Values = map[string]any{}
@@ -57,14 +61,23 @@ func (t *Tx) PutInstance(i Instance) (Instance, error) {
 	if i.ManagementMode == "" {
 		i.ManagementMode = "MANAGED"
 	}
-	rows, err := t.tx.Query(t.ctx, `INSERT INTO instances (cluster, instance, addon, namespace, version, "values", freeform, desired, management_mode, generation, state)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		ON CONFLICT (cluster, instance) DO UPDATE SET addon = EXCLUDED.addon, namespace = EXCLUDED.namespace, version = EXCLUDED.version,
-			"values" = EXCLUDED."values", freeform = EXCLUDED.freeform, desired = EXCLUDED.desired, generation = EXCLUDED.generation,
-			rv = instances.rv + 1, updated_at = now()
+	if i.RV == 0 {
+		rows, err := t.tx.Query(t.ctx, `INSERT INTO instances (cluster, instance, addon, namespace, version, "values", freeform, desired, management_mode, generation, state)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			RETURNING `+instanceCols,
+			i.Cluster, i.Instance, i.Addon, i.Namespace, i.Version, i.Values, i.Freeform, i.Desired, i.ManagementMode, i.Generation, i.State)
+		return one[Instance](rows, err) // a second create gets ErrExists
+	}
+	rows, err := t.tx.Query(t.ctx, `UPDATE instances SET addon = $3, namespace = $4, version = $5, "values" = $6, freeform = $7, desired = $8,
+			generation = $9, rv = rv + 1, updated_at = now()
+		WHERE cluster = $1 AND instance = $2 AND rv = $10
 		RETURNING `+instanceCols,
-		i.Cluster, i.Instance, i.Addon, i.Namespace, i.Version, i.Values, i.Freeform, i.Desired, i.ManagementMode, i.Generation, i.State)
-	return one[Instance](rows, err)
+		i.Cluster, i.Instance, i.Addon, i.Namespace, i.Version, i.Values, i.Freeform, i.Desired, i.Generation, i.RV)
+	out, err := one[Instance](rows, err)
+	if errors.Is(err, ErrNotFound) {
+		return out, ErrConflict
+	}
+	return out, err
 }
 
 // GetInstance reads one instance.

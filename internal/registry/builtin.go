@@ -4,6 +4,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/zufardhiyaulhaq/addon-manager/internal/store"
@@ -46,9 +47,12 @@ func (b *Builtin) Get(ctx context.Context, name string) (adapter.ArgoCDInstance,
 	return b.resolve(ctx, i)
 }
 
-// List returns every instance that has credentials.
+// List returns every instance that has credentials. An instance whose token
+// cannot be read is left out and named in the returned error, next to the
+// instances that could be read.
 func (b *Builtin) List(ctx context.Context) ([]adapter.ArgoCDInstance, error) {
 	var out []adapter.ArgoCDInstance
+	var bad []error
 	p := store.Page{Limit: 500}
 	for {
 		items, next, err := b.st.ListArgoCDInstances(ctx, p)
@@ -61,12 +65,13 @@ func (b *Builtin) List(ctx context.Context) ([]adapter.ArgoCDInstance, error) {
 			}
 			r, err := b.resolve(ctx, i)
 			if err != nil {
-				return nil, err
+				bad = append(bad, fmt.Errorf("argocd instance %s: %w", i.Name, err))
+				continue
 			}
 			out = append(out, r)
 		}
 		if next == "" {
-			return out, nil
+			return out, errors.Join(bad...)
 		}
 		p.Cursor = next
 	}

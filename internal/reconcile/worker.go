@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"time"
 
@@ -42,7 +43,7 @@ func (m *Manager) pass(ctx context.Context, name string) error {
 			continue
 		}
 		if err := m.cluster(ctx, c, inst, cl, repos); err != nil {
-			if errors.Is(err, argocd.ErrUnavailable) || errors.Is(err, argocd.ErrUnauthorized) {
+			if workerWide(err) {
 				_ = m.d.Store.SetInstancesUnknown(ctx, ready)
 				return err
 			}
@@ -90,7 +91,10 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 			continue
 		}
 		if err := m.instance(ctx, c, inst, cl, i, healthy); err != nil {
-			return err
+			if workerWide(err) {
+				return err
+			}
+			m.d.Logger.Warn("reconciler: instance", "cluster", cl.Name, "instance", i.Instance, "err", err)
 		}
 	}
 	return nil
@@ -104,6 +108,22 @@ func (m *Manager) instance(ctx context.Context, c *argocd.Client, inst adapter.A
 	if op != nil && op.TargetGeneration != i.Generation {
 		op = nil // an older operation; SupersedeRunning normally ends it
 	}
+	err = m.apply(ctx, c, inst, cl, i, op, healthy)
+	if err == nil || workerWide(err) {
+		return err
+	}
+	// ArgoCD refused this one object (a bad source, a forbidden project):
+	// show it on the instance and let the Operation time out, but keep going
+	// with the other instances.
+	_ = m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, store.InstanceStatus{State: i.State, Health: i.Health, LastError: err.Error(), Warnings: i.Warnings})
+	if perr := m.progress(ctx, op, "ArgoCD refused the change", err.Error()); perr != nil {
+		return perr
+	}
+	return err
+}
+
+// apply moves one instance one step toward its desired state.
+func (m *Manager) apply(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation, healthy map[string]bool) error {
 	project := onboard.ProjectName(cl.Name)
 	appName := cl.Name + "-" + i.Instance
 	if !i.Desired {
@@ -123,7 +143,10 @@ func (m *Manager) instance(ctx context.Context, c *argocd.Client, inst adapter.A
 	live, err := c.GetApplication(ctx, appName, inst.Namespace, project)
 	switch {
 	case errors.Is(err, argocd.ErrNotFound):
-		if _, err := c.UpsertApplication(ctx, desired); err != nil {
+		// Not found in our project. An app of this name may still exist in
+		// another project: create without upsert so ArgoCD refuses to
+		// overwrite it.
+		if _, err := c.CreateApplication(ctx, desired); err != nil {
 			return err
 		}
 		live = desired
@@ -198,6 +221,17 @@ func (m *Manager) progress(ctx context.Context, op *store.Operation, msg, cause 
 		return m.d.Store.FinishOperation(ctx, op.ID, store.OpFailed, final)
 	}
 	return m.d.Store.SetOperationMessage(ctx, op.ID, msg)
+}
+
+// workerWide reports an error that stops the whole worker: ArgoCD cannot be
+// reached, or it refuses the token itself (401). A 403 or 400 is about one
+// object and stays with that instance.
+func workerWide(err error) bool {
+	if errors.Is(err, argocd.ErrUnavailable) {
+		return true
+	}
+	var ae *argocd.Error
+	return errors.As(err, &ae) && ae.Status == http.StatusUnauthorized
 }
 
 func argoMessage(st api.ApplicationStatus) string {

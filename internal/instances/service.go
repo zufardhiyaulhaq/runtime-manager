@@ -147,7 +147,11 @@ func (s *Service) check(ctx context.Context, p adapter.Principal, clusterName, n
 	if existing != nil && existing.ManagementMode == "IMPORTED" {
 		return nil, fail(http.StatusConflict, "instance %s is IMPORTED; adopt first", name)
 	}
-	if existing != nil && existing.Desired && (existing.Addon != ad.Name || existing.Namespace != ns) {
+	// The Application of a disabled instance stays until its uninstall
+	// succeeds (observed == generation). Until then a new addon or namespace
+	// would rewrite that Application and prune the old release.
+	if existing != nil && (existing.Desired || existing.ObservedGeneration != existing.Generation) &&
+		(existing.Addon != ad.Name || existing.Namespace != ns) {
 		return nil, fail(http.StatusConflict, "instance %s runs addon %s in namespace %s; changing the addon or namespace would move the release: uninstall first",
 			name, existing.Addon, existing.Namespace)
 	}
@@ -312,7 +316,11 @@ func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name st
 		if err := tx.SupersedeRunning(cluster, name); err != nil {
 			return err
 		}
-		if inst, err = tx.PutInstance(pl.next); err != nil {
+		next := pl.next
+		if pl.existing != nil {
+			next.RV = cur.RV
+		}
+		if inst, err = tx.PutInstance(next); err != nil {
 			return err
 		}
 		o, err := tx.CreateOperation(store.Operation{Kind: kind, Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, ApprovalRef: req.ApprovalRef, Actor: p.Subject})
@@ -358,7 +366,11 @@ func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, name
 		if op, err := s.Store.RunningOperation(ctx, cluster, name); err != nil || op != nil {
 			return op, err
 		}
-		return nil, fail(http.StatusConflict, "instance %s is already uninstalled", name)
+		if cur.ObservedGeneration == cur.Generation {
+			return nil, fail(http.StatusConflict, "instance %s is already uninstalled", name)
+		}
+		// The last uninstall ended without removing the Application: retry it.
+		return s.retryUninstall(ctx, p, cur)
 	}
 	all, err := s.Store.ClusterInstances(ctx, cluster)
 	if err != nil {
@@ -459,4 +471,30 @@ func (s *Service) Desired(ctx context.Context, cl store.Cluster, i store.Instanc
 	}
 	app, err := drv.Application(DriverInput(cl, i.Instance, i.Namespace, appNS, ver, final, i.Generation))
 	return app, ad, ver, err
+}
+
+// retryUninstall starts a new uninstall Operation for the current generation
+// of a disabled instance whose last uninstall failed.
+func (s *Service) retryUninstall(ctx context.Context, p adapter.Principal, cur store.Instance) (*store.Operation, error) {
+	var op store.Operation
+	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
+		locked, err := tx.GetInstanceForUpdate(cur.Cluster, cur.Instance)
+		if err != nil {
+			return err
+		}
+		if locked.RV != cur.RV {
+			return store.ErrConflict
+		}
+		if err := tx.SupersedeRunning(cur.Cluster, cur.Instance); err != nil {
+			return err
+		}
+		if op, err = tx.CreateOperation(store.Operation{Kind: "uninstall", Cluster: cur.Cluster, Instance: cur.Instance, TargetGeneration: locked.Generation, Actor: p.Subject}); err != nil {
+			return err
+		}
+		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "uninstall", ObjectKind: "instance", ObjectKey: cur.Cluster + "/" + cur.Instance, Before: cur, After: locked})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &op, nil
 }

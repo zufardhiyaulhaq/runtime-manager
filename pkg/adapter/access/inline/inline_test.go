@@ -19,7 +19,7 @@ func (m memStore) Get(_ context.Context, ref string) ([]byte, error) {
 	return v, nil
 }
 func (m memStore) Put(_ context.Context, ref string, v []byte) error { m[ref] = v; return nil }
-func (m memStore) Delete(_ context.Context, ref string) error         { delete(m, ref); return nil }
+func (m memStore) Delete(_ context.Context, ref string) error        { delete(m, ref); return nil }
 
 func TestInlinePrefersRequest(t *testing.T) {
 	store := memStore{"mem://k": []byte("stored")}

@@ -193,7 +193,7 @@ func TestE2E(t *testing.T) {
 			"auth":            map[string]any{"strategy": "serviceaccount-token"},
 			"access":          map[string]any{"kubeconfig": base64.StdEncoding.EncodeToString(kc)},
 		})
-		if m["state"] != "READY" {
+		if m["state"] != "READY" || m["k8s_version"] == "" || m["k8s_version"] == nil {
 			t.Fatalf("cluster = %v", m)
 		}
 		if _, err := kube.CoreV1().Secrets("kube-system").Get(bg, "argocd-manager-token", metav1.GetOptions{}); err != nil {
@@ -209,10 +209,6 @@ func TestE2E(t *testing.T) {
 		}
 		if _, err := kube.AppsV1().Deployments("podinfo").Get(bg, "podinfo", metav1.GetOptions{}); err != nil {
 			t.Fatalf("deployment: %v", err)
-		}
-		_, cl, _ := c.call("GET", "/v1/clusters/"+cluster, nil)
-		if cl["k8s_version"] == "" {
-			t.Logf("k8s_version not read yet: %v", cl)
 		}
 	})
 	ok = ok && t.Run("Upgrade", func(t *testing.T) {

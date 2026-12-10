@@ -87,7 +87,10 @@ func TestCreateDuplicateExists(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
 	createAddon(t, s, "a")
-	err := s.InTx(ctx, func(tx *store.Tx) error { _, err := tx.CreateAddon(store.Addon{Name: "a", TargetNamespace: "a"}); return err })
+	err := s.InTx(ctx, func(tx *store.Tx) error {
+		_, err := tx.CreateAddon(store.Addon{Name: "a", TargetNamespace: "a"})
+		return err
+	})
 	if !errors.Is(err, store.ErrExists) {
 		t.Fatalf("err = %v, want ErrExists", err)
 	}
@@ -249,5 +252,39 @@ func TestListCursor(t *testing.T) {
 	}
 	if pages != 3 || fmt.Sprint(names) != "[a0 a1 a2 a3 a4]" {
 		t.Errorf("pages = %d names = %v", pages, names)
+	}
+}
+
+func TestPutInstanceCreateTwiceConflicts(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	createAddon(t, s, "a")
+	createVersion(t, s, "a", "1.0.0", "default")
+	seedCluster(t, s, "c1", "READY", `{}`)
+	i := store.Instance{Cluster: "c1", Instance: "a", Addon: "a", Namespace: "a", Version: "1.0.0", Desired: true, Generation: 1}
+	mustTx(t, s, func(tx *store.Tx) error { _, err := tx.PutInstance(i); return err })
+	err := s.InTx(ctx, func(tx *store.Tx) error { _, err := tx.PutInstance(i); return err })
+	if !errors.Is(err, store.ErrExists) {
+		t.Fatalf("second create: err = %v, want ErrExists", err)
+	}
+}
+
+func TestPutInstanceStaleRVConflicts(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	createAddon(t, s, "a")
+	createVersion(t, s, "a", "1.0.0", "default")
+	seedCluster(t, s, "c1", "READY", `{}`)
+	var cur store.Instance
+	mustTx(t, s, func(tx *store.Tx) (err error) {
+		cur, err = tx.PutInstance(store.Instance{Cluster: "c1", Instance: "a", Addon: "a", Namespace: "a", Version: "1.0.0", Desired: true, Generation: 1})
+		return err
+	})
+	next := cur
+	next.Generation = 2
+	mustTx(t, s, func(tx *store.Tx) error { _, err := tx.PutInstance(next); return err })
+	err := s.InTx(ctx, func(tx *store.Tx) error { _, err := tx.PutInstance(next); return err }) // next.RV is now stale
+	if !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("stale update: err = %v, want ErrConflict", err)
 	}
 }
