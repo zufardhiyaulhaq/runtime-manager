@@ -51,7 +51,9 @@ func Push(ctx context.Context, c *argocd.Client, next api.Cluster) (stale []stri
 	}
 	var first error
 	for _, r := range named {
-		if r.Server == next.Server {
+		// Check the name here too: never trust the server-side filter alone,
+		// or a list that ignored it would delete other clusters' records.
+		if r.Name != next.Name || r.Server == next.Server {
 			continue
 		}
 		err := c.DeleteClusterByServer(ctx, r.Server)

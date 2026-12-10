@@ -36,9 +36,10 @@ type Server struct {
 	queries  map[string]url.Values
 	calls    map[string]int
 	// Cluster record behaviour.
-	rejectServer map[string]bool
-	failDelete   map[string]bool
-	clusterCalls []string
+	rejectServer     map[string]bool
+	failDelete       map[string]bool
+	clusterCalls     []string
+	ignoreNameFilter bool
 }
 
 // New starts a fake that accepts only token.
@@ -109,6 +110,14 @@ func (s *Server) FailClusterDelete(server string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.failDelete[server] = true
+}
+
+// IgnoreNameFilter makes the cluster list ignore its name filter, like a
+// proxy that drops the query would. Callers must check names themselves.
+func (s *Server) IgnoreNameFilter() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ignoreNameFilter = true
 }
 
 // ClusterCalls lists every cluster request in order, as "METHOD path" with
@@ -223,6 +232,9 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/v1/clusters" && r.Method == http.MethodGet:
 		name, server := r.URL.Query().Get("name"), r.URL.Query().Get("server")
+		if s.ignoreNameFilter {
+			name = ""
+		}
 		items := []api.Cluster{}
 		for _, c := range s.clusters {
 			if (name == "" || c.Name == name) && (server == "" || c.Server == server) {

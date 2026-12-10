@@ -135,3 +135,27 @@ func TestPushReportsStale(t *testing.T) {
 		t.Errorf("records = %+v", got)
 	}
 }
+
+// TestPushDeletesOnlyOwnName: if the list ignores its name filter, Push must
+// still delete only records named next.Name.
+func TestPushDeletesOnlyOwnName(t *testing.T) {
+	const otherServer = "https://10.0.0.30:6443"
+	c, f := argo(t)
+	f.PutCluster(rec("c1", oldServer, "old"))
+	f.PutCluster(rec("c2", otherServer, "c2-token"))
+	f.IgnoreNameFilter()
+	stale, err := clusterlogin.Push(ctx, c, rec("c1", newServer, "new"))
+	if err != nil || len(stale) != 0 {
+		t.Fatalf("stale %v err %v", stale, err)
+	}
+	if got := f.ClustersNamed("c2"); len(got) != 1 || got[0].Server != otherServer || got[0].Config.BearerToken != "c2-token" {
+		t.Errorf("c2 records = %+v", got)
+	}
+	calls := f.ClusterCalls()
+	if count(calls, "DELETE /api/v1/clusters/https:%2F%2F10.0.0.30:6443") != 0 || count(calls, "DELETE ") != 1 {
+		t.Errorf("calls = %v", calls)
+	}
+	if got := f.ClustersNamed("c1"); len(got) != 1 || got[0].Server != newServer {
+		t.Errorf("c1 records = %+v", got)
+	}
+}
