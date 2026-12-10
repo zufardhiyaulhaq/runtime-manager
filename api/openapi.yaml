@@ -201,7 +201,10 @@ paths:
         The call that makes the cluster READY also installs every addon whose install_selector matches the
         cluster labels, in depends_on order. Onboarding does not fail because of an install: the result of each
         one is in auto_installs. A repeat call installs nothing and returns an empty list.
-        Returns 409 when another cluster already has an ArgoCD record at the same server.
+        Returns 409 when another cluster already has an ArgoCD record at the same server, when ArgoCD already
+        has a record with this name at another server (onboarding never deletes a record it did not create;
+        only the record of an earlier failed attempt of this onboarding is deleted), or when another call for
+        this cluster is running. A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OnboardRequest'}}}}
       responses:
         "200": {$ref: '#/components/responses/ClusterOnboarded'}
@@ -260,7 +263,8 @@ paths:
         cannot reach changes nothing (502, the Operation ends FAILED). A server that another cluster uses is 409.
         When the new record is saved but an old record of this cluster could not be deleted, the cluster moves
         to the new endpoint, the Operation ends FAILED, and the call returns 502 with operation_id: send the same
-        PATCH again to finish the cleanup. Material and kubeconfig are used in memory only.
+        PATCH again to finish the cleanup. Material and kubeconfig are used in memory only. A trailing '/' on
+        server is removed, as ArgoCD does.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       requestBody:
         required: true

@@ -204,3 +204,44 @@ func TestPushDeleteMissingIsGone(t *testing.T) {
 		t.Errorf("last call = %q, want a re-list by server", last)
 	}
 }
+
+func TestPushNewForeignRecordConflict(t *testing.T) {
+	c, f := argo(t)
+	f.PutCluster(rec("c1", oldServer, "foreign"))
+	_, err := clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), "")
+	if !errors.Is(err, clusterlogin.ErrNameTaken) || !strings.Contains(err.Error(), oldServer) {
+		t.Fatalf("err = %v", err)
+	}
+	if count(f.ClusterCalls(), "POST ") != 0 || count(f.ClusterCalls(), "DELETE ") != 0 {
+		t.Errorf("calls = %v", f.ClusterCalls())
+	}
+	if got := f.ClustersNamed("c1"); len(got) != 1 || got[0].Server != oldServer {
+		t.Errorf("records = %+v", got)
+	}
+}
+
+func TestPushNewDeletesOnlyEarlierAttempt(t *testing.T) {
+	c, f := argo(t)
+	f.PutCluster(rec("c1", oldServer, "earlier"))
+	stale, err := clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), oldServer+"/")
+	if err != nil || len(stale) != 0 {
+		t.Fatalf("stale %v err %v", stale, err)
+	}
+	if got := f.ClustersNamed("c1"); len(got) != 1 || got[0].Server != newServer {
+		t.Errorf("records = %+v", got)
+	}
+}
+
+func TestPushTrimsServer(t *testing.T) {
+	c, f := argo(t)
+	stale, err := clusterlogin.Push(ctx, c, rec("c1", newServer+"/", "new"))
+	if err != nil || len(stale) != 0 {
+		t.Fatalf("stale %v err %v", stale, err)
+	}
+	if got := f.ClustersNamed("c1"); len(got) != 1 || got[0].Server != newServer {
+		t.Errorf("records = %+v", got)
+	}
+	if n := count(f.ClusterCalls(), "DELETE "); n != 0 {
+		t.Errorf("calls = %v", f.ClusterCalls())
+	}
+}

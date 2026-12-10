@@ -248,43 +248,48 @@ func TestInstallSelectorConcurrentOnboardOnce(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
 	h.selectorCatalog([4]string{"a", "env=prod", "", ""})
-	// Both calls pass step 0 while the row is ONBOARDING, then wait for each
-	// other before they go on to READY.
-	var arrived sync.WaitGroup
-	arrived.Add(2)
+	// The first call holds the cluster lock between step 0 and READY. A
+	// second call in that window gets 409; a call after it finds the cluster
+	// READY and installs nothing.
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
 	*h.beforeLogin = func() {
-		arrived.Done()
-		done := make(chan struct{})
-		go func() { arrived.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(entered)
+			<-release
 		}
 	}
-	out := make(chan resp, 2)
-	for i := 0; i < 2; i++ {
-		go func() { out <- h.do("POST", "/v1/clusters", onboardBody("c1", "a1")) }()
+	out := make(chan resp, 1)
+	go func() { out <- h.do("POST", "/v1/clusters", onboardBody("c1", "a1")) }()
+	<-entered
+	if r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1")); r.Code != 409 {
+		t.Errorf("second call while the first runs: %d %s, want 409", r.Code, r.Body)
 	}
+	close(release)
 	var installed, empty int
-	for i := 0; i < 2; i++ {
-		select {
-		case r := <-out:
-			if r.Code != 200 && r.Code != 201 {
-				t.Fatalf("onboard: %d %s", r.Code, r.Body)
-			}
-			ai := autoInstalls(t, r)
-			switch {
-			case len(ai) == 1 && ai[0]["operation_id"] != nil && ai[0]["error"] == nil:
-				installed++
-			case len(ai) == 0:
-				empty++
-			default:
-				t.Errorf("auto_installs = %v", ai)
-			}
-		case <-time.After(15 * time.Second):
-			t.Fatal("onboarding did not return")
+	count := func(r resp) {
+		if r.Code != 200 && r.Code != 201 {
+			t.Fatalf("onboard: %d %s", r.Code, r.Body)
+		}
+		ai := autoInstalls(t, r)
+		switch {
+		case len(ai) == 1 && ai[0]["operation_id"] != nil && ai[0]["error"] == nil:
+			installed++
+		case len(ai) == 0:
+			empty++
+		default:
+			t.Errorf("auto_installs = %v", ai)
 		}
 	}
+	select {
+	case r := <-out:
+		count(r)
+	case <-time.After(15 * time.Second):
+		t.Fatal("onboarding did not return")
+	}
+	count(h.do("POST", "/v1/clusters", onboardBody("c1", "a1")))
 	if installed != 1 || empty != 1 {
 		t.Errorf("installed %d empty %d, want 1 and 1", installed, empty)
 	}

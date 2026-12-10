@@ -121,6 +121,9 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	if _, ok := s.Login.Access[req.Access.Provider]; strategy.NeedsBootstrap() && !ok {
 		return store.Cluster{}, false, fail(http.StatusUnprocessableEntity, "access provider %q is not available", req.Access.Provider)
 	}
+	// ArgoCD stores the server without a trailing '/': store the same, so
+	// the push never takes its own record for an old one.
+	req.ArgoCDEndpoint.Server = clusterlogin.TrimServer(req.ArgoCDEndpoint.Server)
 	if req.ArgoCDEndpoint.Server == "" {
 		return store.Cluster{}, false, fail(http.StatusUnprocessableEntity, "argocd_endpoint.server is required")
 	}
@@ -136,11 +139,28 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		return store.Cluster{}, false, err
 	}
 
+	// Steps 0-5 hold the cluster lock: two calls for one name never push at
+	// the same time, so neither deletes the record of the other.
+	unlock, err := s.Store.LockCluster(ctx, req.Name)
+	if errors.Is(err, store.ErrBusy) {
+		return store.Cluster{}, false, fail(http.StatusConflict, "%v", err)
+	}
+	if err != nil {
+		return store.Cluster{}, false, err
+	}
+	defer unlock()
+
 	// Step 0: record the cluster as ONBOARDING (or return the READY one).
+	// prev is the server of an earlier failed attempt, read before the row
+	// is overwritten: its ArgoCD record is ours to delete.
 	var row store.Cluster
+	var prev string
 	done := false
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
 		cur, err := tx.GetClusterForUpdate(req.Name)
+		if err == nil && cur.State == store.ClusterOnboarding {
+			prev = cur.Endpoint.Server
+		}
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 		case err != nil:
@@ -202,11 +222,11 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		return row, false, fail(http.StatusUnprocessableEntity, "%v", err)
 	}
 	ac := s.NewArgoCD(resolved)
-	// A new name has no old records, so stale is empty here unless an
-	// earlier call left one; then this call fails and the next one retries.
-	_, err = clusterlogin.Push(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config})
+	// Only the record of an earlier failed attempt (prev) may be deleted; a
+	// record with this name anywhere else is someone else's: 409.
+	_, err = clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, prev)
 	switch {
-	case errors.Is(err, clusterlogin.ErrServerTaken):
+	case errors.Is(err, clusterlogin.ErrServerTaken), errors.Is(err, clusterlogin.ErrNameTaken):
 		return row, false, fail(http.StatusConflict, "%v", err)
 	case err != nil:
 		return row, false, fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
@@ -229,6 +249,11 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 			return err
 		}
 		if cur.State == store.ClusterReady {
+			// The lock makes this rare (a writer that does not take it).
+			// Another spec means our push may not be what ArgoCD has.
+			if !sameSpec(cur, want) {
+				return fail(http.StatusConflict, "cluster %s was onboarded with another spec by another call", req.Name)
+			}
 			row = cur
 			return nil
 		}

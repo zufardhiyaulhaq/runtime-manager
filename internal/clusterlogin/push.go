@@ -14,6 +14,15 @@ import (
 // server. It is wrapped with that name; callers map it to 409.
 var ErrServerTaken = errors.New("server already registered")
 
+// ErrNameTaken means ArgoCD has a record with the cluster's name at another
+// server, and onboarding cannot prove that record is its own. Callers map it
+// to 409.
+var ErrNameTaken = errors.New("name already registered")
+
+// TrimServer returns server without trailing '/'. ArgoCD stores a record's
+// server this way, so every server we store, list or compare is trimmed too.
+func TrimServer(server string) string { return strings.TrimRight(server, "/") }
+
 // ErrCleanup means the new record was saved, but old records with the same
 // name could not all be removed. Push wraps every error that comes after a
 // successful create with it.
@@ -30,8 +39,35 @@ var ErrCleanup = errors.New("new record saved; old records not cleaned")
 //     at next.Server.
 //
 // stale lists the servers whose records could not be deleted, and err is the
-// first delete error. Applications are never touched.
+// first delete error. Applications are never touched. next.Server is trimmed
+// first (TrimServer), as ArgoCD stores it.
 func Push(ctx context.Context, c *argocd.Client, next api.Cluster) (stale []string, err error) {
+	return push(ctx, c, next, nil)
+}
+
+// PushNew is Push for onboarding. Onboarding never deletes a record it cannot
+// prove is its own: a record named next.Name at a server other than
+// next.Server and prev gives ErrNameTaken, and nothing is sent. prev is the
+// server an earlier failed attempt of this onboarding used ("" for none); its
+// record is ours, so step 3 deletes it, and only it.
+func PushNew(ctx context.Context, c *argocd.Client, next api.Cluster, prev string) (stale []string, err error) {
+	next.Server, prev = TrimServer(next.Server), TrimServer(prev)
+	named, err := c.ListClusters(ctx, next.Name, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range named {
+		if r.Name == next.Name && r.Server != next.Server && (prev == "" || r.Server != prev) {
+			return nil, fmt.Errorf("%w: ArgoCD already has a record named %s at %s; onboarding does not delete a record it did not create: delete it in ArgoCD first, or onboard with that server", ErrNameTaken, next.Name, r.Server)
+		}
+	}
+	return push(ctx, c, next, func(server string) bool { return prev != "" && server == prev })
+}
+
+// push is Push; ours, when set, limits the deletes of step 3 to the servers
+// it accepts.
+func push(ctx context.Context, c *argocd.Client, next api.Cluster, ours func(server string) bool) (stale []string, err error) {
+	next.Server = TrimServer(next.Server)
 	at, err := c.ListClusters(ctx, "", next.Server)
 	if err != nil {
 		return nil, err
@@ -54,7 +90,7 @@ func Push(ctx context.Context, c *argocd.Client, next api.Cluster) (stale []stri
 	for _, r := range named {
 		// Check the name here too: never trust a list filter alone,
 		// or a list that ignored it would delete other clusters' records.
-		if r.Name != next.Name || r.Server == next.Server {
+		if r.Name != next.Name || r.Server == next.Server || (ours != nil && !ours(r.Server)) {
 			continue
 		}
 		err := DeleteRecord(ctx, c, r.Server)

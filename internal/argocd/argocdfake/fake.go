@@ -293,6 +293,9 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/v1/clusters" && r.Method == http.MethodPost:
 		var c api.Cluster
 		_ = json.NewDecoder(r.Body).Decode(&c)
+		// Like ArgoCD (clusterToSecret): the server is stored without a
+		// trailing '/'.
+		c.Server = strings.TrimRight(c.Server, "/")
 		// Like ArgoCD: a create or update first reads the server's version.
 		if s.unreachable[c.Server] {
 			msg := "error getting server version: failed to get server version: Get \"" + c.Server + "/version?timeout=32s\": dial tcp: i/o timeout (fake)"

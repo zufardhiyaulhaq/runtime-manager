@@ -71,6 +71,8 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 	if err != nil {
 		return cl, op, err
 	}
+	// ArgoCD stores the server without a trailing '/': store the same.
+	next.Server = clusterlogin.TrimServer(next.Server)
 	if next.Server == "" {
 		return cl, op, fail(http.StatusUnprocessableEntity, "argocd_endpoint.server is required")
 	}
