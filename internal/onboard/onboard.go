@@ -73,6 +73,10 @@ type Service struct {
 	KubeVersion func(ctx context.Context, kubeconfig []byte) (string, error)
 }
 
+// DetachTimeout bounds the work onboarding does after step 0, and the
+// auto-installs after READY. That work runs on even if the caller goes away.
+const DetachTimeout = 2 * time.Minute
+
 // ProjectName is the AppProject of a cluster.
 func ProjectName(cluster string) string { return "addons-" + cluster }
 
@@ -194,6 +198,11 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	if err != nil || done {
 		return row, false, err
 	}
+	// From here on the work talks to the cluster and ArgoCD. The caller
+	// going away must not stop it halfway, or ArgoCD may hold a record the
+	// row never learns about.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DetachTimeout)
+	defer cancel()
 
 	// Steps 1-4: build the login, push it, then the project.
 	in := clusterlogin.Input{Material: req.Auth.Material}

@@ -36,7 +36,11 @@ func (s *Service) Onboard(ctx context.Context, p adapter.Principal, req Request)
 	if err != nil || !created || s.Instances == nil {
 		return res, created, err
 	}
-	res.AutoInstalls = s.autoInstall(ctx, p, c)
+	// The cluster is READY: the installs run on even if the caller went
+	// away, so the result is not cut short halfway.
+	ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DetachTimeout)
+	defer cancel()
+	res.AutoInstalls = s.autoInstall(ictx, p, c)
 	return res, created, nil
 }
 

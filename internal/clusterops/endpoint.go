@@ -67,6 +67,8 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 		return cl, op, err
 	}
 	defer unlock()
+	ctx, cancel := detach(ctx)
+	defer cancel()
 	next, err := mergeEndpoint(cl.Endpoint, req.ArgoCDEndpoint)
 	if err != nil {
 		return cl, op, err
@@ -95,8 +97,9 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 	if err != nil {
 		return cl, op, err
 	}
-	// The work below must finish its records even if the caller went away.
-	done := context.WithoutCancel(ctx)
+	// The work below finishes its records even if the caller went away
+	// (ctx is detached).
+	done := ctx
 	failOp := func(status int, msg string) error {
 		if err := s.Store.FinishOperation(done, op.ID, store.OpFailed, msg); err != nil {
 			return err

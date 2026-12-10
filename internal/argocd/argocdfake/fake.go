@@ -3,7 +3,9 @@
 package argocdfake
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -43,7 +45,12 @@ type Server struct {
 	ignoreNameFilter bool
 	forbidMissing    bool
 	goneBeforeDelete map[string]bool
+	holdCreate       *hold
 }
+
+// hold is a held cluster create: in is closed when it arrived, out releases
+// it, done is closed when it was handled.
+type hold struct{ in, out, done chan struct{} }
 
 // New starts a fake that accepts only token.
 func New(token string) *Server {
@@ -161,6 +168,28 @@ func (s *Server) IgnoreNameFilter() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ignoreNameFilter = true
+}
+
+// HoldNextClusterCreate makes the next cluster create wait, after it arrived
+// and before it is saved, until release is called. entered is closed when it
+// arrived. The create is saved after release even if the caller went away,
+// as ArgoCD does once it has the request; release returns when it was handled.
+func (s *Server) HoldNextClusterCreate() (entered <-chan struct{}, release func()) {
+	h := &hold{in: make(chan struct{}), out: make(chan struct{}), done: make(chan struct{})}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.holdCreate = h
+	var once sync.Once
+	return h.in, func() {
+		once.Do(func() {
+			close(h.out)
+			select {
+			case <-h.in: // it arrived: wait until it was handled
+				<-h.done
+			default:
+			}
+		})
+	}
 }
 
 // ClusterCalls lists every cluster request in order, as "METHOD path" with
@@ -357,6 +386,20 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/clusters" {
+		s.mu.Lock()
+		h := s.holdCreate
+		s.holdCreate = nil
+		s.mu.Unlock()
+		if h != nil {
+			// ArgoCD has the whole request before it works on it.
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			close(h.in)
+			<-h.out
+			defer close(h.done)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.queries[r.URL.Path] = r.URL.Query()
