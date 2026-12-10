@@ -230,11 +230,13 @@ func (a *argo) items(path string, q url.Values) []map[string]any {
 	return out.Items
 }
 
-// servers lists the servers of the cluster records named name.
+// servers lists the servers of the cluster records named name. It lists
+// every record and filters here: ArgoCD's ?name= filter returns only the
+// first match, so it would hide a duplicate record.
 func (a *argo) servers(name string) []string {
 	a.t.Helper()
 	var out []string
-	for _, r := range a.items("/api/v1/clusters", url.Values{"name": {name}}) {
+	for _, r := range a.items("/api/v1/clusters", url.Values{}) {
 		if r["name"] == name {
 			out = append(out, fmt.Sprint(r["server"]))
 		}
