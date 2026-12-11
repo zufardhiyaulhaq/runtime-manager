@@ -246,3 +246,31 @@ type ApprovalGate interface {
 type CallbackVerifier interface {
 	VerifyCallback(header http.Header, body []byte, now time.Time) (ref string, d ApprovalDecision, err error)
 }
+
+// Event is one thing that happened in runtime-manager. Data holds ids, names,
+// states, a message, generations and an API path. It never holds values,
+// operation params or secrets. The JSON form is the body a webhook gets.
+type Event struct {
+	ID      string          `json:"id"`
+	Type    string          `json:"type"`
+	Time    time.Time       `json:"time"`
+	Subject EventSubject    `json:"subject"`
+	Data    json.RawMessage `json:"data"`
+}
+
+// EventSubject is the object an event is about, for example kind "cluster"
+// and key "c1".
+type EventSubject struct {
+	Kind string `json:"kind"`
+	Key  string `json:"key"`
+}
+
+// EventSink sends events to an outside system. Send returns nil only when
+// the system took the event. The core retries a failed event later, so the
+// same event may come more than once: a receiver uses Event.ID to drop
+// repeats. Send must stop when ctx ends. Its error must not hold a secret or
+// the body of an answer.
+type EventSink interface {
+	Name() string
+	Send(ctx context.Context, e Event) error
+}

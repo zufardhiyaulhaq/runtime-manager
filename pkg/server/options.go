@@ -22,6 +22,7 @@ type options struct {
 	authz      adapter.Authorizer
 	drivers    []adapter.Driver
 	gates      []adapter.ApprovalGate
+	sinks      []adapter.EventSink
 	apiL, opsL net.Listener
 	logger     *slog.Logger
 }
@@ -61,6 +62,14 @@ func WithDriver(d adapter.Driver) Option {
 // built-in or configured gate replaces it.
 func WithApprovalGate(g adapter.ApprovalGate) Option {
 	return func(o *options) { o.gates = append(o.gates, g) }
+}
+
+// WithEventSink adds an EventSink (by Name). It gets events only when an
+// events.sinks entry in the config names it as its type; the entry gives the
+// sink name and the event types. The name "webhook" is taken by the built-in
+// type.
+func WithEventSink(s adapter.EventSink) Option {
+	return func(o *options) { o.sinks = append(o.sinks, s) }
 }
 
 // WithListeners serves on the given listeners instead of the config addresses.

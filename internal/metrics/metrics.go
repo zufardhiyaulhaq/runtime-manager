@@ -16,6 +16,11 @@ type M struct {
 	// OrphanApplications counts the Applications in addons projects that no
 	// instance owns, by ArgoCD instance. Set in housekeeping.
 	OrphanApplications *prometheus.GaugeVec
+	// EventDeliveriesPending counts the events each sink still has to
+	// get. Set by every delivery pass.
+	EventDeliveriesPending *prometheus.GaugeVec
+	// EventDeliveriesDead counts the deliveries that ended DEAD.
+	EventDeliveriesDead *prometheus.CounterVec
 }
 
 // New registers the collectors on reg.
@@ -40,7 +45,14 @@ func New(reg prometheus.Registerer) *M {
 		OrphanApplications: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "runtime_manager_orphan_applications", Help: "Applications in addons projects that no instance owns.",
 		}, []string{"argocd"}),
+		EventDeliveriesPending: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "runtime_manager_event_deliveries_pending", Help: "Events a sink still has to get.",
+		}, []string{"sink"}),
+		EventDeliveriesDead: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "runtime_manager_event_deliveries_dead_total", Help: "Event deliveries that ended DEAD after 24 hours of failures.",
+		}, []string{"sink"}),
 	}
-	reg.MustRegister(m.ReconcileDuration, m.Operations, m.ArgoCDErrors, m.DeleteBreakerTripped, m.ApplicationDeletes, m.OrphanApplications)
+	reg.MustRegister(m.ReconcileDuration, m.Operations, m.ArgoCDErrors, m.DeleteBreakerTripped, m.ApplicationDeletes, m.OrphanApplications,
+		m.EventDeliveriesPending, m.EventDeliveriesDead)
 	return m
 }

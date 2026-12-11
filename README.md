@@ -78,6 +78,72 @@ Some writes answer `202` whether they are gated or not: `DELETE` of an instance,
 
 The callback answers `204` when it is taken, `401` for a bad signature or a ref that is not the Operation's, `404` for an unknown Operation, `409` when the Operation no longer waits, and `503` with `Retry-After` when the server is busy (send it again).
 
+## Events
+
+runtime-manager can tell other systems what happens in it. Each change writes an event in the same database transaction as the change, so no event is lost and none is sent for a change that did not commit. The leader sends the events to the sinks in the config file.
+
+```yaml
+events:
+  interval: 5s                   # how often the leader sends new events (default 5s)
+  sinks:
+    - {name: alerts, type: webhook, url: https://hooks.example.com/rm, secret_env: RM_HOOK_SECRET, types: [operation.failed, breaker.]}
+    - {name: audit-bus, type: webhook, url: https://bus.example.com/in, secret_env: RM_BUS_SECRET}   # no types: every event
+```
+
+A sink name is a DNS label and is used once; `builtin`, `inline` and `api` are reserved. `types` is a list of prefixes: `operation.` matches every operation event, and an empty list matches all of them. A `webhook` sink needs an `http` or `https` `url` and a `secret_env` that is set. A private build can add its own sink with `server.WithEventSink`; a config entry uses it by putting the sink's `Name()` in `type` (with no `url` or `secret_env`). An added sink that no entry names gets nothing.
+
+### Event types
+
+| Type | Subject | When |
+|---|---|---|
+| `operation.waiting_approval`, `.running`, `.succeeded`, `.failed`, `.superseded`, `.cancelled` | `operation`, the id | an Operation is created or changes state. A rejected change is `operation.failed` with "rejected by ..." in `message`. |
+| `cluster.onboarded` | `cluster`, the name | a cluster goes from `ONBOARDING` to `READY` |
+| `cluster.offboarded` | `cluster`, the name | a cluster becomes `OFFBOARDED` |
+| `cluster.inventory_missing` | `cluster`, the name | its inventory no longer lists the cluster |
+| `instance.health_changed` | `instance`, `<cluster>/<instance>` | the health of an instance changes |
+| `breaker.tripped`, `breaker.reset` | `argocd_instance`, the name | the delete breaker of an ArgoCD instance trips or is reset |
+| `orphan.found` | `orphan`, `<argocd>/<project>/<app>` | a new orphan Application is found |
+| `catalog.synced`, `catalog.sync_failed` | `catalog_source`, the name | a catalog sync changed rows, or its error changed |
+
+### The webhook
+
+Each event is one `POST <url>` with this body:
+
+```json
+{"id": "0b6f5d1c-...", "type": "operation.failed", "time": "2026-12-11T08:00:00Z",
+ "subject": {"kind": "operation", "key": "0b6f5d1c-..."},
+ "data": {"id": "...", "kind": "install", "cluster": "c1", "instance": "web", "state": "FAILED", "message": "...", "target_generation": 3, "actor": "alice", "path": "/v1/operations/..."}}
+```
+
+`data` holds ids, names, states, a message, generations and the API `path` of the object. It never holds values, operation params, tokens or other secrets. Read the object at `path` when you need more.
+
+The call has 4 headers:
+
+- `X-Event-Id`: the event id. The same event can come more than once, so drop an id you already have.
+- `X-Event-Type`: the event type.
+- `X-Event-Timestamp`: Unix seconds when the call was signed.
+- `X-Event-Signature`: `sha256=<hex>`, the HMAC-SHA256 of `"<timestamp>.<body>"` with the sink secret. It is the same scheme as the `http` approval gate.
+
+To check a call, use the raw body as it came, before you parse it:
+
+```go
+mac := hmac.New(sha256.New, secret)
+mac.Write([]byte(r.Header.Get("X-Event-Timestamp") + "."))
+mac.Write(body)
+want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+ok := hmac.Equal([]byte(want), []byte(r.Header.Get("X-Event-Signature")))
+```
+
+Also refuse a timestamp that is far from your clock (for example more than 5 minutes), so an old call cannot be sent again. A retry is signed again, with a new timestamp.
+
+### Retries
+
+Each sink gets each event on its own, so a sink that fails never holds back another one. Any `2xx` answer means the event was taken. A `3xx` is not followed. Anything else, or no answer in 10 seconds, is a failure: the event is sent again after 10 s, then 20 s, 40 s and so on, at most 1 hour apart. 24 hours after the event, a failure ends it as `DEAD`, and it is not sent again. A sink sends at most 4 events at the same time.
+
+A sink added to the config gets only new events, not old ones. When a sink is removed from the config, its events that were not sent yet are deleted. Events are deleted 7 days after they happen, once no sink still waits for them.
+
+2 metrics show how the sinks keep up: `runtime_manager_event_deliveries_pending{sink}` (events a sink still has to get) and `runtime_manager_event_deliveries_dead_total{sink}` (events a sink never got).
+
 ## Import and adopt
 
 An addon that another tool installed can move to runtime-manager in 2 steps. Nothing on the cluster is deleted or created again.

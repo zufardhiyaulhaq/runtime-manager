@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -456,5 +457,43 @@ func TestVersionReadUsesList(t *testing.T) {
 	}
 	if !list {
 		t.Errorf("no cluster list by server; calls = %v", calls)
+	}
+}
+
+// fakeEvents counts passes and the most passes that ran at the same time.
+type fakeEvents struct {
+	passes, running, most atomic.Int32
+}
+
+func (f *fakeEvents) Pass(ctx context.Context) error {
+	n := f.running.Add(1)
+	defer f.running.Add(-1)
+	if n > f.most.Load() {
+		f.most.Store(n)
+	}
+	time.Sleep(30 * time.Millisecond) // longer than the interval
+	f.passes.Add(1)
+	return nil
+}
+
+func TestLeaderRunsEventPasses(t *testing.T) {
+	e := newEnv(t, config.Reconcile{Interval: time.Hour})
+	ev := &fakeEvents{}
+	e.deps.Events = ev
+	e.deps.EventsInterval = 10 * time.Millisecond
+	m := reconcile.New(e.deps)
+	ctx, cancel := context.WithCancel(bg)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = m.Run(ctx) }()
+	waitFor(t, 5*time.Second, "3 event passes", func() bool { return ev.passes.Load() >= 3 })
+	if most := ev.most.Load(); most != 1 {
+		t.Errorf("%d passes ran at the same time, want 1", most)
+	}
+	cancel()
+	<-done
+	after := ev.passes.Load()
+	time.Sleep(100 * time.Millisecond)
+	if ev.passes.Load() != after || ev.running.Load() != 0 {
+		t.Error("event passes go on after the leader stopped")
 	}
 }

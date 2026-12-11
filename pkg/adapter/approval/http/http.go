@@ -12,7 +12,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -25,6 +24,7 @@ import (
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/internal/hmacsig"
 )
 
 // Header names of a signed callback.
@@ -151,16 +151,7 @@ func parseState(s string) (adapter.ApprovalState, error) {
 // Sign returns the timestamp and signature headers for a callback body. An
 // approval service (or a test) uses it to build a valid callback.
 func Sign(secret []byte, t time.Time, body []byte) (timestamp, signature string) {
-	timestamp = strconv.FormatInt(t.Unix(), 10)
-	return timestamp, "sha256=" + hex.EncodeToString(mac(secret, timestamp, body))
-}
-
-func mac(secret []byte, timestamp string, body []byte) []byte {
-	m := hmac.New(sha256.New, secret)
-	m.Write([]byte(timestamp))
-	m.Write([]byte("."))
-	m.Write(body)
-	return m.Sum(nil)
+	return hmacsig.Sign(secret, t, body)
 }
 
 // VerifyCallback checks the signature and the 5-minute window, then returns the
@@ -183,7 +174,7 @@ func (g *Gate) VerifyCallback(h nethttp.Header, body []byte, now time.Time) (str
 		return "", adapter.ApprovalDecision{}, bad
 	}
 	got, err := hex.DecodeString(sig)
-	if err != nil || !hmac.Equal(got, mac(g.o.Secret, ts, body)) {
+	if err != nil || !hmac.Equal(got, hmacsig.MAC(g.o.Secret, ts, body)) {
 		return "", adapter.ApprovalDecision{}, bad
 	}
 	var in struct {

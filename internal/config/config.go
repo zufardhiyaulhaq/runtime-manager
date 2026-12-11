@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"regexp"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -26,6 +29,7 @@ type Config struct {
 	CredentialStores CredentialStores `yaml:"credential_stores"`
 	Auth             Auth             `yaml:"auth"`
 	Approval         Approval         `yaml:"approval"`
+	Events           Events           `yaml:"events"`
 }
 
 // Reconcile tunes the reconciler.
@@ -75,6 +79,26 @@ type ApprovalRule struct {
 	Addons          []string          `yaml:"addons"`
 	Categories      []string          `yaml:"categories"`
 	Gate            string            `yaml:"gate"`
+}
+
+// Events configures where events are sent.
+type Events struct {
+	// Interval is how often the leader sends due events (default 5s).
+	Interval time.Duration `yaml:"interval"`
+	Sinks    []EventSink   `yaml:"sinks"`
+}
+
+// EventSink is one place events go. Type "webhook" is built in; any other
+// type names a sink added with server.WithEventSink. URL and SecretEnv are
+// for webhook only. Types lists prefixes of the event types the sink wants;
+// empty means every event.
+type EventSink struct {
+	Name      string   `yaml:"name"`
+	Type      string   `yaml:"type"`
+	URL       string   `yaml:"url"`
+	SecretEnv string   `yaml:"secret_env"`
+	Types     []string `yaml:"types"`
+	Secret    []byte   `yaml:"-"`
 }
 
 // CredentialStores holds the optional credential stores.
@@ -134,6 +158,7 @@ func Load(path string) (Config, error) {
 			Reconcile: Reconcile{Interval: 60 * time.Second, OperationTimeout: 15 * time.Minute, MaxBackoff: 5 * time.Minute, CredentialRefresh: time.Hour,
 				MaxCascadeDeletesPerMinute: 10, OrphanScanInterval: time.Hour},
 			Approval: Approval{PollInterval: 2 * time.Minute},
+			Events:   Events{Interval: 5 * time.Second},
 		},
 		DatabaseURLEnv: "DATABASE_URL",
 		DBKeyEnv:       "RUNTIME_MANAGER_DB_KEY",
@@ -165,6 +190,12 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("config: approval.poll_interval must be greater than 0, got %s", c.Approval.PollInterval)
 	}
 	if err := c.Approval.resolveGates(); err != nil {
+		return Config{}, err
+	}
+	if c.Events.Interval <= 0 {
+		return Config{}, fmt.Errorf("config: events.interval must be greater than 0, got %s", c.Events.Interval)
+	}
+	if err := c.Events.resolveSinks(); err != nil {
 		return Config{}, err
 	}
 	if k := c.CredentialStores.K8sSecret; k != nil && len(k.Namespaces) == 0 {
@@ -235,6 +266,78 @@ func (a *Approval) resolveGates() error {
 				return fmt.Errorf("config: approval gate %q: %w", g.Name, err)
 			}
 		}
+	}
+	return nil
+}
+
+var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// reserved are names no configured source or sink may take.
+var reserved = map[string]bool{"builtin": true, "inline": true, "api": true}
+
+// checkName checks that name is a DNS label, not reserved and not yet in
+// seen, and adds it to seen. what names the section, for the error.
+func checkName(what string, i int, name string, seen map[string]bool) error {
+	switch {
+	case name == "":
+		return fmt.Errorf("config: %s[%d] needs a name", what, i)
+	case len(name) > 63 || !dnsLabel.MatchString(name):
+		return fmt.Errorf("config: %s name %q must be a DNS label (a-z, 0-9, -; at most 63)", what, name)
+	case reserved[name]:
+		return fmt.Errorf("config: %s name %q is reserved", what, name)
+	case seen[name]:
+		return fmt.Errorf("config: %s %q is defined twice", what, name)
+	}
+	seen[name] = true
+	return nil
+}
+
+// httpURL checks that u is an http or https URL with a host and trims a
+// trailing "/". The error does not repeat the URL, which may hold a password.
+func httpURL(u string) (string, error) {
+	u = strings.TrimRight(u, "/")
+	p, err := url.Parse(u)
+	if err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" {
+		return "", errors.New("url must be an http or https URL with a host")
+	}
+	return u, nil
+}
+
+// resolveSinks checks each event sink and reads its secret from the
+// environment. Whether a type other than webhook exists is checked by the
+// server, which knows the added sinks. An error never holds the secret.
+func (e *Events) resolveSinks() error {
+	seen := map[string]bool{}
+	for i := range e.Sinks {
+		s := &e.Sinks[i]
+		if err := checkName("events.sinks", i, s.Name, seen); err != nil {
+			return err
+		}
+		if s.Type == "" {
+			return fmt.Errorf("config: event sink %q needs a type (the built-in type is webhook)", s.Name)
+		}
+		if s.Type != "webhook" {
+			if s.URL != "" || s.SecretEnv != "" {
+				return fmt.Errorf("config: event sink %q: url and secret_env are only for type webhook", s.Name)
+			}
+			continue
+		}
+		if s.URL == "" {
+			return fmt.Errorf("config: event sink %q needs a url", s.Name)
+		}
+		u, err := httpURL(s.URL)
+		if err != nil {
+			return fmt.Errorf("config: event sink %q: %w", s.Name, err)
+		}
+		s.URL = u
+		if s.SecretEnv == "" {
+			return fmt.Errorf("config: event sink %q needs secret_env", s.Name)
+		}
+		sec, err := mustEnv(s.SecretEnv)
+		if err != nil {
+			return fmt.Errorf("config: event sink %q: %w", s.Name, err)
+		}
+		s.Secret = []byte(sec)
 	}
 	return nil
 }

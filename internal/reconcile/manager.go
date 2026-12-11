@@ -42,6 +42,15 @@ type Deps struct {
 	// (0 means 2 minutes) for the decisions of waiting Operations.
 	Approval         *approval.Service
 	ApprovalInterval time.Duration
+	// Events, when set, sends the events of the outbox. The leader runs
+	// one Pass every EventsInterval (0 means 5 s), one after another.
+	Events         EventDeliverer
+	EventsInterval time.Duration
+}
+
+// EventDeliverer runs one delivery pass of the event outbox.
+type EventDeliverer interface {
+	Pass(ctx context.Context) error
 }
 
 // Manager runs the reconciler while it holds the leader lock.
@@ -76,6 +85,9 @@ func New(d Deps) *Manager {
 	}
 	if d.ApprovalInterval <= 0 {
 		d.ApprovalInterval = 2 * time.Minute
+	}
+	if d.EventsInterval <= 0 {
+		d.EventsInterval = 5 * time.Second
 	}
 	if d.Config.MaxCascadeDeletesPerMinute <= 0 {
 		d.Config.MaxCascadeDeletesPerMinute = 10
@@ -169,6 +181,10 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); m.pollApprovals(lctx) }()
 	}
+	if m.d.Events != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); m.deliverEvents(lctx) }()
+	}
 
 	workers := map[string]*worker{}
 	syncWorkers := func() {
@@ -242,6 +258,24 @@ func (m *Manager) pollApprovals(ctx context.Context) {
 	for {
 		if err := m.d.Approval.Poll(ctx); err != nil && ctx.Err() == nil {
 			m.d.Logger.Error("reconciler: approval poll failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// deliverEvents runs one event pass at the start and then one every
+// EventsInterval, until ctx ends. A pass never runs next to another one: a
+// slow pass makes the ticker drop ticks.
+func (m *Manager) deliverEvents(ctx context.Context) {
+	tick := time.NewTicker(m.d.EventsInterval)
+	defer tick.Stop()
+	for {
+		if err := m.d.Events.Pass(ctx); err != nil && ctx.Err() == nil {
+			m.d.Logger.Error("reconciler: event delivery pass failed", "err", err)
 		}
 		select {
 		case <-ctx.Done():

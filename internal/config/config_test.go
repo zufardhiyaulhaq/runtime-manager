@@ -202,3 +202,77 @@ func TestConfigApprovalGateErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigEventsDefaults(t *testing.T) {
+	approvalEnv(t)
+	c, err := Load(writeFile(t, "{}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Events.Interval != 5*time.Second || len(c.Events.Sinks) != 0 {
+		t.Errorf("events = %+v", c.Events)
+	}
+	if _, err := Load(writeFile(t, "events:\n  interval: 0s\n")); err == nil {
+		t.Error("interval 0 accepted")
+	}
+	if _, err := Load(writeFile(t, "events:\n  sinks:\n  - {name: hook, type: webhook, url: https://h.example.com, secret_env: S, nope: 1}\n")); err == nil {
+		t.Error("unknown sink key accepted")
+	}
+}
+
+func TestConfigEventSinks(t *testing.T) {
+	approvalEnv(t)
+	t.Setenv("HOOK_SECRET", "shh")
+	c, err := Load(writeFile(t, `
+events:
+  interval: 2s
+  sinks:
+  - {name: hook, type: webhook, url: https://hooks.example.com/in/, secret_env: HOOK_SECRET, types: [operation., cluster.onboarded]}
+  - {name: bus, type: private-bus}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Events.Interval != 2*time.Second || len(c.Events.Sinks) != 2 {
+		t.Fatalf("events = %+v", c.Events)
+	}
+	h := c.Events.Sinks[0]
+	if h.Name != "hook" || h.Type != "webhook" || h.URL != "https://hooks.example.com/in" || string(h.Secret) != "shh" ||
+		len(h.Types) != 2 || h.Types[0] != "operation." {
+		t.Errorf("hook = %+v", h)
+	}
+	if b := c.Events.Sinks[1]; b.Name != "bus" || b.Type != "private-bus" || b.Secret != nil {
+		t.Errorf("bus = %+v", b)
+	}
+}
+
+func TestConfigEventSinkErrors(t *testing.T) {
+	approvalEnv(t)
+	t.Setenv("HOOK_SECRET", "shh")
+	ok := "url: https://h.example.com, secret_env: HOOK_SECRET"
+	for name, c := range map[string]struct{ yaml, want string }{
+		"no name":           {"- {type: webhook, " + ok + "}", "name"},
+		"not a DNS label":   {"- {name: Hook_1, type: webhook, " + ok + "}", "Hook_1"},
+		"too long":          {"- {name: " + strings.Repeat("a", 64) + ", type: webhook, " + ok + "}", "DNS label"},
+		"reserved api":      {"- {name: api, type: webhook, " + ok + "}", "reserved"},
+		"reserved builtin":  {"- {name: builtin, type: webhook, " + ok + "}", "reserved"},
+		"reserved inline":   {"- {name: inline, type: webhook, " + ok + "}", "reserved"},
+		"twice":             {"- {name: hook, type: webhook, " + ok + "}\n  - {name: hook, type: webhook, " + ok + "}", "twice"},
+		"no type":           {"- {name: hook, " + ok + "}", "type"},
+		"no url":            {"- {name: hook, type: webhook, secret_env: HOOK_SECRET}", "url"},
+		"ftp url":           {"- {name: hook, type: webhook, url: ftp://h.example.com, secret_env: HOOK_SECRET}", "url"},
+		"url without host":  {"- {name: hook, type: webhook, url: https://, secret_env: HOOK_SECRET}", "url"},
+		"no secret_env":     {"- {name: hook, type: webhook, url: https://h.example.com}", "secret_env"},
+		"unset secret env":  {"- {name: hook, type: webhook, url: https://h.example.com, secret_env: NOT_SET_SECRET}", "NOT_SET_SECRET"},
+		"url on private":    {"- {name: hook, type: private-bus, url: https://h.example.com}", "webhook"},
+		"secret on private": {"- {name: hook, type: private-bus, secret_env: HOOK_SECRET}", "webhook"},
+	} {
+		_, err := Load(writeFile(t, "events:\n  sinks:\n  "+c.yaml+"\n"))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, c.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "shh") {
+			t.Errorf("%s: error holds the secret", name)
+		}
+	}
+}

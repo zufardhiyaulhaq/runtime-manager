@@ -20,6 +20,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/events"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/metrics"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
@@ -61,6 +62,9 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if _, err := byName("approval gate", nil, o.gates, adapter.ApprovalGate.Name); err != nil {
 		return err
 	}
+	if _, _, err := buildSinks(config.Events{}, o.sinks); err != nil {
+		return err
+	}
 	log := o.logger
 	if log == nil {
 		log = slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -74,6 +78,10 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		return err
 	}
 	policy, err := approval.NewPolicy(cfg.Approval.Rules, gates)
+	if err != nil {
+		return err
+	}
+	sinks, filters, err := buildSinks(cfg.Events, o.sinks)
 	if err != nil {
 		return err
 	}
@@ -176,7 +184,11 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 
 	rctx, rcancel := context.WithCancel(context.Background())
 	mgr := reconcile.New(reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: login, NewArgoCD: newArgo,
-		Config: cfg.Reconcile, Metrics: m, Logger: log, Approval: appr, ApprovalInterval: cfg.Approval.PollInterval})
+		Config: cfg.Reconcile, Metrics: m, Logger: log, Approval: appr, ApprovalInterval: cfg.Approval.PollInterval,
+		// The deliverer runs with no sinks too: it marks events fanned out
+		// and deletes old ones, so the outbox does not grow.
+		Events:         &events.Deliverer{Store: st, Sinks: sinks, Filters: filters, Metrics: m, Logger: log},
+		EventsInterval: cfg.Events.Interval})
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	wg.Add(3)
