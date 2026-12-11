@@ -224,3 +224,21 @@ func TestHTTPInventoryEndpointFields(t *testing.T) {
 		t.Errorf("List = %+v, %v", list, err)
 	}
 }
+
+func TestHTTPInventoryErrorHasNoQuery(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
+	t.Cleanup(ts.Close)
+	inv, err := invhttp.New(invhttp.Options{Name: "inv", URL: ts.URL + "/v1?token=SECRET"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []func() error{
+		func() error { _, e := inv.Get(t.Context(), "a"); return e },
+		func() error { _, e := inv.List(t.Context()); return e },
+	} {
+		err := call()
+		if err == nil || strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), ts.URL+"/v1/clusters") {
+			t.Errorf("err = %v, want scheme://host/path and no query", err)
+		}
+	}
+}

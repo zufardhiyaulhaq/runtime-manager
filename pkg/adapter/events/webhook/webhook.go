@@ -22,6 +22,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/internal/hmacsig"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/internal/safeurl"
 )
 
 // Header names of a webhook call.
@@ -49,7 +50,7 @@ type Options struct {
 // Sink sends events to one URL.
 type Sink struct {
 	o   Options
-	url string // redacted, for errors
+	url string // scheme://host/path only, for errors
 }
 
 // New checks the options and makes a sink. Its errors never hold the secret.
@@ -71,14 +72,14 @@ func New(o Options) (*Sink, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}
 	}
-	return &Sink{o: o, url: u.Redacted()}, nil
+	return &Sink{o: o, url: safeurl.Shown(u)}, nil
 }
 
 // Name is the configured name.
 func (s *Sink) Name() string { return s.o.Name }
 
 // Send posts the event. It returns nil only for a 2xx answer. An error names
-// the method, the redacted URL and the status code, never the answer body.
+// the method, the URL (scheme://host/path only) and the status code, never the answer body.
 func (s *Sink) Send(ctx context.Context, e adapter.Event) error {
 	if len(bytes.TrimSpace(e.Data)) == 0 {
 		e.Data = json.RawMessage(`{}`)

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/internal/safeurl"
 )
 
 // Timeout is the limit of one call when Options.Client is nil.
@@ -51,7 +52,7 @@ type Options struct {
 // Provider asks one URL for admin kubeconfigs.
 type Provider struct {
 	o   Options
-	url string // redacted, for errors
+	url string // scheme://host/path only, for errors
 }
 
 // New checks the options and makes a provider. Its errors never hold the
@@ -71,7 +72,7 @@ func New(o Options) (*Provider, error) {
 			CheckRedirect: func(*nethttp.Request, []*nethttp.Request) error { return nethttp.ErrUseLastResponse },
 		}
 	}
-	return &Provider{o: o, url: strings.TrimRight(u.Redacted(), "/")}, nil
+	return &Provider{o: o, url: safeurl.Shown(u)}, nil
 }
 
 // Name is the configured name.
@@ -89,7 +90,7 @@ type requestCluster struct {
 }
 
 // AdminKubeconfig asks the system for the admin kubeconfig of c. An error
-// names the adapter, the method, the redacted URL and the status code, never
+// names the adapter, the method, the URL (scheme://host/path only) and the status code, never
 // the body.
 func (p *Provider) AdminKubeconfig(ctx context.Context, c adapter.ClusterInfo) ([]byte, error) {
 	shown := p.url + "/kubeconfig"

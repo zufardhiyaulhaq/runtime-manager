@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/internal/safeurl"
 )
 
 // Timeout is the limit of one call when Options.Client is nil.
@@ -48,7 +49,7 @@ type Options struct {
 // Inventory reads clusters from one URL.
 type Inventory struct {
 	o   Options
-	url string // redacted, for errors
+	url string // scheme://host/path only, for errors
 }
 
 // New checks the options and makes an inventory. Its errors never hold the
@@ -68,7 +69,7 @@ func New(o Options) (*Inventory, error) {
 			CheckRedirect: func(*nethttp.Request, []*nethttp.Request) error { return nethttp.ErrUseLastResponse },
 		}
 	}
-	return &Inventory{o: o, url: strings.TrimRight(u.Redacted(), "/")}, nil
+	return &Inventory{o: o, url: safeurl.Shown(u)}, nil
 }
 
 // Name is the configured name.
@@ -119,7 +120,7 @@ func (i *Inventory) List(ctx context.Context) ([]adapter.InventoryCluster, error
 }
 
 // do sends a GET and decodes the JSON answer into v. An error names the
-// adapter, the method, the redacted URL and the status code, never the body.
+// adapter, the method, the URL (scheme://host/path only) and the status code, never the body.
 func (i *Inventory) do(ctx context.Context, path string, v any) error {
 	shown := i.url + "/clusters"
 	if strings.HasPrefix(path, "/clusters/") {

@@ -213,3 +213,16 @@ func TestAccessHTTPNew(t *testing.T) {
 		t.Errorf("p = %v, err = %v", p, err)
 	}
 }
+
+func TestAccessHTTPErrorHasNoQuery(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
+	t.Cleanup(ts.Close)
+	p, err := acchttp.New(acchttp.Options{Name: "kms", URL: ts.URL + "/v1?token=SECRET"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.AdminKubeconfig(t.Context(), adapter.ClusterInfo{Name: "c1"})
+	if err == nil || strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), ts.URL+"/v1/kubeconfig") {
+		t.Errorf("err = %v, want scheme://host/path and no query", err)
+	}
+}

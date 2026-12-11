@@ -239,3 +239,16 @@ func TestWebhookNewChecksOptions(t *testing.T) {
 		t.Fatalf("New = %v, %v", s, err)
 	}
 }
+
+func TestWebhookErrorHasNoQuery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	t.Cleanup(srv.Close)
+	s, err := webhook.New(webhook.Options{Name: "hook", URL: srv.URL + "/events?token=SECRET", Secret: secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.Send(context.Background(), event())
+	if err == nil || strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), srv.URL+"/events") {
+		t.Errorf("err = %v, want scheme://host/path and no query", err)
+	}
+}
