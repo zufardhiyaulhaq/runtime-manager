@@ -184,7 +184,11 @@ func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getOperation(w http.ResponseWriter, r *http.Request) {
-	o, err := s.d.Store.GetOperation(r.Context(), r.PathValue("id"))
+	id, ok := opID(w, r)
+	if !ok {
+		return
+	}
+	o, err := s.d.Store.GetOperation(r.Context(), id)
 	if err != nil {
 		s.storeErr(w, r, err)
 		return

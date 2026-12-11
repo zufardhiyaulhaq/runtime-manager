@@ -6,10 +6,22 @@ import (
 	"net/http"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
 // maxCallbackBody is the largest approval callback body.
 const maxCallbackBody = 64 << 10
+
+// opID returns the operation id of the path. An id that is not a UUID gets
+// 404 at once, with no database query.
+func opID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := r.PathValue("id")
+	if !store.ValidOperationID(id) {
+		WriteProblem(w, http.StatusNotFound, "", "operation not found")
+		return "", false
+	}
+	return id, true
+}
 
 // cancelOperation ends a WAITING_APPROVAL Operation CANCELLED. The route
 // needs read; the approval service checks the role of the original write.
@@ -18,7 +30,11 @@ func (s *Server) cancelOperation(w http.ResponseWriter, r *http.Request) {
 		WriteProblem(w, http.StatusNotImplemented, "", "approval is not set up on this server")
 		return
 	}
-	op, err := s.d.Approval.Cancel(r.Context(), PrincipalFrom(r.Context()), r.PathValue("id"))
+	id, ok := opID(w, r)
+	if !ok {
+		return
+	}
+	op, err := s.d.Approval.Cancel(r.Context(), PrincipalFrom(r.Context()), id)
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, op)
@@ -41,6 +57,10 @@ func (s *Server) approvalCallback(w http.ResponseWriter, r *http.Request) {
 		WriteProblem(w, http.StatusNotImplemented, "", "approval is not set up on this server")
 		return
 	}
+	id, ok := opID(w, r)
+	if !ok {
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCallbackBody))
 	if err != nil {
 		var tooBig *http.MaxBytesError
@@ -51,7 +71,7 @@ func (s *Server) approvalCallback(w http.ResponseWriter, r *http.Request) {
 		WriteProblem(w, http.StatusBadRequest, "", "could not read the callback body")
 		return
 	}
-	err = s.d.Approval.Callback(r.Context(), r.PathValue("id"), r.Header, body)
+	err = s.d.Approval.Callback(r.Context(), id, r.Header, body)
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)

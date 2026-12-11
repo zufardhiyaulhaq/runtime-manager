@@ -89,12 +89,38 @@ func (t *Tx) SupersedeWaitingClusterOperations(cluster, kind, namespace string) 
 // that goes on.
 func (t *Tx) SupersedeOthers(cluster, instance, keep string) error {
 	return t.Exec(`UPDATE operations SET state = 'SUPERSEDED', message = 'a newer change replaced it', finished_at = now(), updated_at = now()
-		WHERE cluster = $1 AND instance = $2 AND state IN ('RUNNING', 'WAITING_APPROVAL') AND id::text <> $3`, cluster, instance, keep)
+		WHERE cluster = $1 AND instance = $2 AND state IN ('RUNNING', 'WAITING_APPROVAL') AND id IS DISTINCT FROM NULLIF($3, '')::uuid`, cluster, instance, keep)
+}
+
+// ValidOperationID reports whether id is a UUID in the 8-4-4-4-12 hex form.
+// Every lookup by id checks it first, so a malformed id never reaches the
+// database: it is ErrNotFound (or "not updated") at once.
+func ValidOperationID(id string) bool {
+	if len(id) != 36 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // GetOperation reads one operation; a malformed id is ErrNotFound.
 func (s *Store) GetOperation(ctx context.Context, id string) (Operation, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+opCols+` FROM operations WHERE id::text = $1`, id)
+	if !ValidOperationID(id) {
+		return Operation{}, ErrNotFound
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+opCols+` FROM operations WHERE id = $1::uuid`, id)
 	return one[Operation](rows, err)
 }
 
@@ -144,18 +170,27 @@ func (s *Store) ListOperations(ctx context.Context, f OperationFilter, p Page) (
 
 // FinishOperation sets a final state and message.
 func (s *Store) FinishOperation(ctx context.Context, id, state, msg string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE operations SET state = $2, message = $3, finished_at = now(), updated_at = now() WHERE id::text = $1 AND state = 'RUNNING'`, id, state, msg)
+	if !ValidOperationID(id) {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE operations SET state = $2, message = $3, finished_at = now(), updated_at = now() WHERE id = $1::uuid AND state = 'RUNNING'`, id, state, msg)
 	return err
 }
 
 // FinishOperation sets a final state and message inside the transaction.
 func (t *Tx) FinishOperation(id, state, msg string) error {
-	return t.Exec(`UPDATE operations SET state = $2, message = $3, finished_at = now(), updated_at = now() WHERE id::text = $1 AND state = 'RUNNING'`, id, state, msg)
+	if !ValidOperationID(id) {
+		return nil
+	}
+	return t.Exec(`UPDATE operations SET state = $2, message = $3, finished_at = now(), updated_at = now() WHERE id = $1::uuid AND state = 'RUNNING'`, id, state, msg)
 }
 
 // SetOperationMessage updates a running operation's message.
 func (s *Store) SetOperationMessage(ctx context.Context, id, msg string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE operations SET message = $2, updated_at = now() WHERE id::text = $1 AND state = 'RUNNING' AND message <> $2`, id, msg)
+	if !ValidOperationID(id) {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE operations SET message = $2, updated_at = now() WHERE id = $1::uuid AND state = 'RUNNING' AND message <> $2`, id, msg)
 	return err
 }
 
@@ -225,7 +260,10 @@ func (t *Tx) FinishWaitingClusterOperations(cluster, kind, state, msg string) er
 
 // GetOperationForUpdate reads and locks an operation row.
 func (t *Tx) GetOperationForUpdate(id string) (Operation, error) {
-	rows, err := t.tx.Query(t.ctx, `SELECT `+opCols+` FROM operations WHERE id::text = $1 FOR UPDATE`, id)
+	if !ValidOperationID(id) {
+		return Operation{}, ErrNotFound
+	}
+	rows, err := t.tx.Query(t.ctx, `SELECT `+opCols+` FROM operations WHERE id = $1::uuid FOR UPDATE`, id)
 	return one[Operation](rows, err)
 }
 
@@ -233,24 +271,33 @@ func (t *Tx) GetOperationForUpdate(id string) (Operation, error) {
 // and sets its target generation and start time. It returns false when the
 // operation was not waiting, so only one decision wins.
 func (t *Tx) StartWaitingOperation(id string, targetGen int64) (bool, error) {
+	if !ValidOperationID(id) {
+		return false, nil
+	}
 	tag, err := t.tx.Exec(t.ctx, `UPDATE operations SET state = 'RUNNING', target_generation = $2, started_at = now(), updated_at = now()
-		WHERE id::text = $1 AND state = 'WAITING_APPROVAL'`, id, targetGen)
+		WHERE id = $1::uuid AND state = 'WAITING_APPROVAL'`, id, targetGen)
 	return tag.RowsAffected() == 1, err
 }
 
 // FinishWaitingOperation ends an operation that is still WAITING_APPROVAL.
 // It returns false when the operation was not waiting.
 func (t *Tx) FinishWaitingOperation(id, state, msg string) (bool, error) {
+	if !ValidOperationID(id) {
+		return false, nil
+	}
 	tag, err := t.tx.Exec(t.ctx, `UPDATE operations SET state = $2, message = $3, finished_at = now(), updated_at = now()
-		WHERE id::text = $1 AND state = 'WAITING_APPROVAL'`, id, state, msg)
+		WHERE id = $1::uuid AND state = 'WAITING_APPROVAL'`, id, state, msg)
 	return tag.RowsAffected() == 1, err
 }
 
 // FinishWaitingOperation ends an operation that is still WAITING_APPROVAL.
 // It returns false when the operation was not waiting.
 func (s *Store) FinishWaitingOperation(ctx context.Context, id, state, msg string) (bool, error) {
+	if !ValidOperationID(id) {
+		return false, nil
+	}
 	tag, err := s.pool.Exec(ctx, `UPDATE operations SET state = $2, message = $3, finished_at = now(), updated_at = now()
-		WHERE id::text = $1 AND state = 'WAITING_APPROVAL'`, id, state, msg)
+		WHERE id = $1::uuid AND state = 'WAITING_APPROVAL'`, id, state, msg)
 	return tag.RowsAffected() == 1, err
 }
 
@@ -267,7 +314,10 @@ func (s *Store) WaitingOperations(ctx context.Context) ([]Operation, error) {
 // operation. It never replaces a ref that is already set. It returns false
 // when the operation already has a ref or is not waiting.
 func (s *Store) SetOperationGateRef(ctx context.Context, id, ref string) (bool, error) {
+	if !ValidOperationID(id) {
+		return false, nil
+	}
 	tag, err := s.pool.Exec(ctx, `UPDATE operations SET gate_ref = $2, updated_at = now()
-		WHERE id::text = $1 AND gate_ref = '' AND state = 'WAITING_APPROVAL'`, id, ref)
+		WHERE id = $1::uuid AND gate_ref = '' AND state = 'WAITING_APPROVAL'`, id, ref)
 	return tag.RowsAffected() == 1, err
 }

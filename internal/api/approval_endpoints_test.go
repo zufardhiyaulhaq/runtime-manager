@@ -200,3 +200,24 @@ func TestPollerRunsOnLeader(t *testing.T) {
 		t.Errorf("gate requests = %d, want 1", n)
 	}
 }
+
+// TestMalformedOperationID404 checks that an operation id that is not a UUID
+// is 404 on the callback, :cancel and GET, without any database query: the
+// schema is dropped first, so a query would fail with 500 or 503.
+func TestMalformedOperationID404(t *testing.T) {
+	h := newHarness(t)
+	if err := h.store.DropSchema(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"x", "not-a-uuid", "00000000-0000-4000-8000-00000000000z", strings.Repeat("a", 64)} {
+		if r := h.callback(id, decisionBody("ref-1", "approved"), true, time.Now()); r.Code != 404 {
+			t.Errorf("callback %q: %d %s", id, r.Code, r.Body)
+		}
+		if r := h.as("ops-token", "POST", "/v1/operations/"+id+":cancel", nil); r.Code != 404 {
+			t.Errorf("cancel %q: %d %s", id, r.Code, r.Body)
+		}
+		if r := h.do("GET", "/v1/operations/"+id, nil); r.Code != 404 {
+			t.Errorf("get %q: %d %s", id, r.Code, r.Body)
+		}
+	}
+}
