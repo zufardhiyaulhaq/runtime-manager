@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -273,5 +274,26 @@ func TestPutKeepsReleaseName(t *testing.T) {
 	eventually(t, 5*time.Second, "c1-a Application", func() bool { _, ok := h.argo.Apps()["c1-a"]; return ok })
 	if rn := h.argo.Apps()["c1-a"].Spec.Source.Helm.ReleaseName; rn != "legacy" {
 		t.Errorf("Application releaseName = %q", rn)
+	}
+}
+
+// TestImportReleaseNameWithDots: Helm takes dot-separated DNS labels of at
+// most 53 characters as a release name.
+func TestImportReleaseNameWithDots(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	for i, ok := range []string{"foo.bar", "a.b-c.d0", strings.Repeat("a", 26) + "." + strings.Repeat("b", 26)} {
+		b := importBody()
+		b["release_name"] = ok
+		if r := importInst(h, "admin-token", "ok"+strconv.Itoa(i), b); r.Code != 201 || r.json(t)["release_name"] != ok {
+			t.Errorf("%q: %d %s", ok, r.Code, r.Body)
+		}
+	}
+	for _, bad := range []string{"foo..bar", ".foo", "foo.", "Foo", "foo.-bar", "foo-.bar", "foo_bar", strings.Repeat("a", 27) + "." + strings.Repeat("b", 26)} {
+		b := importBody()
+		b["release_name"] = bad
+		if r := importInst(h, "admin-token", "bad", b); r.Code != 422 {
+			t.Errorf("%q: %d %s", bad, r.Code, r.Body)
+		}
 	}
 }

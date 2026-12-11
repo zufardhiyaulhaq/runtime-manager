@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
@@ -24,6 +25,10 @@ type ImportRequest struct {
 
 // maxReleaseName is Helm's limit on a release name.
 const maxReleaseName = 53
+
+// releaseName is Helm's release name rule: lowercase DNS labels separated by
+// dots. Each label starts and ends with a letter or digit.
+var releaseName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 
 // Import writes an IMPORTED, desired row for an addon another tool
 // installed. It creates no Operation and no Application: the reconciler
@@ -132,8 +137,8 @@ func (s *Service) importRules(ctx context.Context, cluster, name string, req *Im
 	if req.ReleaseName == "" {
 		req.ReleaseName = name
 	}
-	if len(req.ReleaseName) > maxReleaseName || !dnsLabel.MatchString(req.ReleaseName) {
-		return fail(http.StatusUnprocessableEntity, "release name %q must be a lowercase DNS label of at most %d characters", req.ReleaseName, maxReleaseName)
+	if len(req.ReleaseName) > maxReleaseName || !releaseName.MatchString(req.ReleaseName) {
+		return fail(http.StatusUnprocessableEntity, "release name %q must be lowercase DNS labels separated by dots, at most %d characters", req.ReleaseName, maxReleaseName)
 	}
 	return nil
 }

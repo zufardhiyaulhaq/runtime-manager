@@ -937,7 +937,7 @@ components:
         addon: {type: string, description: A catalog addon}
         version: {type: string, description: The version that is installed; it need not be in the catalog}
         namespace: {type: string}
-        release_name: {type: string, description: 'The Helm release name the other tool used; defaults to the instance name'}
+        release_name: {type: string, description: 'The Helm release name the other tool used; defaults to the instance name. Lowercase DNS labels separated by dots, at most 53 characters'}
         values: {$ref: '#/components/schemas/Values'}
     InstanceAdopt:
       type: object
