@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -36,12 +37,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/db"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/server"
 )
 
@@ -60,6 +63,9 @@ const (
 
 // gateSecret signs the approval callbacks of gateName.
 var gateSecret = []byte("e2e-gate-secret")
+
+// dbKey is RUNTIME_MANAGER_DB_KEY, so the test can read the credentials table.
+var dbKey = bytes.Repeat([]byte{7}, 32)
 
 var bg = context.Background()
 
@@ -430,7 +436,309 @@ func (a *argo) logApp(name, project string) {
 	}
 }
 
-func startServer(t *testing.T, env map[string]string, gateURL string) *client {
+// M4a names: the http inventory, the http access provider, the webhook sink
+// and the git catalog source of the e2e config.
+const (
+	invName    = "e2e-inv"
+	accessName = "e2e-access"
+	sinkName   = "e2e-hook"
+	gitSource  = "e2e-git"
+	// gitAddon is the addon the git catalog holds. No other subtest uses it.
+	gitAddon = "podinfo-git"
+)
+
+// Secrets of the M4a test servers. The server reads them from env vars.
+var (
+	invToken    = "e2e-inventory-token"
+	accessToken = "e2e-access-token"
+	hookSecret  = []byte("e2e-hook-secret")
+)
+
+// hookEvent is one event the webhook receiver took.
+type hookEvent struct {
+	ID      string `json:"id"`
+	Type    string `json:"type"`
+	Subject struct {
+		Kind string `json:"kind"`
+		Key  string `json:"key"`
+	} `json:"subject"`
+	Data map[string]any `json:"data"`
+}
+
+// hook is a webhook receiver. It checks every call as the README tells a
+// receiver to: the signature over "<timestamp>.<body>" with the sink secret,
+// a timestamp near the clock, and headers that match the body. A call that
+// fails a check is refused and recorded in bad.
+type hook struct {
+	mu     sync.Mutex
+	events []hookEvent
+	bodies [][]byte
+	calls  int
+	bad    []string
+}
+
+func (h *hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls++
+	refuse := func(why string) {
+		h.bad = append(h.bad, why)
+		http.Error(w, why, http.StatusUnauthorized)
+	}
+	ts := r.Header.Get("X-Event-Timestamp")
+	mac := hmac.New(sha256.New, hookSecret)
+	mac.Write([]byte(ts + "."))
+	mac.Write(body)
+	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(want), []byte(r.Header.Get("X-Event-Signature"))) {
+		refuse("bad signature on event " + r.Header.Get("X-Event-Id"))
+		return
+	}
+	sec, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil || time.Since(time.Unix(sec, 0)).Abs() > 5*time.Minute {
+		refuse("bad timestamp " + ts)
+		return
+	}
+	var ev hookEvent
+	if err := json.Unmarshal(body, &ev); err != nil {
+		refuse("body is not JSON: " + err.Error())
+		return
+	}
+	if ev.ID == "" || ev.ID != r.Header.Get("X-Event-Id") || ev.Type != r.Header.Get("X-Event-Type") {
+		refuse(fmt.Sprintf("headers %s/%s do not match the body %s/%s", r.Header.Get("X-Event-Id"), r.Header.Get("X-Event-Type"), ev.ID, ev.Type))
+		return
+	}
+	h.events = append(h.events, ev)
+	h.bodies = append(h.bodies, body)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// has reports whether the receiver took an event of type typ about key.
+func (h *hook) has(typ, key string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, e := range h.events {
+		if e.Type == typ && e.Subject.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// inventory is a fake http inventory: GET /clusters and GET /clusters/<name>.
+type inventory struct {
+	mu       sync.Mutex
+	clusters map[string]map[string]any
+	bad      []string
+}
+
+func (v *inventory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer "+invToken {
+		v.bad = append(v.bad, "no or wrong bearer token on "+r.Method+" "+r.URL.Path)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/clusters":
+		list := []map[string]any{}
+		for _, c := range v.clusters {
+			list = append(list, c)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"clusters": list})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/clusters/"):
+		c, ok := v.clusters[strings.TrimPrefix(r.URL.Path, "/clusters/")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(c)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// set serves cluster c with these labels from now on.
+func (v *inventory) set(name string, labels map[string]string, endpoint map[string]any) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.clusters[name] = map[string]any{"name": name, "env": "test", "provider": "kind", "labels": labels, "endpoint": endpoint}
+}
+
+// access is a fake http access provider: POST /kubeconfig answers the admin
+// kubeconfig of target 1 and 404 for any other cluster.
+type access struct {
+	mu         sync.Mutex
+	kubeconfig []byte
+	requests   []map[string]any
+	bad        []string
+}
+
+func (a *access) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer "+accessToken {
+		a.bad = append(a.bad, "no or wrong bearer token on "+r.Method+" "+r.URL.Path)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost || r.URL.Path != "/kubeconfig" {
+		http.NotFound(w, r)
+		return
+	}
+	var body struct {
+		Cluster map[string]any `json:"cluster"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	a.requests = append(a.requests, body.Cluster)
+	if body.Cluster["name"] != t1 {
+		http.NotFound(w, r)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"kubeconfig": base64.StdEncoding.EncodeToString(a.kubeconfig)})
+}
+
+// gitRepo is the file:// repository of the git catalog source.
+type gitRepo struct {
+	t   *testing.T
+	dir string
+}
+
+func (g *gitRepo) run(args ...string) string {
+	g.t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=rm-e2e", "-c", "user.email=rm-e2e@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = g.dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		g.t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// commit writes files (path -> content; "" deletes the file), commits them
+// and returns the new revision.
+func (g *gitRepo) commit(msg string, files map[string]string) string {
+	g.t.Helper()
+	for p, content := range files {
+		full := filepath.Join(g.dir, filepath.FromSlash(p))
+		if content == "" {
+			if err := os.Remove(full); err != nil {
+				g.t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			g.t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	g.run("add", "-A")
+	g.run("commit", "-q", "-m", msg)
+	return g.run("rev-parse", "HEAD")
+}
+
+// kubeconfigSecrets lists the forms a kubeconfig's secrets could take in a
+// stored value or a JSON row: the whole file, its base64, and the client key
+// as base64 and as PEM lines (JSON escapes the line breaks of a PEM).
+func kubeconfigSecrets(t *testing.T, kubeconfig []byte) [][]byte {
+	t.Helper()
+	cfg, err := clientcmd.Load(kubeconfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := [][]byte{kubeconfig, []byte(base64.StdEncoding.EncodeToString(kubeconfig))}
+	for _, u := range cfg.AuthInfos {
+		if len(u.ClientKeyData) == 0 && u.Token == "" {
+			t.Fatal("the kubeconfig has no client key or token to look for")
+		}
+		if u.Token != "" {
+			out = append(out, []byte(u.Token))
+		}
+		if len(u.ClientKeyData) > 0 {
+			out = append(out, []byte(base64.StdEncoding.EncodeToString(u.ClientKeyData)))
+			for _, line := range strings.Split(string(u.ClientKeyData), "\n") {
+				if len(line) >= 40 && !strings.HasPrefix(line, "-----") {
+					out = append(out, []byte(line))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// kubeconfigLeaks lists the credentials rows (decrypted) and audit rows that
+// hold any of secrets.
+func kubeconfigLeaks(t *testing.T, dbURL string, secrets [][]byte) []string {
+	t.Helper()
+	pool, err := pgxpool.New(bg, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	creds, err := db.New(pool, dbKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds := func(v []byte) bool {
+		for _, s := range secrets {
+			if bytes.Contains(v, s) {
+				return true
+			}
+		}
+		return false
+	}
+	rows, err := pool.Query(bg, `SELECT ref FROM credentials ORDER BY ref`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, ref := range refs {
+		v, err := creds.Get(bg, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if holds(v) {
+			out = append(out, "credentials "+ref)
+		}
+	}
+	rows, err = pool.Query(bg, `SELECT id, concat_ws(' ', actor, action, object_kind, object_key, before::text, after::text) FROM audit_log ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type audit struct {
+		ID   int64
+		Text string
+	}
+	audits, err := pgx.CollectRows(rows, pgx.RowToStructByPos[audit])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range audits {
+		if holds([]byte(a.Text)) {
+			out = append(out, fmt.Sprintf("audit_log row %d", a.ID))
+		}
+	}
+	t.Logf("checked %d credentials rows %v and %d audit rows", len(refs), refs, len(audits))
+	return out
+}
+
+// integrations are the URLs of the test servers the config points at.
+type integrations struct {
+	gate, inventory, access, hook, catalog string
+}
+
+func startServer(t *testing.T, env map[string]string, urls integrations) *client {
 	t.Helper()
 	conn, err := pgx.Connect(bg, env["E2E_DATABASE_URL"])
 	if err != nil {
@@ -441,13 +749,18 @@ func startServer(t *testing.T, env map[string]string, gateURL string) *client {
 	}
 	conn.Close(bg)
 	t.Setenv("DATABASE_URL", env["E2E_DATABASE_URL"])
-	t.Setenv("RUNTIME_MANAGER_DB_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	t.Setenv("RUNTIME_MANAGER_DB_KEY", base64.StdEncoding.EncodeToString(dbKey))
 	t.Setenv("E2E_ADMIN_TOKEN", "e2e-admin")
 	t.Setenv("E2E_GATE_SECRET", string(gateSecret))
+	t.Setenv("E2E_INVENTORY_TOKEN", invToken)
+	t.Setenv("E2E_ACCESS_TOKEN", accessToken)
+	t.Setenv("E2E_HOOK_SECRET", string(hookSecret))
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
 	// credential_refresh is short so TestE2ERenewCA sees the refresh quickly.
 	// The test calls the approval callback itself, so callback_base_url is
-	// empty.
+	// empty. The inventory is read every 3s and events are sent every 1s, so
+	// the M4a subtests wait seconds, not minutes. The catalog source syncs
+	// only at start and on :sync (interval 1h), so the test shows :sync works.
 	yaml := fmt.Sprintf(`reconcile:
   interval: 2s
   operation_timeout: 5m
@@ -468,7 +781,18 @@ auth:
   - {name: e2e, token_env: E2E_ADMIN_TOKEN, groups: [admins]}
   roles:
     admin: [admins]
-`, pollInterval, gateName, gateURL, gateName, env["E2E_ARGOCD_KUBECONFIG"], secretNS)
+events:
+  interval: 1s
+  sinks:
+  - {name: %s, type: webhook, url: %q, secret_env: E2E_HOOK_SECRET}
+inventories:
+- {name: %s, type: http, url: %q, token_env: E2E_INVENTORY_TOKEN, interval: 3s}
+access_providers:
+- {name: %s, type: http, url: %q, token_env: E2E_ACCESS_TOKEN}
+catalog_sources:
+- {name: %s, type: git, url: %q, branch: main, interval: 1h}
+`, pollInterval, gateName, urls.gate, gateName, env["E2E_ARGOCD_KUBECONFIG"], secretNS,
+		sinkName, urls.hook, invName, urls.inventory, accessName, urls.access, gitSource, urls.catalog)
 	if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +881,28 @@ func TestE2E(t *testing.T) {
 	gw := newGate()
 	gateSrv := httptest.NewServer(gw)
 	t.Cleanup(gateSrv.Close)
-	c := startServer(t, env, gateSrv.URL+"/gate")
+	// M4a: the http inventory, the http access provider, the webhook
+	// receiver and the git catalog. The receiver gets every event from the
+	// start; TestE2EWebhookEvents reads what it got.
+	inv := &inventory{clusters: map[string]map[string]any{}}
+	kc1, err := os.ReadFile(env["E2E_TARGET1_KUBECONFIG"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	kc1Secrets := kubeconfigSecrets(t, kc1)
+	acc := &access{kubeconfig: kc1}
+	hk := &hook{}
+	var srvURLs []string
+	for _, h := range []http.Handler{inv, acc, hk} {
+		s := httptest.NewServer(h)
+		t.Cleanup(s.Close)
+		srvURLs = append(srvURLs, s.URL)
+	}
+	// The repo starts with no commit, so the sync at start fails ("branch
+	// not found") and changes nothing; TestE2EGitCatalog fills it.
+	repo := &gitRepo{t: t, dir: t.TempDir()}
+	repo.run("init", "-q", "-b", "main")
+	c := startServer(t, env, integrations{gate: gateSrv.URL + "/gate", inventory: srvURLs[0], access: srvURLs[1], hook: srvURLs[2], catalog: "file://" + repo.dir})
 	k1 := kubeClient(t, env["E2E_TARGET1_KUBECONFIG"])
 	k2 := kubeClient(t, env["E2E_TARGET2_KUBECONFIG"])
 	kArgo := kubeClient(t, env["E2E_ARGOCD_KUBECONFIG"])
@@ -1182,6 +1527,137 @@ func TestE2E(t *testing.T) {
 		waitFor(t, 2*time.Minute, stray+" gone from ArgoCD", func() bool { return ad.app(stray) == nil })
 		waitFor(t, time.Minute, stray+" gone from /v1/orphans", func() bool { return listed() == nil })
 	})
+	// M4a: the git catalog. It runs here because it installs on target 1,
+	// which is READY until TestE2EOffboardUninstall. That offboard uninstalls
+	// this instance with the others.
+	gitApp := t1 + "-" + gitAddon
+	gitInst := clusterPath(t1) + "/instances/" + gitAddon
+	var gitInstallOp string
+	ok = ok && t.Run("TestE2EGitCatalog", func(t *testing.T) {
+		use(t)
+		old, nu := env["E2E_CHART_OLD"], env["E2E_CHART_NEW"]
+		const overlayMsg = "set-by-git-overlay"
+		dir := "addons/" + gitAddon + "/"
+		version := func(v, status string) string {
+			return fmt.Sprintf("artifact: {repo_url: %q, chart: %q, target_revision: %q}\nstatus: %s\n", env["E2E_CHART_REPO"], env["E2E_CHART_NAME"], v, status)
+		}
+		// syncTo calls :sync with no token and a body, as a git webhook
+		// does, then waits until the source reports rev with no error.
+		syncTo := func(rev string) {
+			t.Helper()
+			resp, err := http.Post(c.url+"/v1/catalog-sources/"+gitSource+":sync", "application/json", strings.NewReader(`{"ref": "refs/heads/main"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusAccepted {
+				t.Fatalf(":sync = %d, want 202", resp.StatusCode)
+			}
+			var st map[string]any
+			waitFor(t, 2*time.Minute, gitSource+" at revision "+rev, func() bool {
+				m, _ := c.must(200, "GET", "/v1/catalog-sources", nil)
+				items, _ := m["items"].([]any)
+				for _, it := range items {
+					if s, _ := it.(map[string]any); s["name"] == gitSource {
+						st = s
+						return s["revision"] == rev
+					}
+				}
+				return false
+			})
+			if errs, _ := st["errors"].(map[string]any); st["error"] != "" || len(errs) != 0 || st["type"] != "git" {
+				t.Fatalf("%s after the sync = %v", gitSource, st)
+			}
+		}
+		versionStatus := func(v string) any {
+			t.Helper()
+			m, _ := c.must(200, "GET", "/v1/addons/"+gitAddon+"/versions/"+v, nil)
+			return m["status"]
+		}
+		gitDeployment := func() (image string) {
+			l, err := k1.AppsV1().Deployments(gitAddon).List(bg, metav1.ListOptions{})
+			if err != nil || len(l.Items) != 1 {
+				return ""
+			}
+			return l.Items[0].Spec.Template.Spec.Containers[0].Image
+		}
+
+		if code, _, _ := c.call("POST", "/v1/catalog-sources/no-such-source:sync", nil); code != http.StatusNotFound {
+			t.Fatalf(":sync of an unknown source = %d, want 404", code)
+		}
+		// 1. The addon with CHART_OLD as the default version.
+		syncTo(repo.commit("add "+gitAddon, map[string]string{
+			dir + "addon.yaml":                "category: demo\ntarget_namespace: " + gitAddon + "\n",
+			dir + "versions/" + old + ".yaml": version(old, "default"),
+		}))
+		if a, _ := c.must(200, "GET", "/v1/addons/"+gitAddon, nil); a["source"] != gitSource {
+			t.Fatalf("addon %s = %v, want source %s", gitAddon, a, gitSource)
+		}
+		code, m, _ := c.call("POST", "/v1/addons/"+gitAddon+"/versions", map[string]any{"version": nu, "artifact": art(nu)})
+		if code != http.StatusConflict || !strings.Contains(fmt.Sprint(m["detail"]), "owned by catalog source "+gitSource) {
+			t.Fatalf("API write to a git addon = %d %v, want 409 naming %s", code, m, gitSource)
+		}
+		// 2. Install on target 1 with no version: the default from git.
+		m, _ = c.must(201, "PUT", gitInst, map[string]any{"addon": gitAddon})
+		gitInstallOp = opID(m)
+		c.succeeds(gitInstallOp, 6*time.Minute, "install of the git addon")
+		if rev := appRevision(gitApp); rev != old {
+			t.Fatalf("%s targetRevision = %s, want %s", gitApp, rev, old)
+		}
+		waitFor(t, 3*time.Minute, gitAddon+" Deployment on "+t1+" at "+old, func() bool { return strings.HasSuffix(gitDeployment(), ":"+old) })
+		// 3. CHART_NEW becomes the default, and an overlay for env=test.
+		syncTo(repo.commit("default "+nu+" and an overlay", map[string]string{
+			dir + "versions/" + old + ".yaml": version(old, "available"),
+			dir + "versions/" + nu + ".yaml":  version(nu, "default"),
+			dir + "overlays/e2e.yaml":         "selector: env=test\npriority: 10\nvalues: {ui: {message: " + overlayMsg + "}}\n",
+		}))
+		if s := versionStatus(nu); s != "default" {
+			t.Fatalf("version %s status = %v, want default", nu, s)
+		}
+		m, _ = c.must(200, "PUT", gitInst, map[string]any{"addon": gitAddon, "version": nu}, "If-Match", c.etag(gitInst))
+		c.succeeds(opID(m), 6*time.Minute, "update of the git addon to "+nu)
+		src, _ := appSpec(gitApp)["source"].(map[string]any)
+		helm, _ := src["helm"].(map[string]any)
+		vals, _ := helm["valuesObject"].(map[string]any)
+		ui, _ := vals["ui"].(map[string]any)
+		if src["targetRevision"] != nu || ui["message"] != overlayMsg {
+			t.Fatalf("%s source = %v, want targetRevision %s and ui.message %s from the overlay", gitApp, src, nu, overlayMsg)
+		}
+		waitFor(t, 3*time.Minute, gitAddon+" Deployment on "+t1+" at "+nu, func() bool { return strings.HasSuffix(gitDeployment(), ":"+nu) })
+		// 4. CHART_OLD is deleted from git: it becomes missing, and nothing
+		// is uninstalled.
+		syncTo(repo.commit("remove "+old, map[string]string{dir + "versions/" + old + ".yaml": ""}))
+		if s := versionStatus(old); s != "missing" {
+			t.Fatalf("version %s status after its file was deleted = %v, want missing", old, s)
+		}
+		until := time.Now().Add(10 * time.Second) // a few reconcile passes (interval 2s)
+		for time.Now().Before(until) {
+			if ad.app(gitApp) == nil {
+				t.Fatalf("Application %s was deleted after a catalog sync", gitApp)
+			}
+			time.Sleep(2 * time.Second)
+		}
+		if row, _ := c.must(200, "GET", gitInst, nil); row["version"] != nu || row["desired"] != true {
+			t.Fatalf("instance after the sync = %v", row)
+		}
+		if rev := appRevision(gitApp); rev != nu {
+			t.Fatalf("%s targetRevision after the sync = %s, want %s", gitApp, rev, nu)
+		}
+		if img := gitDeployment(); !strings.HasSuffix(img, ":"+nu) {
+			t.Fatalf("%s Deployment after the sync has image %q", gitAddon, img)
+		}
+		au, _ := c.must(200, "GET", "/v1/audit?object=catalog_source/"+gitSource, nil)
+		items, _ := au["items"].([]any)
+		syncs := 0
+		for _, it := range items {
+			if e, _ := it.(map[string]any); e["action"] == "sync" && e["actor"] == "catalog:"+gitSource {
+				syncs++
+			}
+		}
+		if syncs != 3 {
+			t.Fatalf("%d sync audit rows for %s, want 3 (one per commit): %v", syncs, gitSource, items)
+		}
+	})
 	ok = ok && t.Run("TestE2EDrainAndOffboard", func(t *testing.T) {
 		use(t)
 		m, _ := c.must(200, "PATCH", "/v1/argocd-instances/a1", map[string]any{"status": "draining"}, "If-Match", c.etag("/v1/argocd-instances/a1"))
@@ -1269,6 +1745,173 @@ func TestE2E(t *testing.T) {
 		d, err := k2.AppsV1().Deployments("podinfo").Get(bg, "podinfo", metav1.GetOptions{})
 		if err != nil || d.DeletionTimestamp != nil {
 			t.Fatalf("podinfo Deployment on %s after the orphan offboard: %v err %v", t2, d, err)
+		}
+	})
+	// M4a: the inventory and the http access provider onboard the 2 targets
+	// again, so they run after the M2 offboards, as
+	// TestE2EReonboardProvidedToken does. A cluster with another name at the
+	// same server would be refused (the server is taken). Each one offboards
+	// its cluster at the end, so TestE2EDeleteArgoCD still finds every
+	// cluster OFFBOARDED. Their labels do not match env=test, so the podinfo
+	// addon is not installed again.
+	ok = ok && t.Run("TestE2EInventoryOnboard", func(t *testing.T) {
+		use(t)
+		kc, err := clientcmd.LoadFromFile(env["E2E_TARGET2_KUBECONFIG"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ca []byte
+		for _, cl := range kc.Clusters {
+			ca = cl.CertificateAuthorityData
+		}
+		if len(ca) == 0 || len(kc.Clusters) != 1 {
+			t.Fatalf("no single cluster CA in %s", env["E2E_TARGET2_KUBECONFIG"])
+		}
+		endpoint := map[string]any{"server": ep2, "ca_data": base64.StdEncoding.EncodeToString(ca)}
+		inv.set(t2, map[string]string{"team": "e2e", "tier": "one"}, endpoint)
+		sec, err := kArgo.CoreV1().Secrets(secretNS).Get(bg, "target2-login", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, key := splitPEM(sec.Data["client.pem"])
+		spec := map[string]any{"name": t2, "inventory": invName, "argocd_instance": "a1",
+			"auth": map[string]any{"strategy": "client-cert", "material": map[string]any{
+				"cert_data": base64.StdEncoding.EncodeToString(cert), "key_data": base64.StdEncoding.EncodeToString(key)}}}
+		// The inventory owns the labels: sending them as well is 400.
+		withLabels := map[string]any{"labels": map[string]string{"tier": "x"}}
+		for k, v := range spec {
+			withLabels[k] = v
+		}
+		if code, m, _ := c.call("POST", "/v1/clusters", withLabels); code != http.StatusBadRequest {
+			t.Fatalf("onboard with inventory and labels = %d %v, want 400", code, m)
+		}
+		m, _ := c.must(201, "POST", "/v1/clusters", spec)
+		labels := func(cl map[string]any) string { return fmt.Sprint(cl["labels"]) }
+		if m["state"] != "READY" || m["inventory"] != invName || m["env"] != "test" || m["provider"] != "kind" || labels(m) != "map[team:e2e tier:one]" {
+			t.Fatalf("onboard from the inventory = %v", m)
+		}
+		if ep, _ := m["argocd_endpoint"].(map[string]any); ep["server"] != ep2 {
+			t.Fatalf("endpoint = %v, want server %s from the inventory", m["argocd_endpoint"], ep2)
+		}
+		ad.wantServers(t2, ep2)
+		// The re-read (interval 3s) brings a changed label.
+		inv.set(t2, map[string]string{"team": "e2e", "tier": "two"}, endpoint)
+		waitFor(t, time.Minute, t2+" with label tier=two", func() bool {
+			cl, _ := c.must(200, "GET", clusterPath(t2), nil)
+			return labels(cl) == "map[team:e2e tier:two]"
+		})
+		if !c.hasAudit(t2, "inventory-update") {
+			t.Fatal("no inventory-update audit row")
+		}
+		if cl, _ := c.must(200, "GET", clusterPath(t2), nil); cl["state"] != "READY" || cl["inventory_missing"] != false || cl["inventory_note"] != "" {
+			t.Fatalf("cluster after the re-read = %v", cl)
+		}
+		st, _ := c.must(200, "GET", "/v1/inventories", nil)
+		items, _ := st["items"].([]any)
+		if len(items) != 1 {
+			t.Fatalf("inventories = %v", st)
+		}
+		if s, _ := items[0].(map[string]any); s["name"] != invName || s["type"] != "http" || s["error"] != "" || s["last_success_at"] == nil {
+			t.Fatalf("inventory status = %v", s)
+		}
+		inv.mu.Lock()
+		bad := inv.bad
+		inv.mu.Unlock()
+		if len(bad) > 0 {
+			t.Fatalf("the inventory refused calls: %v", bad)
+		}
+		m, _ = c.must(202, "DELETE", clusterPath(t2)+"?mode=orphan", nil, "If-Match", c.etag(clusterPath(t2)))
+		c.succeeds(opID(m), 10*time.Minute, "offboard orphan of the inventory cluster")
+		ad.wantServers(t2)
+	})
+	ok = ok && t.Run("TestE2EAccessHTTP", func(t *testing.T) {
+		use(t)
+		m, _ := c.must(201, "POST", "/v1/clusters", map[string]any{
+			"name": t1, "env": "test", "labels": map[string]string{"team": "e2e"}, "argocd_instance": "a1",
+			"argocd_endpoint": map[string]any{"server": ep1},
+			"auth":            map[string]any{"strategy": "serviceaccount-token"},
+			"access":          map[string]any{"provider": accessName},
+		})
+		if m["state"] != "READY" || m["access_provider"] != accessName || m["auth_strategy"] != "serviceaccount-token" {
+			t.Fatalf("onboard with the http access provider = %v", m)
+		}
+		// The login ran with the kubeconfig from the provider: it made the
+		// ServiceAccount on target 1.
+		if _, err := k1.CoreV1().ServiceAccounts("kube-system").Get(bg, "argocd-manager", metav1.GetOptions{}); err != nil {
+			t.Fatalf("ServiceAccount on %s: %v", t1, err)
+		}
+		ad.wantServers(t1, ep1)
+		acc.mu.Lock()
+		reqs, bad := acc.requests, acc.bad
+		acc.mu.Unlock()
+		if len(bad) > 0 || len(reqs) == 0 {
+			t.Fatalf("access provider: requests %v, refused %v", reqs, bad)
+		}
+		for _, r := range reqs {
+			if r["name"] != t1 || r["env"] != "test" {
+				t.Fatalf("access provider request = %v", r)
+			}
+		}
+		// No stored credential and no audit row holds the kubeconfig. The
+		// login keeps its own ServiceAccount token (in the ArgoCD cluster
+		// record), so the test does not ask for an empty credentials table.
+		for _, where := range kubeconfigLeaks(t, env["E2E_DATABASE_URL"], kc1Secrets) {
+			t.Errorf("the bootstrap kubeconfig is in %s", where)
+		}
+		// Offboard with uninstall: it deletes the ServiceAccount and its
+		// token, so a later run on these clusters starts clean.
+		m, _ = c.must(202, "DELETE", clusterPath(t1)+"?mode=uninstall", nil, "If-Match", c.etag(clusterPath(t1)))
+		c.succeeds(opID(m), 10*time.Minute, "offboard uninstall of the access-provider cluster")
+		ad.wantServers(t1)
+		if _, err := k1.CoreV1().ServiceAccounts("kube-system").Get(bg, "argocd-manager", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("ServiceAccount argocd-manager after the offboard: err %v, want not found", err)
+		}
+	})
+	ok = ok && t.Run("TestE2EWebhookEvents", func(t *testing.T) {
+		use(t)
+		if gitInstallOp == "" {
+			t.Fatal("no git install operation")
+		}
+		want := [][2]string{
+			{"operation.running", gitInstallOp}, {"operation.succeeded", gitInstallOp},
+			{"cluster.onboarded", t1}, {"cluster.onboarded", t2},
+			{"catalog.synced", gitSource},
+		}
+		missing := func() (out []string) {
+			for _, w := range want {
+				if !hk.has(w[0], w[1]) {
+					out = append(out, w[0]+" "+w[1])
+				}
+			}
+			return out
+		}
+		deadline := time.Now().Add(time.Minute)
+		for len(missing()) > 0 && time.Now().Before(deadline) {
+			time.Sleep(time.Second)
+		}
+		miss := missing()
+		hk.mu.Lock()
+		calls, events, bodies, bad := hk.calls, append([]hookEvent(nil), hk.events...), append([][]byte(nil), hk.bodies...), append([]string(nil), hk.bad...)
+		hk.mu.Unlock()
+		types := map[string]int{}
+		for _, e := range events {
+			types[e.Type]++
+		}
+		t.Logf("the receiver got %d calls and took %d events: %v", calls, len(events), types)
+		// Every call is signed with the sink secret.
+		if len(bad) > 0 {
+			t.Fatalf("calls that failed the checks: %v", bad)
+		}
+		if len(miss) > 0 {
+			t.Fatalf("events not received after 1m: %v", miss)
+		}
+		// No body holds a secret.
+		for _, b := range bodies {
+			for _, s := range append(kc1Secrets, hookSecret, []byte(invToken), []byte(accessToken), []byte(env["E2E_ARGOCD_TOKEN"])) {
+				if bytes.Contains(b, s) {
+					t.Fatalf("an event body holds a secret: %s", b)
+				}
+			}
 		}
 	})
 	_ = ok && t.Run("TestE2EDeleteArgoCD", func(t *testing.T) {
