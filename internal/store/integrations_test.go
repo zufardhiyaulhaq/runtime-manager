@@ -463,8 +463,10 @@ func TestDeliveryLifecycle(t *testing.T) {
 	if _, err := s.FanOut(ctx, []store.SinkFilter{{Name: "s1"}, {Name: "s2"}}); err != nil {
 		t.Fatal(err)
 	}
-	if due, _ := s.DueDeliveries(ctx, later, 3); len(due) != 3 {
-		t.Errorf("limited due = %d, want 3", len(due))
+	// The limit is per sink: 2 events x 2 sinks with limit 1 gives one row
+	// per sink.
+	if due, _ := s.DueDeliveries(ctx, later, 1); len(due) != 2 || due[0].Sink == due[1].Sink {
+		t.Errorf("limited due = %+v, want one row for each of s1 and s2", due)
 	}
 	if err := s.DropDeliveriesExcept(ctx, []string{"s1"}); err != nil {
 		t.Fatal(err)
@@ -607,5 +609,45 @@ func TestSyncStatusRoundTrip(t *testing.T) {
 	}
 	if err := s.PutSyncStatus(ctx, store.SyncStatus{Kind: "other", Name: "x"}); err == nil {
 		t.Error("unknown kind accepted")
+	}
+}
+
+// TestDueDeliveriesLimitIsPerSink: a sink with more old due rows than the
+// limit does not push another sink's newer rows out of the batch.
+func TestDueDeliveriesLimitIsPerSink(t *testing.T) {
+	s := storetest.New(t)
+	for i := 0; i < 5; i++ {
+		addEvent(t, s, "a.x")
+	}
+	if _, err := s.FanOut(ctx, []store.SinkFilter{{Name: "a", Types: []string{"a."}}}); err != nil {
+		t.Fatal(err)
+	}
+	// b's rows come later, with a later next_at.
+	addEvent(t, s, "b.x")
+	addEvent(t, s, "b.x")
+	if _, err := s.FanOut(ctx, []store.SinkFilter{{Name: "b", Types: []string{"b."}}}); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, s, `UPDATE event_deliveries SET next_at = now() - interval '1 hour' WHERE sink = 'a'`)
+	due, err := s.DueDeliveries(ctx, time.Now().Add(time.Minute), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := map[string]int{}
+	var lastSeq int64
+	for i, d := range due {
+		n[d.Sink]++
+		if d.Sink == "a" {
+			if i > 0 && d.Event.Seq < lastSeq {
+				t.Errorf("sink a rows are not oldest first")
+			}
+			lastSeq = d.Event.Seq
+		}
+	}
+	if n["a"] != 3 || n["b"] != 2 {
+		t.Errorf("due per sink = %v, want a 3 (the limit) and b 2", n)
+	}
+	if due[0].Sink != "a" {
+		t.Errorf("first row is sink %q, want a (the oldest next_at)", due[0].Sink)
 	}
 }

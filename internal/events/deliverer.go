@@ -40,11 +40,9 @@ const (
 )
 
 const (
-	// batch is the most deliveries one Pass reads.
+	// batch is the most deliveries of one sink that one Pass reads.
 	batch = 500
-	// sendBudget is how long a Pass starts new sends. After it, the rest
-	// waits for the next Pass, so a slow sink holds back the others by at
-	// most this plus one send.
+	// sendBudget is the default of Deliverer.SendBudget.
 	sendBudget = 30 * time.Second
 	// maxErrLen is the most bytes of an error kept in last_error.
 	maxErrLen = 1000
@@ -60,6 +58,11 @@ type Deliverer struct {
 	Now     func() time.Time
 	Metrics *metrics.M
 	Logger  *slog.Logger
+	// SendBudget is how long each sink may start new sends in one Pass
+	// (0 means 30 s). After it, the sink's other deliveries wait for the
+	// next Pass, so a slow sink holds back the next Pass by at most this
+	// plus one send.
+	SendBudget time.Duration
 
 	// mu makes passes run one after another: DueDeliveries does not claim
 	// rows, so two passes at the same time would send an event twice.
@@ -106,7 +109,6 @@ func (d *Deliverer) Pass(ctx context.Context) error {
 			bySink[dl.Sink] = append(bySink[dl.Sink], dl)
 		}
 	}
-	stop := time.Now().Add(sendBudget)
 	var (
 		wg   sync.WaitGroup
 		emu  sync.Mutex
@@ -116,7 +118,7 @@ func (d *Deliverer) Pass(ctx context.Context) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := d.sendAll(ctx, name, list, stop); err != nil {
+			if err := d.sendAll(ctx, name, list); err != nil {
 				emu.Lock()
 				errs = append(errs, err)
 				emu.Unlock()
@@ -139,8 +141,14 @@ func (d *Deliverer) Pass(ctx context.Context) error {
 }
 
 // sendAll sends one sink's deliveries, at most InFlight at a time, and
-// starts no new send after stop. It returns the errors of marking rows.
-func (d *Deliverer) sendAll(ctx context.Context, name string, list []store.Delivery, stop time.Time) error {
+// starts no new send once the sink's own SendBudget is used. It returns the
+// errors of marking rows.
+func (d *Deliverer) sendAll(ctx context.Context, name string, list []store.Delivery) error {
+	budget := d.SendBudget
+	if budget <= 0 {
+		budget = sendBudget
+	}
+	stop := time.Now().Add(budget)
 	sink := d.Sinks[name]
 	sem := make(chan struct{}, InFlight)
 	var (

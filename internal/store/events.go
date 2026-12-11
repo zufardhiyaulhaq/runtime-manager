@@ -135,13 +135,18 @@ func (s *Store) fanOutOnce(ctx context.Context, sinks []SinkFilter) (n int, err 
 	return n, nil
 }
 
-// DueDeliveries lists up to limit PENDING deliveries whose next_at is not
-// after now, with their events, the oldest next_at first.
+// DueDeliveries lists PENDING deliveries whose next_at is not after now,
+// with their events: up to limit per sink, the oldest next_at first. The
+// limit is per sink so a sink with many old due rows (one that is down)
+// never fills the batch and holds back the other sinks.
 func (s *Store) DueDeliveries(ctx context.Context, now time.Time, limit int) ([]Delivery, error) {
-	rows, err := s.pool.Query(ctx, `SELECT d.sink, d.attempts, e.id::text, e.seq, e.type, e.subject_kind, e.subject_key, e.at, e.data
-		FROM event_deliveries d JOIN events e ON e.id = d.event_id
-		WHERE d.state = 'PENDING' AND d.next_at <= $1
-		ORDER BY d.next_at, e.seq, d.sink LIMIT $2`, now, limit)
+	rows, err := s.pool.Query(ctx, `SELECT sink, attempts, id, seq, type, subject_kind, subject_key, at, data FROM (
+			SELECT d.sink, d.attempts, d.next_at, e.id::text AS id, e.seq, e.type, e.subject_kind, e.subject_key, e.at, e.data,
+				row_number() OVER (PARTITION BY d.sink ORDER BY d.next_at, e.seq) AS n
+			FROM event_deliveries d JOIN events e ON e.id = d.event_id
+			WHERE d.state = 'PENDING' AND d.next_at <= $1) due
+		WHERE n <= $2
+		ORDER BY next_at, seq, sink`, now, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -359,3 +359,35 @@ func TestNoSinksStillFansOut(t *testing.T) {
 		t.Errorf("%d events not fanned out", n)
 	}
 }
+
+// TestSlowSinkDoesNotStarveOthers: sink a times out on every send and has
+// more due rows than one batch, all older than sink b's rows. Sink b still
+// gets its events in the first pass.
+func TestSlowSinkDoesNotStarveOthers(t *testing.T) {
+	s := storetest.New(t)
+	c := newClock()
+	a := &fakeSink{name: "a", fail: true, delay: 50 * time.Millisecond}
+	b := &fakeSink{name: "b"}
+	d := &events.Deliverer{Store: s, Now: c.now, SendBudget: 100 * time.Millisecond,
+		Sinks:   map[string]adapter.EventSink{"a": a, "b": b},
+		Filters: []store.SinkFilter{{Name: "a", Types: []string{"a."}}, {Name: "b", Types: []string{"b."}}}}
+	// 600 events for a first (lower seq), then 10 for b. One FanOut gives
+	// them all the same next_at, so a's rows sort first.
+	storetest.Exec(t, s, `INSERT INTO events (type, subject_kind, subject_key) SELECT 'a.x', 'test', 'k' || g FROM generate_series(1, 600) g`)
+	addEvents(t, s, 10, "b.x")
+	start := time.Now()
+	pass(t, d)
+	if n := len(b.received()); n != 10 {
+		t.Fatalf("sink b got %d events in the first pass, want 10", n)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the pass took %s; the send budget did not stop sink a", took)
+	}
+	tried := 0
+	for _, r := range deliveries(t, s, "a") {
+		tried += r.attempts
+	}
+	if tried == 0 || tried > 20 {
+		t.Errorf("sink a tried %d sends in one pass, want a few (budget 100 ms, 50 ms each, 4 in flight)", tried)
+	}
+}
