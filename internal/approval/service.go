@@ -24,6 +24,11 @@ var (
 // gateTimeout bounds one call to a gate.
 const gateTimeout = 10 * time.Second
 
+// requestGrace is how long the poller leaves a new Operation with no gate ref
+// alone, so it does not ask the gate a second time while Requested is still
+// waiting on the first answer.
+const requestGrace = 2 * gateTimeout
+
 // Applier writes an approved change. The service gives it a transaction that
 // already holds the Operation row lock, and op is the locked row, so it is
 // still WAITING_APPROVAL. The applier writes its rows and calls
@@ -104,8 +109,16 @@ func (s *Service) request(ctx context.Context, gate adapter.ApprovalGate, op sto
 		s.log().Warn("approval: the gate returned an empty ref; the poller will ask again", "operation", op.ID, "gate", op.Gate)
 		return
 	}
-	if err := s.Store.SetOperationGateRef(ctx, op.ID, ref); err != nil {
+	ok, err := s.Store.SetOperationGateRef(ctx, op.ID, ref)
+	if err != nil {
 		s.log().Error("approval: could not store the gate ref", "operation", op.ID, "gate", op.Gate, "error", err)
+		return
+	}
+	if !ok {
+		// Another path stored a ref first, or the operation is no longer
+		// waiting. The first ref stays; this one is not used.
+		s.log().Warn("approval: the operation already has a gate ref or is not waiting; this ref is not used",
+			"operation", op.ID, "gate", op.Gate, "unused_ref", ref)
 	}
 }
 
@@ -142,6 +155,10 @@ func (s *Service) Poll(ctx context.Context) error {
 			continue
 		}
 		if op.GateRef == "" {
+			// A new Operation: Requested may still be waiting on the gate.
+			if s.now().Sub(op.CreatedAt) < requestGrace {
+				continue
+			}
 			s.request(ctx, gate, op, defaultSummary(op))
 			continue
 		}
@@ -195,7 +212,11 @@ func (s *Service) Callback(ctx context.Context, id string, h http.Header, body [
 	if op.GateRef == "" || ref != op.GateRef {
 		return fmt.Errorf("%w: the ref is not the operation's gate ref", ErrBadSignature)
 	}
-	return s.decide(ctx, op, d)
+	err = s.decide(ctx, op, d)
+	if err != nil && !errors.Is(err, ErrNotWaiting) {
+		s.log().Error("approval: could not apply the callback decision", "operation", op.ID, "kind", op.Kind, "gate", op.Gate, "error", err)
+	}
+	return err
 }
 
 // cancelAction is the role a cancel needs: the role of the original write.
@@ -220,7 +241,6 @@ func (s *Service) Cancel(ctx context.Context, p adapter.Principal, id string) (s
 		if err != nil {
 			return err
 		}
-		out = op
 		if s.Authz == nil || !s.Authz.Allow(p, cancelAction(op.Kind)) {
 			return ErrForbidden
 		}
@@ -237,7 +257,10 @@ func (s *Service) Cancel(ctx context.Context, p adapter.Principal, id string) (s
 		}
 		return tx.Audit(decisionAudit(p.Subject, "cancel", out, ""))
 	})
-	return out, err
+	if err != nil {
+		return store.Operation{}, err
+	}
+	return out, nil
 }
 
 // decide applies a gate decision to a waiting Operation.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,10 +21,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
 )
 
-var (
-	secret = []byte("callback-test-secret")
-	now    = time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
-)
+var secret = []byte("callback-test-secret")
 
 // fakeGate is a gate with a decision the test controls.
 type fakeGate struct {
@@ -118,7 +116,7 @@ func newEnv(t *testing.T) *env {
 		Appliers: map[string]approval.Applier{"install": e.startApplier, "offboard": e.startApplier},
 		Authz:    roles.New([]string{"admins"}, []string{"ops"}, []string{"view"}),
 		Log:      slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Now:      func() time.Time { return now },
+		Now:      time.Now,
 	}
 	return e
 }
@@ -167,6 +165,12 @@ func (e *env) get(id string) store.Operation {
 	return op
 }
 
+// backdate makes an Operation older than the request grace period.
+func (e *env) backdate(id string) {
+	e.t.Helper()
+	storetest.Exec(e.t, e.st, `UPDATE operations SET created_at = now() - interval '1 minute' WHERE id::text = $1`, id)
+}
+
 func (e *env) audits(id, action string) []store.AuditEntry {
 	e.t.Helper()
 	all, _, err := e.st.ListAudit(context.Background(), store.AuditFilter{Object: "operation/" + id}, store.Page{Limit: 500})
@@ -184,7 +188,7 @@ func (e *env) audits(id, action string) []store.AuditEntry {
 
 func signed(t *testing.T, body string) http.Header {
 	t.Helper()
-	ts, sig := apphttp.Sign(secret, now, []byte(body))
+	ts, sig := apphttp.Sign(secret, time.Now(), []byte(body))
 	h := http.Header{}
 	h.Set(apphttp.TimestampHeader, ts)
 	h.Set(apphttp.SignatureHeader, sig)
@@ -195,6 +199,7 @@ func TestPollRequestsMissingRef(t *testing.T) {
 	e := newEnv(t)
 	e.svc.CallbackBase = "https://rm.example.com/"
 	op := e.seed("install", "g", "", store.OpWaitingApproval)
+	e.backdate(op.ID)
 
 	if err := e.svc.Poll(context.Background()); err != nil {
 		t.Fatal(err)
@@ -492,8 +497,12 @@ func TestCancelRunning409(t *testing.T) {
 	op := e.seed("install", "g", "ref-1", store.OpRunning)
 	admin := adapter.Principal{Subject: "root", Groups: []string{"admins"}}
 
-	if _, err := e.svc.Cancel(context.Background(), admin, op.ID); !errors.Is(err, approval.ErrNotWaiting) {
+	got409, err := e.svc.Cancel(context.Background(), admin, op.ID)
+	if !errors.Is(err, approval.ErrNotWaiting) {
 		t.Fatalf("err = %v, want ErrNotWaiting", err)
+	}
+	if !reflect.DeepEqual(got409, store.Operation{}) {
+		t.Errorf("returned op = %+v, want the zero Operation on an error", got409)
 	}
 	if got := e.get(op.ID); got.State != store.OpRunning {
 		t.Errorf("state = %s, want RUNNING", got.State)
@@ -518,8 +527,12 @@ func TestCancelNeedsAdminForOffboard(t *testing.T) {
 	admin := adapter.Principal{Subject: "root", Groups: []string{"admins"}}
 
 	off := e.waiting("offboard")
-	if _, err := e.svc.Cancel(context.Background(), ops, off.ID); !errors.Is(err, approval.ErrForbidden) {
+	got403, err := e.svc.Cancel(context.Background(), ops, off.ID)
+	if !errors.Is(err, approval.ErrForbidden) {
 		t.Fatalf("operator cancel of offboard: err = %v, want ErrForbidden", err)
+	}
+	if !reflect.DeepEqual(got403, store.Operation{}) {
+		t.Errorf("returned op = %+v, want the zero Operation on an error", got403)
 	}
 	if got := e.get(off.ID); got.State != store.OpWaitingApproval {
 		t.Errorf("state = %s, want WAITING_APPROVAL", got.State)
@@ -558,6 +571,7 @@ func TestGateDownKeepsWaiting(t *testing.T) {
 	other := &fakeGate{name: "h", ref: "ref-h", decision: adapter.ApprovalDecision{State: adapter.ApprovalApproved}}
 	e.svc.Gates["h"] = other
 	noRef := e.seed("install", "g", "", store.OpWaitingApproval)
+	e.backdate(noRef.ID)
 	withRef := e.waiting("install")
 	lost := e.seed("install", "gone", "ref-x", store.OpWaitingApproval)
 	healthy := e.seed("install", "h", "ref-h", store.OpWaitingApproval)
@@ -692,4 +706,130 @@ func waitBlockedOn(t *testing.T, st *store.Store, token string, limit time.Durat
 		time.Sleep(10 * time.Millisecond)
 	}
 	return false
+}
+
+// blockingGate holds its first Request until release is closed, then returns
+// ref-A. Every later Request returns ref-B at once.
+type blockingGate struct {
+	entered chan struct{}
+	release chan struct{}
+
+	mu       sync.Mutex
+	requests int
+	statuses []string
+}
+
+func (g *blockingGate) Name() string { return "g" }
+
+func (g *blockingGate) Request(context.Context, adapter.ApprovalRequest) (string, error) {
+	g.mu.Lock()
+	g.requests++
+	n := g.requests
+	g.mu.Unlock()
+	if n == 1 {
+		g.entered <- struct{}{}
+		<-g.release
+		return "ref-A", nil
+	}
+	return "ref-B", nil
+}
+
+func (g *blockingGate) Status(_ context.Context, ref string) (adapter.ApprovalDecision, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.statuses = append(g.statuses, ref)
+	return adapter.ApprovalDecision{State: adapter.ApprovalPending}, nil
+}
+
+// TestRequestedAndPollKeepFirstRef: Requested is still waiting on the gate when
+// a poll asks too. The first ref stored stays; the late one is only logged.
+func TestRequestedAndPollKeepFirstRef(t *testing.T) {
+	e := newEnv(t)
+	g := &blockingGate{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	e.svc.Gates["g"] = g
+	op := e.seed("install", "g", "", store.OpWaitingApproval)
+	e.backdate(op.ID) // old enough that the poll does not wait for Requested
+	ctx := context.Background()
+
+	done := make(chan struct{})
+	go func() { defer close(done); e.svc.Requested(ctx, op, "install i1") }()
+	select {
+	case <-g.entered:
+	case <-time.After(5 * time.Second):
+		close(g.release)
+		t.Fatal("Requested never called the gate")
+	}
+
+	// The poll asks while Requested is in flight and stores ref-B first.
+	if err := e.svc.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.get(op.ID); got.GateRef != "ref-B" {
+		t.Fatalf("gate_ref after poll = %q, want ref-B", got.GateRef)
+	}
+
+	// Requested now gets ref-A. It must not replace ref-B.
+	close(g.release)
+	<-done
+	if got := e.get(op.ID); got.GateRef != "ref-B" {
+		t.Errorf("gate_ref after the late Requested = %q, want ref-B (first stored ref)", got.GateRef)
+	}
+	logs := e.logs.String()
+	if !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "ref-A") || !strings.Contains(logs, op.ID) {
+		t.Errorf("the losing ref is not logged at warn with the op id:\n%s", logs)
+	}
+
+	// The next poll asks the gate about the stored ref, not the lost one.
+	if err := e.svc.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.requests != 2 || len(g.statuses) != 1 || g.statuses[0] != "ref-B" {
+		t.Errorf("requests = %d, statuses = %v; want 2 requests and one status for ref-B", g.requests, g.statuses)
+	}
+}
+
+func TestPollSkipsFreshEmptyRef(t *testing.T) {
+	e := newEnv(t)
+	fresh := e.seed("install", "g", "", store.OpWaitingApproval)
+	old := e.seed("install", "g", "", store.OpWaitingApproval)
+	e.backdate(old.ID)
+
+	if err := e.svc.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reqs, _ := e.gate.snapshot()
+	if len(reqs) != 1 || reqs[0].OperationID != old.ID {
+		t.Fatalf("requests = %+v, want one for the old op %s only", reqs, old.ID)
+	}
+	if got := e.get(fresh.ID); got.GateRef != "" {
+		t.Errorf("fresh op gate_ref = %q, want empty (Requested still has time)", got.GateRef)
+	}
+	if got := e.get(old.ID); got.GateRef != "ref-1" {
+		t.Errorf("old op gate_ref = %q, want ref-1", got.GateRef)
+	}
+}
+
+func TestCallbackApplierErrorLogged(t *testing.T) {
+	e := newEnv(t)
+	e.svc.Appliers["install"] = func(context.Context, *store.Tx, store.Operation) error {
+		return errors.New("database hiccup")
+	}
+	op := e.waiting("install")
+	body := `{"ref":"ref-1","state":"approved"}`
+
+	err := e.svc.Callback(context.Background(), op.ID, signed(t, body), []byte(body))
+	if err == nil || errors.Is(err, approval.ErrNotWaiting) || errors.Is(err, approval.ErrBadSignature) {
+		t.Fatalf("err = %v, want the applier error", err)
+	}
+	if got := e.get(op.ID); got.State != store.OpWaitingApproval {
+		t.Errorf("state = %s, want WAITING_APPROVAL", got.State)
+	}
+	logs := e.logs.String()
+	for _, want := range []string{"level=ERROR", "database hiccup", op.ID, "kind=install"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("log has no %q:\n%s", want, logs)
+		}
+	}
 }

@@ -230,8 +230,11 @@ func (s *Store) WaitingOperations(ctx context.Context) ([]Operation, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByName[Operation])
 }
 
-// SetOperationGateRef stores the approval system's reference for a waiting operation.
-func (s *Store) SetOperationGateRef(ctx context.Context, id, ref string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE operations SET gate_ref = $2, updated_at = now() WHERE id::text = $1`, id, ref)
-	return err
+// SetOperationGateRef stores the approval system's reference for a waiting
+// operation. It never replaces a ref that is already set. It returns false
+// when the operation already has a ref or is not waiting.
+func (s *Store) SetOperationGateRef(ctx context.Context, id, ref string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE operations SET gate_ref = $2, updated_at = now()
+		WHERE id::text = $1 AND gate_ref = '' AND state = 'WAITING_APPROVAL'`, id, ref)
+	return tag.RowsAffected() == 1, err
 }

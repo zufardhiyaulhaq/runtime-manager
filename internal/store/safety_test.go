@@ -128,13 +128,26 @@ func TestWaitingOperationsList(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].ID != w1.ID {
 		t.Fatalf("waiting = %+v, err %v", got, err)
 	}
-	if err := s.SetOperationGateRef(ctx, w1.ID, "ref-9"); err != nil {
-		t.Fatal(err)
+	if ok, err := s.SetOperationGateRef(ctx, w1.ID, "ref-9"); err != nil || !ok {
+		t.Fatalf("first set: ok %v, err %v", ok, err)
 	}
 	if o, _ := s.GetOperation(ctx, w1.ID); o.GateRef != "ref-9" {
 		t.Errorf("gate_ref = %q", o.GateRef)
 	}
-	_ = run
+	// A ref that is already set is never overwritten.
+	if ok, err := s.SetOperationGateRef(ctx, w1.ID, "ref-10"); err != nil || ok {
+		t.Errorf("second set: ok %v, err %v, want false", ok, err)
+	}
+	if o, _ := s.GetOperation(ctx, w1.ID); o.GateRef != "ref-9" {
+		t.Errorf("gate_ref after second set = %q, want ref-9", o.GateRef)
+	}
+	// An Operation that is not waiting gets no ref.
+	if ok, err := s.SetOperationGateRef(ctx, run.ID, "ref-11"); err != nil || ok {
+		t.Errorf("set on a RUNNING op: ok %v, err %v, want false", ok, err)
+	}
+	if o, _ := s.GetOperation(ctx, run.ID); o.GateRef != "" {
+		t.Errorf("RUNNING op gate_ref = %q, want empty", o.GateRef)
+	}
 }
 
 func TestApprovalWakesWorker(t *testing.T) {
