@@ -65,6 +65,9 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if _, _, err := buildSinks(config.Events{}, o.sinks); err != nil {
 		return err
 	}
+	if _, err := buildInventories(nil, o.inventories); err != nil {
+		return err
+	}
 	log := o.logger
 	if log == nil {
 		log = slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -85,6 +88,13 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if err != nil {
 		return err
 	}
+	// The inventories are for onboarding and the re-read loop; nothing reads
+	// the map yet.
+	inventories, err := buildInventories(cfg.Inventories, o.inventories)
+	if err != nil {
+		return err
+	}
+	_ = inventories
 	st, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err

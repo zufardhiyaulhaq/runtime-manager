@@ -276,3 +276,59 @@ func TestConfigEventSinkErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigInventoriesDefaults(t *testing.T) {
+	approvalEnv(t)
+	c, err := Load(writeFile(t, "{}\n"))
+	if err != nil || len(c.Inventories) != 0 {
+		t.Fatalf("inventories = %+v, err = %v", c.Inventories, err)
+	}
+	t.Setenv("INV_TOKEN", "shh")
+	c, err = Load(writeFile(t, `
+inventories:
+- {name: cmdb, type: http, url: https://inv.example.com/api/, token_env: INV_TOKEN}
+- {name: other, type: http, url: http://10.0.0.1:8080, interval: 30m}
+- {name: private, type: private-inv, interval: 5m}
+`))
+	if err != nil || len(c.Inventories) != 3 {
+		t.Fatalf("inventories = %+v, err = %v", c.Inventories, err)
+	}
+	a, b, p := c.Inventories[0], c.Inventories[1], c.Inventories[2]
+	if a.URL != "https://inv.example.com/api" || a.Token != "shh" || a.Interval != time.Hour {
+		t.Errorf("cmdb = %+v", a)
+	}
+	if b.Token != "" || b.Interval != 30*time.Minute {
+		t.Errorf("other = %+v", b)
+	}
+	if p.Type != "private-inv" || p.Interval != 5*time.Minute || p.Token != "" {
+		t.Errorf("private = %+v", p)
+	}
+}
+
+func TestConfigInventoryErrors(t *testing.T) {
+	approvalEnv(t)
+	t.Setenv("INV_TOKEN", "shh")
+	ok := "url: https://inv.example.com, token_env: INV_TOKEN"
+	for name, c := range map[string]struct{ yaml, want string }{
+		"no name":          {"- {type: http, " + ok + "}", "name"},
+		"not a DNS label":  {"- {name: Inv_1, type: http, " + ok + "}", "Inv_1"},
+		"reserved builtin": {"- {name: builtin, type: http, " + ok + "}", "reserved"},
+		"reserved api":     {"- {name: api, type: http, " + ok + "}", "reserved"},
+		"twice":            {"- {name: i, type: http, " + ok + "}\n  - {name: i, type: http, " + ok + "}", "twice"},
+		"no type":          {"- {name: i, " + ok + "}", "type"},
+		"no url":           {"- {name: i, type: http}", "url"},
+		"ftp url":          {"- {name: i, type: http, url: ftp://h.example.com}", "url"},
+		"unset token env":  {"- {name: i, type: http, url: https://h.example.com, token_env: NOT_SET_TOKEN}", "NOT_SET_TOKEN"},
+		"zero interval":    {"- {name: i, type: http, url: https://h.example.com, interval: 0s}", "interval"},
+		"url on private":   {"- {name: i, type: private-inv, url: https://h.example.com}", "http"},
+		"unknown key":      {"- {name: i, type: http, " + ok + ", nope: 1}", "nope"},
+	} {
+		_, err := Load(writeFile(t, "inventories:\n  "+c.yaml+"\n"))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, c.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "shh") {
+			t.Errorf("%s: error holds the token", name)
+		}
+	}
+}

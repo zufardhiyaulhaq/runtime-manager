@@ -15,16 +15,17 @@ import (
 type Option func(*options)
 
 type options struct {
-	creds      []adapter.CredentialStore
-	access     []adapter.ClusterAccessProvider
-	strategies []adapter.ClusterAuthStrategy
-	authn      []adapter.Authenticator
-	authz      adapter.Authorizer
-	drivers    []adapter.Driver
-	gates      []adapter.ApprovalGate
-	sinks      []adapter.EventSink
-	apiL, opsL net.Listener
-	logger     *slog.Logger
+	creds       []adapter.CredentialStore
+	access      []adapter.ClusterAccessProvider
+	strategies  []adapter.ClusterAuthStrategy
+	authn       []adapter.Authenticator
+	authz       adapter.Authorizer
+	drivers     []adapter.Driver
+	gates       []adapter.ApprovalGate
+	sinks       []adapter.EventSink
+	inventories []adapter.ClusterInventory
+	apiL, opsL  net.Listener
+	logger      *slog.Logger
 }
 
 // WithCredentialStore adds a store for its ref scheme. Same scheme as the
@@ -70,6 +71,13 @@ func WithApprovalGate(g adapter.ApprovalGate) Option {
 // type.
 func WithEventSink(s adapter.EventSink) Option {
 	return func(o *options) { o.sinks = append(o.sinks, s) }
+}
+
+// WithClusterInventory adds a ClusterInventory (by Name). It is used only
+// when an inventories entry in the config names it as its type; the entry
+// gives the inventory name. The name "http" is taken by the built-in type.
+func WithClusterInventory(i adapter.ClusterInventory) Option {
+	return func(o *options) { o.inventories = append(o.inventories, i) }
 }
 
 // WithListeners serves on the given listeners instead of the config addresses.

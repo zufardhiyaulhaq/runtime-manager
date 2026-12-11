@@ -274,3 +274,27 @@ type EventSink interface {
 	Name() string
 	Send(ctx context.Context, e Event) error
 }
+
+// InventoryCluster is what an inventory knows about a cluster: the facts the
+// core needs to onboard it. Name is the cluster name. Endpoint uses only
+// Server and CAData.
+type InventoryCluster struct {
+	Name     string
+	Env      string
+	Provider string
+	Labels   map[string]string
+	Endpoint Endpoint
+}
+
+// ErrNotFound is what ClusterInventory.Get returns, wrapped or not, for a
+// cluster the inventory does not know. Check it with errors.Is.
+var ErrNotFound = errors.New("not found")
+
+// ClusterInventory is a lookup of clusters in an outside system. It returns
+// data only. The core decides what to do with it. Both methods must stop
+// when ctx ends. An error must not hold a secret or the body of an answer.
+type ClusterInventory interface {
+	Name() string
+	Get(ctx context.Context, name string) (InventoryCluster, error)
+	List(ctx context.Context) ([]InventoryCluster, error)
+}

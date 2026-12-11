@@ -1,0 +1,194 @@
+package http_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/conformance"
+	invhttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/inventory/http"
+)
+
+type wireEndpoint struct {
+	Server   string `json:"server"`
+	CAData   string `json:"ca_data,omitempty"`
+	Insecure bool   `json:"insecure,omitempty"`
+}
+
+type wireCluster struct {
+	Name     string            `json:"name"`
+	Env      string            `json:"env"`
+	Provider string            `json:"provider"`
+	Labels   map[string]string `json:"labels"`
+	Endpoint wireEndpoint      `json:"endpoint"`
+}
+
+func wire(c adapter.InventoryCluster) wireCluster {
+	return wireCluster{c.Name, c.Env, c.Provider, c.Labels, wireEndpoint{Server: c.Endpoint.Server, CAData: c.Endpoint.CAData}}
+}
+
+// server implements the inventory protocol for the tests.
+type server struct {
+	mu       sync.Mutex
+	token    string
+	clusters []adapter.InventoryCluster
+	auth     []string
+	paths    []string
+}
+
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.auth = append(s.auth, r.Header.Get("Authorization"))
+	s.paths = append(s.paths, r.Method+" "+r.URL.EscapedPath())
+	s.mu.Unlock()
+	if s.token != "" && r.Header.Get("Authorization") != "Bearer "+s.token {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if r.URL.Path == "/clusters" {
+		out := []wireCluster{}
+		for _, c := range s.clusters {
+			out = append(out, wire(c))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"clusters": out})
+		return
+	}
+	if n, ok := strings.CutPrefix(r.URL.Path, "/clusters/"); ok {
+		for _, c := range s.clusters {
+			if c.Name == n {
+				_ = json.NewEncoder(w).Encode(wire(c))
+				return
+			}
+		}
+	}
+	w.WriteHeader(http.StatusNotFound)
+}
+
+func newInv(t *testing.T, s *server, token string) *invhttp.Inventory {
+	t.Helper()
+	ts := httptest.NewServer(s)
+	t.Cleanup(ts.Close)
+	inv, err := invhttp.New(invhttp.Options{Name: "inv", URL: ts.URL + "/", Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inv
+}
+
+func TestHTTPInventoryConformance(t *testing.T) {
+	conformance.ClusterInventory(t, func(t *testing.T, seed []adapter.InventoryCluster) adapter.ClusterInventory {
+		return newInv(t, &server{clusters: seed}, "")
+	})
+}
+
+func TestHTTPInventorySendsToken(t *testing.T) {
+	s := &server{token: "tok-1", clusters: []adapter.InventoryCluster{{Name: "a", Env: "dev", Endpoint: adapter.Endpoint{Server: "https://x"}}}}
+	inv := newInv(t, s, "tok-1")
+	if _, err := inv.Get(t.Context(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inv.List(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range s.auth {
+		if a != "Bearer tok-1" {
+			t.Errorf("Authorization = %q", a)
+		}
+	}
+	// With no token configured, no header is sent.
+	s2 := &server{}
+	if _, err := newInv(t, s2, "").List(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if s2.auth[0] != "" {
+		t.Errorf("Authorization without a token = %q", s2.auth[0])
+	}
+	// A wrong token is an error that names the status but not the token.
+	_, err := newInv(t, s, "bad-token").List(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "bad-token") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestHTTPInventoryBadJSONIsError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("<html>not json")) }))
+	t.Cleanup(ts.Close)
+	inv, err := invhttp.New(invhttp.Options{Name: "inv", URL: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inv.Get(t.Context(), "a"); err == nil {
+		t.Error("Get accepted bad JSON")
+	}
+	if _, err := inv.List(t.Context()); err == nil {
+		t.Error("List accepted bad JSON")
+	}
+}
+
+func TestHTTPInventoryErrorHasNoBody(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("secret-body-text"))
+	}))
+	t.Cleanup(ts.Close)
+	inv, err := invhttp.New(invhttp.Options{Name: "inv", URL: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []func() error{
+		func() error { _, e := inv.Get(t.Context(), "a"); return e },
+		func() error { _, e := inv.List(t.Context()); return e },
+	} {
+		err := call()
+		if err == nil || !strings.Contains(err.Error(), "500") || !strings.Contains(err.Error(), "GET") ||
+			!strings.Contains(err.Error(), "inv") || strings.Contains(err.Error(), "secret-body-text") {
+			t.Errorf("err = %v", err)
+		}
+	}
+}
+
+func TestHTTPInventoryDoesNotFollowRedirects(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("redirect followed") }))
+	t.Cleanup(other.Close)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) }))
+	t.Cleanup(ts.Close)
+	inv, _ := invhttp.New(invhttp.Options{Name: "inv", URL: ts.URL, Token: "t"})
+	if _, err := inv.List(t.Context()); err == nil {
+		t.Error("a redirect was not an error")
+	}
+}
+
+func TestHTTPInventoryNameInPathIsEscaped(t *testing.T) {
+	s := &server{}
+	inv := newInv(t, s, "")
+	_, _ = inv.Get(t.Context(), "a/../b?x")
+	if len(s.paths) != 1 || s.paths[0] != "GET /clusters/a%2F..%2Fb%3Fx" {
+		t.Errorf("paths = %v", s.paths)
+	}
+}
+
+func TestHTTPInventoryNew(t *testing.T) {
+	for name, o := range map[string]invhttp.Options{
+		"no name":   {URL: "https://x"},
+		"ftp":       {Name: "i", URL: "ftp://x"},
+		"no host":   {Name: "i", URL: "https://"},
+		"no url":    {Name: "i"},
+		"not a url": {Name: "i", URL: "::"},
+	} {
+		if _, err := invhttp.New(o); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	inv, err := invhttp.New(invhttp.Options{Name: "i", URL: "https://x.example.com/api/"})
+	if err != nil || inv.Name() != "i" {
+		t.Errorf("inv = %v, err = %v", inv, err)
+	}
+}

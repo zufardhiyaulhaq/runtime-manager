@@ -30,6 +30,7 @@ type Config struct {
 	Auth             Auth             `yaml:"auth"`
 	Approval         Approval         `yaml:"approval"`
 	Events           Events           `yaml:"events"`
+	Inventories      []Inventory      `yaml:"inventories"`
 }
 
 // Reconcile tunes the reconciler.
@@ -99,6 +100,21 @@ type EventSink struct {
 	SecretEnv string   `yaml:"secret_env"`
 	Types     []string `yaml:"types"`
 	Secret    []byte   `yaml:"-"`
+}
+
+// Inventory is one outside cluster inventory. Type "http" is built in; any
+// other type names an inventory added with server.WithClusterInventory. URL
+// and TokenEnv are for http only. Interval is how often the leader reads the
+// inventory again; the default is 1 hour.
+type Inventory struct {
+	Name     string `yaml:"name"`
+	Type     string `yaml:"type"`
+	URL      string `yaml:"url"`
+	TokenEnv string `yaml:"token_env"`
+	// IntervalSet is the interval as written; nil means "use the default".
+	IntervalSet *time.Duration `yaml:"interval"`
+	Interval    time.Duration  `yaml:"-"`
+	Token       string         `yaml:"-"`
 }
 
 // CredentialStores holds the optional credential stores.
@@ -196,6 +212,9 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("config: events.interval must be greater than 0, got %s", c.Events.Interval)
 	}
 	if err := c.Events.resolveSinks(); err != nil {
+		return Config{}, err
+	}
+	if err := c.resolveInventories(); err != nil {
 		return Config{}, err
 	}
 	if k := c.CredentialStores.K8sSecret; k != nil && len(k.Namespaces) == 0 {
@@ -338,6 +357,50 @@ func (e *Events) resolveSinks() error {
 			return fmt.Errorf("config: event sink %q: %w", s.Name, err)
 		}
 		s.Secret = []byte(sec)
+	}
+	return nil
+}
+
+// resolveInventories checks each inventory, applies the default interval and
+// reads its token from the environment. Whether a type other than http
+// exists is checked by the server, which knows the added inventories. An
+// error never holds the token.
+func (c *Config) resolveInventories() error {
+	seen := map[string]bool{}
+	for i := range c.Inventories {
+		v := &c.Inventories[i]
+		if err := checkName("inventories", i, v.Name, seen); err != nil {
+			return err
+		}
+		v.Interval = time.Hour
+		if v.IntervalSet != nil {
+			if *v.IntervalSet <= 0 {
+				return fmt.Errorf("config: inventory %q: interval must be greater than 0, got %s", v.Name, *v.IntervalSet)
+			}
+			v.Interval = *v.IntervalSet
+		}
+		if v.Type == "" {
+			return fmt.Errorf("config: inventory %q needs a type (the built-in type is http)", v.Name)
+		}
+		if v.Type != "http" {
+			if v.URL != "" || v.TokenEnv != "" {
+				return fmt.Errorf("config: inventory %q: url and token_env are only for type http", v.Name)
+			}
+			continue
+		}
+		if v.URL == "" {
+			return fmt.Errorf("config: inventory %q needs a url", v.Name)
+		}
+		u, err := httpURL(v.URL)
+		if err != nil {
+			return fmt.Errorf("config: inventory %q: %w", v.Name, err)
+		}
+		v.URL = u
+		if v.TokenEnv != "" {
+			if v.Token, err = mustEnv(v.TokenEnv); err != nil {
+				return fmt.Errorf("config: inventory %q: %w", v.Name, err)
+			}
+		}
 	}
 	return nil
 }
