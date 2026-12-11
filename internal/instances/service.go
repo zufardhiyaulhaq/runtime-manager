@@ -112,12 +112,18 @@ func (s *Service) check(ctx context.Context, p adapter.Principal, clusterName, n
 	return pl, nil
 }
 
-// authorize runs the one write rule that needs the caller's role: values
-// outside the schema need the addon flag or an admin. It runs when the write
-// is asked for. An approval does not run it again: the gate is not the
-// caller, and the caller was allowed when it asked.
+// authorize runs the one write rule that needs the caller's role. See
+// freeformRule.
 func (s *Service) authorize(p adapter.Principal, pl *plan) error {
-	if len(pl.outside) > 0 && !pl.addon.AllowFreeformValues && !s.Authorizer.Allow(p, adapter.ActionFreeform) {
+	return freeformRule(pl, s.Authorizer.Allow(p, adapter.ActionFreeform))
+}
+
+// freeformRule: values outside the schema need the addon flag or the
+// free-form role. role is whether the caller has that role. A request runs
+// it with the caller's role; an approval runs it again with the role the
+// request stored (never the gate's) and today's flag and schema.
+func freeformRule(pl *plan, role bool) error {
+	if len(pl.outside) > 0 && !pl.addon.AllowFreeformValues && !role {
 		return fail(http.StatusUnprocessableEntity, "values %s are outside the addon's schema; free-form values need the addon flag or an admin", strings.Join(pl.outside, ", "))
 	}
 	return nil
@@ -377,7 +383,8 @@ func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name st
 		// writes the change the approver saw.
 		req.Version, req.Namespace = pl.version.Version, pl.next.Namespace
 		summary := fmt.Sprintf("%s %s %s (instance %s) on cluster %s", kind, pl.addon.Name, pl.version.Version, name, cluster)
-		op, err := s.requestGated(ctx, p, kind, gate, cluster, name, pl.existing, req, req.ApprovalRef, summary)
+		params := map[string]any{"request": req, "freeform_role": s.Authorizer.Allow(p, adapter.ActionFreeform)}
+		op, err := s.requestGated(ctx, p, kind, gate, cluster, name, pl.existing, params, req.ApprovalRef, summary)
 		if err != nil {
 			return inst, nil, false, err
 		}
@@ -460,16 +467,19 @@ func (s *Service) commitPut(tx *store.Tx, actor, kind string, pl *plan, keep str
 }
 
 // requestGated stores a write that waits for approval. One transaction locks
-// the row and checks it is still want, ends the instance's unfinished
-// Operations (an older waiting one too), creates the waiting Operation and
-// writes the "<kind>-requested" audit entry. The row itself does not change.
-// After the commit it asks the gate.
-func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, gate, cluster, name string, want *store.Instance, request any, approvalRef, summary string) (*store.Operation, error) {
+// the row and checks it is still want, ends an older waiting Operation of the
+// instance, creates the waiting Operation and writes the "<kind>-requested"
+// audit entry. A running Operation goes on: the request may be rejected, and
+// the approval ends it (commitPut and commitDelete). The row itself does not
+// change. params holds "request" and anything else the approval needs; "rv"
+// is added here. After the commit it asks the gate.
+func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, gate, cluster, name string, want *store.Instance, params map[string]any, approvalRef, summary string) (*store.Operation, error) {
 	var rv int64
 	if want != nil {
 		rv = want.RV
 	}
-	params, err := json.Marshal(map[string]any{"request": request, "rv": rv})
+	params["rv"] = rv
+	raw, err := json.Marshal(params)
 	if err != nil {
 		return nil, err
 	}
@@ -478,12 +488,12 @@ func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, g
 		if _, err := lockRow(tx, cluster, name, want); err != nil {
 			return err
 		}
-		if err := tx.SupersedeRunning(cluster, name); err != nil {
+		if err := tx.SupersedeWaiting(cluster, name); err != nil {
 			return err
 		}
 		var err error
 		op, err = tx.CreateOperation(store.Operation{Kind: kind, Cluster: cluster, Instance: name, State: store.OpWaitingApproval,
-			Gate: gate, Params: params, ApprovalRef: approvalRef, Actor: p.Subject})
+			Gate: gate, Params: raw, ApprovalRef: approvalRef, Actor: p.Subject})
 		if err != nil {
 			return err
 		}
@@ -492,7 +502,7 @@ func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, g
 			before = want
 		}
 		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: kind + "-requested", ObjectKind: "instance", ObjectKey: cluster + "/" + name,
-			Before: before, After: map[string]any{"operation": op.ID, "gate": gate, "request": request}})
+			Before: before, After: map[string]any{"operation": op.ID, "gate": gate, "request": params["request"]}})
 	})
 	if err != nil {
 		return nil, err
@@ -552,7 +562,8 @@ func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, name
 	}
 	if gate != "" {
 		summary := fmt.Sprintf("uninstall %s (instance %s) on cluster %s", cur.Addon, name, cluster)
-		op, err := s.requestGated(ctx, p, "uninstall", gate, cluster, name, &cur, deleteRequest{Cluster: cluster, Instance: name}, "", summary)
+		params := map[string]any{"request": deleteRequest{Cluster: cluster, Instance: name}}
+		op, err := s.requestGated(ctx, p, "uninstall", gate, cluster, name, &cur, params, "", summary)
 		if err != nil {
 			return inst, nil, err
 		}
@@ -663,8 +674,9 @@ const changedWhileWaiting = "the instance changed while this Operation waited"
 // generation.
 func (s *Service) Apply(ctx context.Context, tx *store.Tx, op store.Operation) error {
 	var prm struct {
-		Request json.RawMessage `json:"request"`
-		RV      int64           `json:"rv"`
+		Request      json.RawMessage `json:"request"`
+		RV           int64           `json:"rv"`
+		FreeformRole bool            `json:"freeform_role"` // install and update
 	}
 	if err := json.Unmarshal(op.Params, &prm); err != nil {
 		return &approval.Refused{Msg: "the Operation params cannot be read: " + err.Error()}
@@ -690,7 +702,7 @@ func (s *Service) Apply(ctx context.Context, tx *store.Tx, op store.Operation) e
 	var gen int64
 	switch op.Kind {
 	case "install", "update":
-		gen, err = s.applyPut(ctx, tx, op, prm.Request, want)
+		gen, err = s.applyPut(ctx, tx, op, prm.Request, prm.FreeformRole, want)
 	case "uninstall":
 		gen, err = s.applyDelete(ctx, tx, op, want)
 	default:
@@ -709,15 +721,19 @@ func (s *Service) Apply(ctx context.Context, tx *store.Tx, op store.Operation) e
 	return nil
 }
 
-// applyPut runs the write rules again on today's catalog (not the caller's
-// role: see authorize) and writes the row. It returns the new generation.
-func (s *Service) applyPut(ctx context.Context, tx *store.Tx, op store.Operation, raw json.RawMessage, want *store.Instance) (int64, error) {
+// applyPut runs the write rules again on today's catalog, the free-form rule
+// with the role the request stored, and writes the row. It returns the new
+// generation.
+func (s *Service) applyPut(ctx context.Context, tx *store.Tx, op store.Operation, raw json.RawMessage, freeformRole bool, want *store.Instance) (int64, error) {
 	var req PutRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return 0, &approval.Refused{Msg: "the Operation request cannot be read: " + err.Error()}
 	}
 	pl, err := s.rules(ctx, op.Cluster, op.Instance, req)
 	if err != nil {
+		return 0, err
+	}
+	if err := freeformRule(pl, freeformRole); err != nil {
 		return 0, err
 	}
 	// The rules read the row outside tx. It is locked now, so it must be

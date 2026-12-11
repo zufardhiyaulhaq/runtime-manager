@@ -352,3 +352,17 @@ func TestSupersedeOthersKeepsOne(t *testing.T) {
 		}
 	}
 }
+
+func TestSupersedeWaitingLeavesRunning(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	run := waitingOp(t, s, store.OpRunning)
+	wait := waitingOp(t, s, store.OpWaitingApproval)
+	mustTx(t, s, func(tx *store.Tx) error { return tx.SupersedeWaiting("c1", "i") })
+	if got, _ := s.GetOperation(ctx, run.ID); got.State != store.OpRunning {
+		t.Errorf("running op = %s", got.State)
+	}
+	if got, _ := s.GetOperation(ctx, wait.ID); got.State != store.OpSuperseded || got.FinishedAt == nil {
+		t.Errorf("waiting op = %+v", got)
+	}
+}

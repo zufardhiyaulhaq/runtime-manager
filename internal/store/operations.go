@@ -65,6 +65,14 @@ func (t *Tx) SupersedeRunning(cluster, instance string) error {
 	return t.SupersedeOthers(cluster, instance, "")
 }
 
+// SupersedeWaiting ends the operations of an instance that wait for
+// approval. A new request that waits uses it: a running operation goes on
+// until the new change is approved.
+func (t *Tx) SupersedeWaiting(cluster, instance string) error {
+	return t.Exec(`UPDATE operations SET state = 'SUPERSEDED', message = 'a newer change replaced it', finished_at = now(), updated_at = now()
+		WHERE cluster = $1 AND instance = $2 AND state = 'WAITING_APPROVAL'`, cluster, instance)
+}
+
 // SupersedeOthers ends the unfinished operations of an instance, except the
 // operation keep. An approved change uses it: its own Operation is the one
 // that goes on.
