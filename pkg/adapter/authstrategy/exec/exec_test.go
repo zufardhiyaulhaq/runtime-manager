@@ -37,7 +37,7 @@ func TestExecProviderConfigKeys(t *testing.T) {
 	if s.Name() != "exec" || s.NeedsBootstrap() {
 		t.Fatalf("name=%q bootstrap=%v", s.Name(), s.NeedsBootstrap())
 	}
-	out, err := login(t, `{"exec_provider_config":{"command":"argocd-k8s-auth","args":["gcp"],"env":{"A":"b"},"api_version":"client.authentication.k8s.io/v1beta1","install_hint":"install it"}}`, "")
+	out, err := login(t, `{"exec_provider_config":{"command":"argocd-k8s-auth","args":["token"],"env":{"A":"b"},"api_version":"client.authentication.k8s.io/v1beta1","install_hint":"install it"}}`, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestExecProviderConfigKeys(t *testing.T) {
 	if p["command"] != "argocd-k8s-auth" || p["apiVersion"] != "client.authentication.k8s.io/v1beta1" || p["installHint"] != "install it" {
 		t.Errorf("provider = %v", p)
 	}
-	if args, _ := p["args"].([]any); len(args) != 1 || args[0] != "gcp" {
+	if args, _ := p["args"].([]any); len(args) != 1 || args[0] != "token" {
 		t.Errorf("args = %v", p["args"])
 	}
 	if env, _ := p["env"].(map[string]any); env["A"] != "b" {
@@ -130,7 +130,7 @@ func TestExecConformance(t *testing.T) {
 	conformance.ClusterAuthStrategy(t, exec.New(), conformance.StrategyFixture{
 		Input: adapter.LoginInput{Cluster: adapter.ClusterInfo{
 			Name:       "c1",
-			AuthConfig: json.RawMessage(`{"exec_provider_config":{"command":"argocd-k8s-auth","args":["gcp"]}}`),
+			AuthConfig: json.RawMessage(`{"exec_provider_config":{"command":"argocd-k8s-auth","args":["token"]}}`),
 		}},
 		BadConfig: json.RawMessage(`{"command":"x"}`),
 	})
