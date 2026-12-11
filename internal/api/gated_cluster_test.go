@@ -12,6 +12,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	argoapi "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
@@ -24,6 +25,12 @@ var gatedLabels = map[string]string{"env": "prod", "approval": "required"}
 // harness policy gates. It logs in with provided-token from ref db://t1.
 func gatedCluster(t *testing.T) *harness {
 	t.Helper()
+	return gatedClusterWith(t, gatedLabels)
+}
+
+// gatedClusterWith is gatedCluster with other cluster labels.
+func gatedClusterWith(t *testing.T, labels map[string]string) *harness {
+	t.Helper()
 	h := newHarness(t)
 	h.seedArgoCD("a1")
 	h.catalog()
@@ -31,7 +38,7 @@ func gatedCluster(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	body := providedTokenBody("c1", map[string]any{"strategy": "provided-token", "config": map[string]any{"token_ref": "db://t1"}})
-	body["labels"] = gatedLabels
+	body["labels"] = labels
 	if r := h.do("POST", "/v1/clusters", body); r.Code != 201 {
 		t.Fatalf("onboard: %d %s", r.Code, r.Body)
 	}
@@ -168,8 +175,14 @@ func TestGatedEndpointNeedsRefs(t *testing.T) {
 // 202. It returns the waiting Operation.
 func (h *harness) requestEndpoint() store.Operation {
 	h.t.Helper()
+	return h.requestEndpointTo(newServer)
+}
+
+// requestEndpointTo is requestEndpoint to server.
+func (h *harness) requestEndpointTo(server string) store.Operation {
+	h.t.Helper()
 	before := h.do("GET", "/v1/clusters/c1", nil)
-	r := h.do("PATCH", "/v1/clusters/c1/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{"server": newServer}}, "If-Match", etag(before))
+	r := h.do("PATCH", "/v1/clusters/c1/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{"server": server}}, "If-Match", etag(before))
 	if r.Code != http.StatusAccepted {
 		h.t.Fatalf("patch: %d %s", r.Code, r.Body)
 	}
@@ -185,7 +198,7 @@ func (h *harness) requestEndpoint() store.Operation {
 			From, To adapter.Endpoint
 		} `json:"request"`
 	}
-	if err := json.Unmarshal(op.Params, &prm); err != nil || prm.Request.From.Server != argoServer || prm.Request.To.Server != newServer {
+	if err := json.Unmarshal(op.Params, &prm); err != nil || prm.Request.From.Server != argoServer || prm.Request.To.Server != server {
 		h.t.Errorf("params = %s (%v)", op.Params, err)
 	}
 	return op
@@ -364,5 +377,98 @@ func TestApprovedOffboardWaitsForClusterLock(t *testing.T) {
 	}
 	if c := h.cluster("c1"); c.State != store.ClusterOffboarding {
 		t.Errorf("cluster = %s", c.State)
+	}
+}
+
+const offboardedMsg = "the cluster is being offboarded"
+
+// approveEndpoint requests an endpoint change to newServer and approves it.
+// No reconciler runs, so the Operation stays RUNNING.
+func (h *harness) approveEndpoint() store.Operation {
+	h.t.Helper()
+	op := h.requestEndpoint()
+	h.decide(adapter.ApprovalApproved, "")
+	if got := h.op(op.ID); got.State != store.OpRunning {
+		h.t.Fatalf("approved endpoint change = %+v", got)
+	}
+	return op
+}
+
+func (h *harness) wantFailed(id, msg string) {
+	h.t.Helper()
+	if got := h.op(id); got.State != store.OpFailed || got.Message != msg {
+		h.t.Errorf("operation = %+v, want FAILED %q", got, msg)
+	}
+}
+
+func TestApprovedOffboardEndsEndpointChange(t *testing.T) {
+	h := gatedCluster(t)
+	ep := h.approveEndpoint()
+	off := h.offboardOp(h.offboard("c1", ""))
+	h.decide(adapter.ApprovalApproved, "")
+	if o := h.op(off); o.State != store.OpRunning {
+		t.Fatalf("offboard = %+v", o)
+	}
+	h.wantFailed(ep.ID, offboardedMsg)
+}
+
+func TestOffboardEndsClusterChanges(t *testing.T) {
+	h := gatedClusterWith(t, map[string]string{"env": "prod", "approval": "partial"})
+	h.nsAddon()
+	if r := putNS(h, "team-a", map[string]any{}); r.Code != 201 {
+		t.Fatalf("put: %d %s", r.Code, r.Body)
+	}
+	running := h.approveEndpoint()
+	waitingEP := h.requestEndpointTo("https://10.0.0.12:6443")
+	cur := h.do("GET", "/v1/clusters/c1/namespaces/team-a", nil)
+	d := h.as("ops-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil, "If-Match", etag(cur))
+	nsOp := h.waitingOp(opOf(t, d)["id"].(string), "namespace-delete")
+
+	// Offboard is not gated on this cluster: it starts at once.
+	r := h.offboard("c1", "")
+	if id := h.offboardOp(r); h.op(id).State != store.OpRunning {
+		t.Fatalf("offboard = %+v", h.op(id))
+	}
+	h.wantFailed(running.ID, offboardedMsg)
+	h.wantFailed(waitingEP.ID, offboardedMsg)
+	h.wantFailed(nsOp.ID, offboardedMsg)
+	if g := h.do("GET", "/v1/clusters/c1/namespaces/team-a", nil); g.json(t)["desired"] != true {
+		t.Errorf("namespace = %s", g.Body)
+	}
+}
+
+func TestSecondApprovedEndpointRefused(t *testing.T) {
+	h := gatedCluster(t)
+	first := h.approveEndpoint()
+	second := h.requestEndpointTo("https://10.0.0.12:6443")
+	h.decide(adapter.ApprovalApproved, "")
+	h.wantFailed(second.ID, "another endpoint change of this cluster is running; send this one again when it ends")
+	if o := h.op(first.ID); o.State != store.OpRunning {
+		t.Errorf("first = %+v", o)
+	}
+}
+
+func TestApprovedEndpointRunsAfterLongOutage(t *testing.T) {
+	h := gatedCluster(t)
+	op := h.approveEndpoint()
+	// The reconciler was down for an hour: the change still runs, because
+	// the cluster lock is free.
+	storetest.Exec(t, h.store, `UPDATE operations SET started_at = now() - interval '1 hour' WHERE id::text = '`+op.ID+`'`)
+	h.startReconciler(config.Reconcile{})
+	h.waitOp(op.ID, store.OpSucceeded)
+}
+
+func TestApprovedEndpointTimesOutWhileLockBusy(t *testing.T) {
+	h := gatedCluster(t)
+	op := h.approveEndpoint()
+	unlock, err := h.store.LockCluster(context.Background(), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	h.startReconciler(config.Reconcile{OperationTimeout: 300 * time.Millisecond})
+	got := h.waitOp(op.ID, store.OpFailed)
+	if !strings.Contains(got.Message, "timed out") || !strings.Contains(got.Message, "another operation held the cluster") {
+		t.Errorf("message = %q", got.Message)
 	}
 }

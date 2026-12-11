@@ -245,6 +245,7 @@ func newHarness(t *testing.T) *harness {
 	policy, err := approval.NewPolicy([]config.ApprovalRule{
 		{Addons: []string{gatedAddon}, Gate: testGateName},
 		{Kinds: []string{"offboard", "update-endpoint", "namespace-delete"}, ClusterSelector: map[string]string{"approval": "required"}, Gate: testGateName},
+		{Kinds: []string{"update-endpoint", "namespace-delete"}, ClusterSelector: map[string]string{"approval": "partial"}, Gate: testGateName},
 	}, gates)
 	if err != nil {
 		t.Fatal(err)

@@ -107,8 +107,9 @@ type endpointChange struct {
 // ApplyEndpoint starts an approved endpoint change. It is the approval
 // Applier for kind update-endpoint: tx already holds the Operation row lock.
 // The cluster must still be READY and unchanged since the request
-// (params.rv). The Operation becomes RUNNING; the reconciler then runs the
-// change (RunEndpoint).
+// (params.rv), and no other endpoint change of it may be RUNNING. The
+// Operation becomes RUNNING; the reconciler then runs the change
+// (RunEndpoint).
 func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Operation) error {
 	var prm endpointRequest
 	if err := json.Unmarshal(op.Params, &prm); err != nil {
@@ -116,6 +117,14 @@ func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Oper
 	}
 	if _, err := s.approvedCluster(tx, op, prm.RV); err != nil {
 		return err
+	}
+	// The cluster row lock is held, so two approvals cannot both pass here.
+	running, err := tx.RunningClusterOperation(op.Cluster, "update-endpoint")
+	if err != nil {
+		return err
+	}
+	if running != nil {
+		return &approval.Refused{Msg: "another endpoint change of this cluster is running; send this one again when it ends"}
 	}
 	ok, err := tx.StartWaitingOperation(op.ID, 0)
 	if err != nil {
@@ -129,15 +138,12 @@ func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Oper
 
 // RunEndpoint runs an approved endpoint change: a RUNNING update-endpoint
 // Operation. It takes the cluster lock; when another operation holds it,
-// RunEndpoint returns nil and the next pass tries again. Then it runs the
-// same steps as MoveEndpoint from the login on, to params.request.to, with no
-// login material, and ends the Operation. It returns an error only when the
-// Operation could not be read or ended.
+// RunEndpoint returns an error that wraps store.ErrBusy, changes nothing, and
+// the next pass tries again. Then it runs the same steps as MoveEndpoint from
+// the login on, to params.request.to, with no login material, and ends the
+// Operation. Any other error means the Operation could not be read or ended.
 func (s *Service) RunEndpoint(ctx context.Context, op store.Operation) error {
 	release, err := s.Store.LockCluster(ctx, op.Cluster)
-	if errors.Is(err, store.ErrBusy) {
-		return nil
-	}
 	if err != nil {
 		return err
 	}

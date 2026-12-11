@@ -76,14 +76,18 @@ func (s *Service) Offboard(ctx context.Context, p adapter.Principal, cluster str
 		return op, fail(http.StatusConflict, "cluster %s is %s; offboarding needs a READY cluster", cluster, cl.State)
 	}
 	if gate := s.gateFor("offboard", cl); gate != "" && cl.State == store.ClusterReady {
+		// As in MoveEndpoint: once the lock is held, the caller going away
+		// does not stop the request or the gate call.
+		dctx, cancel := s.detach(ctx)
+		defer cancel()
 		params := offboardRequest{Request: OffboardParams{Mode: mode}, RV: cl.RV}
 		summary := fmt.Sprintf("offboard cluster %s (mode %s)", cluster, mode)
-		op, err := s.requestGated(ctx, p, "offboard", gate, cl, params, params.Request)
+		op, err := s.requestGated(dctx, p, "offboard", gate, cl, params, params.Request)
 		if err != nil {
 			return op, err
 		}
 		release() // the gate call below needs no lock
-		return s.requested(ctx, op, summary), nil
+		return s.requested(dctx, op, summary), nil
 	}
 	params, _ := json.Marshal(OffboardParams{Mode: mode})
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
@@ -130,6 +134,9 @@ func startOffboard(tx *store.Tx, actor string, cur store.Cluster, op store.Opera
 	if _, err := tx.DisableClusterInstances(cur.Name); err != nil {
 		return op, err
 	}
+	if err := endClusterChanges(tx, cur.Name); err != nil {
+		return op, err
+	}
 	if op.ID == "" {
 		if op, err = tx.CreateOperation(op); err != nil {
 			return op, err
@@ -146,6 +153,24 @@ func startOffboard(tx *store.Tx, actor string, cur store.Cluster, op store.Opera
 	// The audit row holds the cluster as the API shows it: no auth
 	// config, no access config.
 	return op, tx.Audit(store.AuditEntry{Actor: actor, Action: "offboard-start", ObjectKind: "cluster", ObjectKey: cur.Name, Before: cur, After: out})
+}
+
+// offboardingMsg ends the cluster changes an offboard makes pointless.
+const offboardingMsg = "the cluster is being offboarded"
+
+// endClusterChanges ends the endpoint changes (running or waiting) and the
+// waiting namespace deletes of a cluster that starts offboarding. Nothing
+// else would end them: the reconciler runs them only on a READY cluster.
+// Both offboard paths hold the cluster lock, so RunEndpoint is not in the
+// middle of one.
+func endClusterChanges(tx *store.Tx, cluster string) error {
+	if err := tx.FinishClusterOperations(cluster, "update-endpoint", store.OpFailed, offboardingMsg); err != nil {
+		return err
+	}
+	if err := tx.FinishWaitingClusterOperations(cluster, "update-endpoint", store.OpFailed, offboardingMsg); err != nil {
+		return err
+	}
+	return tx.FinishWaitingClusterOperations(cluster, "namespace-delete", store.OpFailed, offboardingMsg)
 }
 
 // ApplyOffboard starts an approved offboard. It is the approval Applier for

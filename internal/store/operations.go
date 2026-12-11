@@ -216,6 +216,13 @@ func (t *Tx) FinishClusterOperations(cluster, kind, state, msg string) error {
 		WHERE cluster = $1 AND instance = '' AND kind = $2 AND state = 'RUNNING'`, cluster, kind, state, msg)
 }
 
+// FinishWaitingClusterOperations ends every operation of a kind that belongs
+// to the cluster itself and still waits for approval.
+func (t *Tx) FinishWaitingClusterOperations(cluster, kind, state, msg string) error {
+	return t.Exec(`UPDATE operations SET state = $3, message = $4, finished_at = now(), updated_at = now()
+		WHERE cluster = $1 AND instance = '' AND kind = $2 AND state = 'WAITING_APPROVAL'`, cluster, kind, state, msg)
+}
+
 // GetOperationForUpdate reads and locks an operation row.
 func (t *Tx) GetOperationForUpdate(id string) (Operation, error) {
 	rows, err := t.tx.Query(t.ctx, `SELECT `+opCols+` FROM operations WHERE id::text = $1 FOR UPDATE`, id)
