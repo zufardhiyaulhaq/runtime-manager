@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -61,8 +63,12 @@ func (s *Store) ListOrphans(ctx context.Context, f OrphanFilter, p Page) ([]Orph
 		WHERE ($1 = '' OR cluster = $1) AND ($2 = '' OR argocd_instance = $2)`
 	args := []any{f.Cluster, f.ArgoCDInstance}
 	if after != "" {
-		q += ` AND (argocd_instance || '|' || project || '|' || name) > $3`
-		args = append(args, after)
+		parts := strings.SplitN(after, "|", 3)
+		if len(parts) != 3 {
+			return nil, "", fmt.Errorf("bad cursor")
+		}
+		q += ` AND (argocd_instance, project, name) > ($3, $4, $5)`
+		args = append(args, parts[0], parts[1], parts[2])
 	}
 	q += ` ORDER BY argocd_instance, project, name LIMIT ` + itoa(p.limit()+1)
 	rows, err := s.pool.Query(ctx, q, args...)

@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -151,9 +152,20 @@ func TestApprovalWakesWorker(t *testing.T) {
 	mustTx(t, s, func(tx *store.Tx) error { _, err := tx.StartWaitingOperation(op.ID, 1); return err })
 	wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	n, err := conn.Conn().WaitForNotification(wctx)
-	if err != nil || n.Payload != "*" {
-		t.Fatalf("notification = %+v, err %v", n, err)
+	// The channel is shared by every test schema, so skip payloads of other
+	// workers and wait for the "*" this approval sends.
+	for {
+		n, err := conn.Conn().WaitForNotification(wctx)
+		if err != nil {
+			t.Fatalf("no '*' notification: %v", err)
+		}
+		if n.Payload == "*" {
+			break
+		}
+	}
+	var trig int
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM pg_trigger WHERE tgname = 'operations_started' AND tgrelid = 'operations'::regclass`).Scan(&trig); err != nil || trig != 1 {
+		t.Errorf("operations_started trigger count = %d, err %v", trig, err)
 	}
 }
 
@@ -251,6 +263,57 @@ func TestReplaceOrphansKeepsFirstSeen(t *testing.T) {
 		t.Fatal(err)
 	}
 	if left, _, _ := s.ListOrphans(ctx, store.OrphanFilter{}, store.Page{}); len(left) != 0 {
+		t.Errorf("left = %+v", left)
+	}
+}
+
+func TestListOrphansPagesInTupleOrder(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	for _, n := range []string{"lc-a", "lc-a1"} {
+		storetest.Exec(t, s, `INSERT INTO argocd_instances (name, url) VALUES ($1, 'https://argocd.example.com')`, n)
+		if err := s.ReplaceOrphans(ctx, n, "c-"+n, []store.Orphan{{Project: "p", Name: "n1"}, {Project: "p", Name: "n2"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"lc-a/n1", "lc-a/n2", "lc-a1/n1", "lc-a1/n2"}
+	var got []string
+	cursor := ""
+	for i := 0; i < 10; i++ {
+		items, next, err := s.ListOrphans(ctx, store.OrphanFilter{}, store.Page{Limit: 1, Cursor: cursor})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range items {
+			got = append(got, o.ArgoCDInstance+"/"+o.Name)
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestReplaceOrphansLeavesOthersAlone(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	for _, n := range []string{"x", "y"} {
+		storetest.Exec(t, s, `INSERT INTO argocd_instances (name, url) VALUES ($1, 'https://argocd.example.com')`, n)
+	}
+	o := func(n string) []store.Orphan { return []store.Orphan{{Project: "p", Name: n}} }
+	for _, c := range []struct{ a, c, n string }{{"x", "c1", "a"}, {"x", "c2", "b"}, {"y", "c1", "c"}} {
+		if err := s.ReplaceOrphans(ctx, c.a, c.c, o(c.n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.ReplaceOrphans(ctx, "x", "c1", nil); err != nil {
+		t.Fatal(err)
+	}
+	left, _, _ := s.ListOrphans(ctx, store.OrphanFilter{}, store.Page{})
+	if len(left) != 2 || left[0].Name != "b" || left[1].Name != "c" {
 		t.Errorf("left = %+v", left)
 	}
 }
