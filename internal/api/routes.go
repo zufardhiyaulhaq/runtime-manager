@@ -75,6 +75,10 @@ var routes = []route{
 	{"GET", "/v1/audit", "listAudit", read},
 	{"GET", "/v1/orphans", "listOrphans", read},
 	{"GET", "/v1/inventories", "listInventories", read},
+	{"GET", "/v1/catalog-sources", "listCatalogSources", read},
+	// A git webhook calls it with no token. The handler only sends one
+	// NOTIFY for a configured source and reads no body.
+	{"POST", "/v1/catalog-sources/{s}:sync", "syncCatalogSource", ActionAnonymous},
 }
 
 // Actions maps every operationId to the action it needs.
@@ -177,7 +181,7 @@ var matchMux = func() *http.ServeMux {
 	return buildMux(func(rt route) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Op", rt.opID)
-			for _, p := range []string{"i", "a", "v", "o", "c", "n", "ns", "id"} {
+			for _, p := range []string{"i", "a", "v", "o", "c", "n", "ns", "id", "s"} {
 				if v := r.PathValue(p); v != "" {
 					w.Header().Set("X-Param-"+p, v)
 				}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -447,4 +448,130 @@ func (s *Store) AllAddons(ctx context.Context) ([]Addon, error) {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByName[Addon])
+}
+
+// The functions below are for a catalog sync. The caller holds the addon row
+// lock (LockAddon with exclusive) in the same transaction, so the API's owner
+// check waits for the sync. Each one compares before it writes: a row that is
+// already as wanted is not written, so its rv does not move and no NOTIFY is
+// sent.
+
+// sameJSON reports whether a and b are equal as JSON. It makes a value read
+// from Postgres and the same value read from a file compare equal, whatever
+// the number types and key order.
+func sameJSON(a, b any) bool {
+	x, err1 := json.Marshal(a)
+	y, err2 := json.Marshal(b)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	var u, v any
+	if json.Unmarshal(x, &u) != nil || json.Unmarshal(y, &v) != nil {
+		return false
+	}
+	return reflect.DeepEqual(u, v)
+}
+
+func addonBody(a Addon) any {
+	return []any{a.Category, a.Type, a.TargetNamespace, a.DependsOn, a.AllowFreeformValues, a.InstallSelector, a.UninstallPolicy, a.Source}
+}
+
+func versionBody(v AddonVersion) any {
+	return []any{v.Artifact, v.DefaultValues, v.ValuesSchema, v.K8sMin, v.K8sMax, v.ArgoCD, v.RequiresSecrets, v.Status}
+}
+
+func overlayBody(o Overlay) any {
+	return []any{o.Selector, o.Priority, o.Values, o.Source}
+}
+
+// PutAddon inserts a, or updates the stored addon when a field differs. It
+// reports whether it wrote.
+func (t *Tx) PutAddon(a Addon) (bool, error) {
+	a.defaults()
+	cur, err := t.LockAddon(a.Name, true)
+	if errors.Is(err, ErrNotFound) {
+		_, err = t.CreateAddon(a)
+		return err == nil, err
+	}
+	if err != nil || sameJSON(addonBody(cur), addonBody(a)) {
+		return false, err
+	}
+	_, err = t.UpdateAddon(a, cur.RV)
+	return err == nil, err
+}
+
+// VersionsOf returns every version of an addon, ordered by version.
+func (t *Tx) VersionsOf(addon string) ([]AddonVersion, error) {
+	rows, err := t.tx.Query(t.ctx, `SELECT `+versionCols+` FROM addon_versions WHERE addon = $1 ORDER BY version`, addon)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[AddonVersion])
+}
+
+// PutAddonVersion inserts v, or updates the stored version when a field
+// differs. It reports whether it wrote. A default version demotes the other
+// default of the addon, as CreateAddonVersion does.
+func (t *Tx) PutAddonVersion(v AddonVersion) (bool, error) {
+	v.defaults()
+	rows, err := t.tx.Query(t.ctx, `SELECT `+versionCols+` FROM addon_versions WHERE addon = $1 AND version = $2 FOR UPDATE`, v.Addon, v.Version)
+	cur, err := one[AddonVersion](rows, err)
+	if errors.Is(err, ErrNotFound) {
+		_, err = t.CreateAddonVersion(v)
+		return err == nil, err
+	}
+	if err != nil || sameJSON(versionBody(cur), versionBody(v)) {
+		return false, err
+	}
+	_, err = t.UpdateAddonVersion(v, cur.RV)
+	return err == nil, err
+}
+
+// MarkVersionMissing sets a version's status to missing and keeps the row.
+// It reports whether it wrote: a version that is missing already is left
+// alone.
+func (t *Tx) MarkVersionMissing(addon, version string) (bool, error) {
+	tag, err := t.tx.Exec(t.ctx, `UPDATE addon_versions SET status = 'missing', rv = rv + 1, updated_at = now()
+		WHERE addon = $1 AND version = $2 AND status <> 'missing'`, addon, version)
+	return tag.RowsAffected() > 0, err
+}
+
+// PutOverlay inserts o, or updates the stored overlay when a field differs.
+// It reports whether it wrote.
+func (t *Tx) PutOverlay(o Overlay) (bool, error) {
+	o.defaults()
+	rows, err := t.tx.Query(t.ctx, `SELECT `+overlayCols+` FROM overlays WHERE addon = $1 AND name = $2 FOR UPDATE`, o.Addon, o.Name)
+	cur, err := one[Overlay](rows, err)
+	if errors.Is(err, ErrNotFound) {
+		_, err = t.CreateOverlay(o)
+		return err == nil, err
+	}
+	if err != nil || sameJSON(overlayBody(cur), overlayBody(o)) {
+		return false, err
+	}
+	_, err = t.UpdateOverlay(o, cur.RV)
+	return err == nil, err
+}
+
+// DeleteOverlaysOfSource deletes the overlays of an addon that came from
+// source and are not in keep, and returns their names. Unlike DeleteOverlay
+// it does not look at the clusters: the source removed them.
+func (t *Tx) DeleteOverlaysOfSource(addon, source string, keep []string) ([]string, error) {
+	if keep == nil {
+		keep = []string{}
+	}
+	rows, err := t.tx.Query(t.ctx, `DELETE FROM overlays WHERE addon = $1 AND source = $2 AND NOT (name = ANY($3)) RETURNING name`, addon, source, keep)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// AddonsOfSource returns the names of the addons whose source is source.
+func (s *Store) AddonsOfSource(ctx context.Context, source string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT name FROM addons WHERE source = $1 ORDER BY name`, source)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }

@@ -213,9 +213,16 @@ func TestResyncUpdatesLabels(t *testing.T) {
 	}
 	wctx, cancel := context.WithTimeout(bg, 5*time.Second)
 	defer cancel()
-	n, err := conn.WaitForNotification(wctx)
-	if err != nil || n.Payload != "a1" {
-		t.Fatalf("notification = %v, %v; want payload a1", n, err)
+	// The channel is shared by every test schema, so skip payloads of other
+	// tests and wait for the "a1" this change sends.
+	for {
+		n, err := conn.WaitForNotification(wctx)
+		if err != nil {
+			t.Fatalf("no notification with payload a1: %v", err)
+		}
+		if n.Payload == "a1" {
+			break
+		}
 	}
 
 	// The same answer again changes nothing.

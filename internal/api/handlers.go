@@ -11,6 +11,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/inventory"
@@ -41,6 +42,8 @@ type Services struct {
 	Namespaces *namespaces.Service
 	Approval   *approval.Service
 	Inventory  *inventory.Service
+	// Catalog lists the catalog sources; the leader runs their syncs.
+	Catalog *catalog.Syncer
 }
 
 // handlers maps operationIds to their handlers; others answer 501.
@@ -94,6 +97,8 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"cancelOperation":      s.cancelOperation,
 		"approvalCallback":     s.approvalCallback,
 		"listInventories":      s.listInventories,
+		"listCatalogSources":   s.listCatalogSources,
+		"syncCatalogSource":    s.syncCatalogSource,
 	}
 }
 

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,4 +52,19 @@ func (s *Store) ListSyncStatus(ctx context.Context, kind string) ([]SyncStatus, 
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByName[SyncStatus])
+}
+
+// GetSyncStatus reads the status of one source. A source with no status yet
+// gives a zero status with Kind and Name set and an empty Errors map.
+func (s *Store) GetSyncStatus(ctx context.Context, kind, name string) (SyncStatus, error) {
+	rows, err := s.pool.Query(ctx, `SELECT kind, name, revision, error, errors, last_attempt_at, last_success_at
+		FROM sync_status WHERE kind = $1 AND name = $2`, kind, name)
+	st, err := one[SyncStatus](rows, err)
+	if errors.Is(err, ErrNotFound) {
+		return SyncStatus{Kind: kind, Name: name, Errors: map[string]string{}}, nil
+	}
+	if st.Errors == nil {
+		st.Errors = map[string]string{}
+	}
+	return st, err
 }

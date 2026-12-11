@@ -163,6 +163,80 @@ Your system answers 1 call. When `token_env` is set, it carries `Authorization: 
 
 The answer is `{"kubeconfig": "<base64>"}`. `404` means there is no kubeconfig for this cluster, and the onboarding fails with `422`. `access_config` is what the cluster stores for access: today only `kubeconfig_ref`, when the onboard request gave one. The request never holds the kubeconfig of the onboard request, the auth config or any login material. The answer is kept in memory, is never stored and is never logged. Any answer other than `2xx` is a failure, and the error names the URL and the status code, never the body. The same protocol is in `api/openapi.yaml` under `x-access-http-protocol`.
 
+## Git catalog
+
+The catalog of addons, versions and overlays can live in git instead of in API calls. runtime-manager reads it and writes it to the database. Git changes are not gated, like API catalog changes.
+
+```yaml
+catalog_sources:
+  - name: platform
+    type: git
+    url: https://git.example.com/platform/catalog.git
+    branch: main            # default main
+    path: catalog           # the folder in the repository; default "" (the root)
+    token_env: CATALOG_TOKEN  # optional; sent as the basic-auth password
+    interval: 5m            # default 5m
+```
+
+A source name is a DNS label and is used once; `builtin`, `inline` and `api` are reserved. `url` is `https://` or `file://`. `file://` is for tests and local use: it runs the `git` binary, so git must be installed (the container image has no git). A private build can add its own source with `server.WithCatalogSource`; a config entry uses it by putting the source's `Name()` in `type`.
+
+### Layout
+
+```
+<path>/addons/<addon>/addon.yaml
+<path>/addons/<addon>/versions/<version>.yaml
+<path>/addons/<addon>/overlays/<overlay>.yaml
+```
+
+Each file is the body of the matching API call in YAML: `POST /v1/addons`, `POST /v1/addons/{a}/versions` and `POST /v1/addons/{a}/overlays`. The name comes from the path. A `name` (or `version`) field may be left out; when it is there, it must match the path.
+
+```yaml
+# addons/ingress/addon.yaml
+target_namespace: ingress
+category: networking
+---
+# addons/ingress/versions/4.11.0.yaml
+artifact: {repo_url: https://charts.example.com, chart: ingress, target_revision: 4.11.0}
+status: default
+default_values: {replicas: 2}
+---
+# addons/ingress/overlays/prod.yaml
+selector: env=prod
+priority: 10
+values: {replicas: 3}
+```
+
+(The `---` lines only split the example; each file holds one document.)
+
+A version may use status `available`, `default`, `deprecated` or `blocked`. `missing` is set only by runtime-manager. Files outside `addons/<addon>/` are ignored.
+
+### How a sync applies the files
+
+Each addon is applied on its own, all or nothing:
+
+- **A broken addon folder** keeps its last good state, and its error shows in `errors` of the source status. A broken folder has any of: bad YAML, an unknown field, an unknown file (for example `notes.txt` or `x.yml`), a name that does not match the path, status `missing`, 2 default versions, no `addon.yaml`, or a value the API would refuse with `422`. The other addons still apply.
+- **An addon that the API or another source owns** is skipped, and its error says `owned by <owner>`.
+- **Present files** are written when they differ from the database. A file that did not change is not written again, so its ETag stays.
+- **A version that is gone from git** becomes `missing`. Its row stays, so running instances keep working and render as before. A `missing` version takes no new installs. When the file comes back, the version gets its status from the file again.
+- **An overlay that is gone from git** is deleted.
+- **An addon folder that is gone from git** keeps its addon row; all its versions become `missing` and its overlays are deleted.
+
+A sync never uninstalls anything and never changes an instance. Each sync that changed rows writes one audit row (actor `catalog:<source>`, action `sync`, object `catalog_source/<source>`, with the revision and the changed addons) and one `catalog.synced` event.
+
+An addon that a source owns can only change in git. The API answers `PATCH` or `DELETE` on the addon, and any write to its versions or overlays, with `409`: `addon <a> is owned by catalog source <s>; change it in git`.
+
+### When it syncs
+
+The leader syncs each source when it starts to lead, then every `interval`. To sync sooner, point a git webhook at:
+
+```
+POST https://<runtime-manager>/v1/catalog-sources/<source>:sync
+```
+
+It needs no token and ignores the body: the content always comes from git. It answers `202`, or `404` for an unknown source. The leader runs at most one sync of a source every 10 seconds; calls in between merge into one sync at the end of the 10 seconds.
+
+A failed fetch changes no catalog row. An empty or missing catalog folder (or branch) is a failed fetch too, so a wrong `path` cannot mark the whole catalog `missing`: the last good state stays. `GET /v1/catalog-sources` shows each source with `type`, `revision` (the last one applied), `last_attempt_at`, `last_success_at`, `error` (empty after a good sync) and `errors` (per addon). A failed fetch keeps `errors` from the last good sync. A `catalog.sync_failed` event is written when the error or the addon errors change and something fails, not on every attempt.
+
 ## Events
 
 runtime-manager can tell other systems what happens in it. Each change writes an event in the same database transaction as the change, so no event is lost and none is sent for a change that did not commit. The leader sends the events to the sinks in the config file.

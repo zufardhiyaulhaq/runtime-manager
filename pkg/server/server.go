@@ -17,6 +17,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
@@ -97,16 +98,20 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if err != nil {
 		return err
 	}
-	// The catalog sources are for the leader's catalog sync (added later).
+	// The catalog sources are for the leader's catalog sync.
 	catalogs, err := buildCatalogSources(cfg.CatalogSources, o.catalogs)
 	if err != nil {
 		return err
 	}
-	_ = catalogs
 	invTypes := map[string]string{}
 	invIntervals := map[string]time.Duration{}
 	for _, c := range cfg.Inventories {
 		invTypes[c.Name], invIntervals[c.Name] = c.Type, c.Interval
+	}
+	catTypes := map[string]string{}
+	catIntervals := map[string]time.Duration{}
+	for _, c := range cfg.CatalogSources {
+		catTypes[c.Name], catIntervals[c.Name] = c.Type, c.Interval
 	}
 	st, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -172,6 +177,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		}}
 	login := clusterlogin.Deps{Strategies: strategies, Access: access, Creds: creds}
 	invs := &inventory.Service{Store: st, Inventories: inventories, Types: invTypes}
+	cats := &catalog.Syncer{Store: st, Sources: catalogs, Types: catTypes}
 	ob := &onboard.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo, Instances: inst, Inventory: invs}
 	cops := &clusterops.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo, Log: log}
 	nss := &namespaces.Service{Store: st}
@@ -191,7 +197,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 
 	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Authenticators: authn, Authorizer: authz,
 		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops,
-			Namespaces: nss, Approval: appr, Inventory: invs}})
+			Namespaces: nss, Approval: appr, Inventory: invs, Catalog: cats}})
 	opsH := api.NewOpsHandler(st, promReg)
 
 	apiL, opsL := o.apiL, o.opsL
@@ -216,7 +222,8 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		// and deletes old ones, so the outbox does not grow.
 		Events:         &events.Deliverer{Store: st, Sinks: sinks, Filters: filters, Metrics: m, Logger: log},
 		EventsInterval: cfg.Events.Interval,
-		Inventory:      invs, InventoryIntervals: invIntervals})
+		Inventory:      invs, InventoryIntervals: invIntervals,
+		Catalog: cats, CatalogIntervals: catIntervals})
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	wg.Add(3)

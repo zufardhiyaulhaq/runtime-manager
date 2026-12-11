@@ -1,0 +1,39 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
+)
+
+// listCatalogSources lists the configured catalog sources and the result of
+// the last sync of each.
+func (s *Server) listCatalogSources(w http.ResponseWriter, r *http.Request) {
+	items := []catalog.Status{}
+	if s.d.Catalog != nil {
+		var err error
+		if items, err = s.d.Catalog.Statuses(r.Context()); err != nil {
+			s.storeErr(w, r, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// syncCatalogSource asks the leader to sync a catalog source soon. It needs
+// no login (a git webhook calls it), so it does one thing only: one NOTIFY
+// for a configured source. It does not read the body. The content always
+// comes from the source itself, and the leader runs at most one sync per
+// source every 10 s, so many calls cost no more than one.
+func (s *Server) syncCatalogSource(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("s")
+	if s.d.Catalog == nil || !s.d.Catalog.Has(name) {
+		WriteProblem(w, http.StatusNotFound, "", "no catalog source "+name)
+		return
+	}
+	if err := s.d.Store.Notify(r.Context(), catalog.SyncPayload(name)); err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}

@@ -1,0 +1,236 @@
+package catalog
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+)
+
+// Result is what one Apply did. Changed lists the addons whose rows it wrote,
+// by name. Errors maps an addon to why it was left as it was.
+type Result struct {
+	Changed []string
+	Errors  map[string]string
+}
+
+// Actor is the audit actor of the changes a sync of catalog source name
+// writes.
+func Actor(source string) string { return "catalog:" + source }
+
+// ownedError is an addon of another owner: another source, or the API.
+type ownedError struct{ owner string }
+
+func (e *ownedError) Error() string { return "owned by " + e.owner }
+
+// Apply writes the parsed addons of catalog source source to the store
+// (D9). Each addon is one transaction, all or nothing:
+//
+//   - an entry with Err set keeps its last good state, and Err is reported;
+//   - an addon owned by another source or by the API is skipped and
+//     reported ("owned by <owner>");
+//   - present files are written when they differ from the stored rows (an
+//     unchanged row is not written, so its rv stays and no NOTIFY is sent);
+//   - a version in the store but not in parsed becomes missing; its row
+//     stays;
+//   - an overlay of this source that is not in parsed is deleted;
+//   - an addon of this source that is not in parsed keeps its row: all its
+//     versions become missing and its overlays are deleted.
+//
+// Nothing is uninstalled: no instance row is read or written. When rows
+// changed, one audit row (actor catalog:<source>, action sync) and one
+// catalog.synced event are written at the end, with the revision and the
+// changed addons. An error that is not caused by one addon's rows (for
+// example the database is down) stops Apply and is returned; the addons
+// written before it are in the audit row too.
+func Apply(ctx context.Context, st *store.Store, source string, parsed map[string]AddonFiles, rev string) (Result, error) {
+	res := Result{Errors: map[string]string{}}
+	names := make([]string, 0, len(parsed))
+	for n := range parsed {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	ours, err := st.AddonsOfSource(ctx, source)
+	if err != nil {
+		return res, err
+	}
+	var gone []string
+	for _, n := range ours {
+		if _, ok := parsed[n]; !ok {
+			gone = append(gone, n)
+		}
+	}
+
+	step := func(name string, fn func(tx *store.Tx) (bool, error)) error {
+		var changed bool
+		err := st.InTx(ctx, func(tx *store.Tx) (err error) {
+			changed, err = fn(tx)
+			return err
+		})
+		var owned *ownedError
+		switch {
+		case err == nil:
+			if changed {
+				res.Changed = append(res.Changed, name)
+			}
+			return nil
+		case errors.As(err, &owned):
+			res.Errors[name] = owned.Error()
+			return nil
+		case ctx.Err() == nil && store.IsDataError(err):
+			res.Errors[name] = err.Error()
+			return nil
+		}
+		return fmt.Errorf("addon %s: %w", name, err)
+	}
+
+	for _, n := range names {
+		af := parsed[n]
+		if af.Err != nil {
+			res.Errors[n] = af.Err.Error()
+			continue
+		}
+		if err = step(n, func(tx *store.Tx) (bool, error) { return applyAddon(tx, source, af) }); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		for _, n := range gone {
+			if err = step(n, func(tx *store.Tx) (bool, error) { return retireAddon(tx, source, n) }); err != nil {
+				break
+			}
+		}
+	}
+	sort.Strings(res.Changed)
+	if len(res.Changed) > 0 {
+		if aerr := record(ctx, st, source, rev, res.Changed); aerr != nil {
+			err = errors.Join(err, aerr)
+		}
+	}
+	return res, err
+}
+
+// record writes the audit row and the catalog.synced event of a sync that
+// changed rows.
+func record(ctx context.Context, st *store.Store, source, rev string, changed []string) error {
+	data := map[string]any{"revision": rev, "addons": changed}
+	return st.InTx(ctx, func(tx *store.Tx) error {
+		if err := tx.Audit(store.AuditEntry{Actor: Actor(source), Action: "sync", ObjectKind: "catalog_source", ObjectKey: source, After: data}); err != nil {
+			return err
+		}
+		return tx.Event("catalog.synced", "catalog_source", source, data)
+	})
+}
+
+// lockOwn locks the addon row (FOR UPDATE, as the API's writes on the addon
+// do) and checks that source owns it. found is false when there is no such
+// addon.
+func lockOwn(tx *store.Tx, source, name string) (found bool, err error) {
+	cur, err := tx.LockAddon(name, true)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if cur.Source != source {
+		return true, &ownedError{owner: cur.Source}
+	}
+	return true, nil
+}
+
+// applyAddon writes one addon folder in tx and reports whether it wrote.
+func applyAddon(tx *store.Tx, source string, af AddonFiles) (bool, error) {
+	name := af.Addon.Name
+	if _, err := lockOwn(tx, source, name); err != nil {
+		return false, err
+	}
+	a := af.Addon
+	a.Source = source
+	// PutAddon inserts a new addon (the insert holds its row lock) or
+	// updates this source's addon, which lockOwn holds.
+	changed, err := tx.PutAddon(a)
+	if err != nil {
+		return false, err
+	}
+	mark := func(wrote bool, err error) error {
+		changed = changed || wrote
+		return err
+	}
+
+	cur, err := tx.VersionsOf(name)
+	if err != nil {
+		return false, err
+	}
+	inGit := map[string]bool{}
+	for _, v := range af.Versions {
+		inGit[v.Version] = true
+	}
+	// Order keeps the one-default index valid at every statement: first a
+	// version that left git (a default among them stops being one), then
+	// the versions that are not default (an old default is demoted here),
+	// and the default one last.
+	for _, v := range cur {
+		if !inGit[v.Version] {
+			if err := mark(tx.MarkVersionMissing(name, v.Version)); err != nil {
+				return false, err
+			}
+		}
+	}
+	for _, last := range []bool{false, true} {
+		for _, v := range af.Versions {
+			if (v.Status == "default") == last {
+				if err := mark(tx.PutAddonVersion(v)); err != nil {
+					return false, err
+				}
+			}
+		}
+	}
+
+	keep := make([]string, 0, len(af.Overlays))
+	for _, o := range af.Overlays {
+		o.Source = source
+		keep = append(keep, o.Name)
+		if err := mark(tx.PutOverlay(o)); err != nil {
+			return false, err
+		}
+	}
+	deleted, err := tx.DeleteOverlaysOfSource(name, source, keep)
+	if err != nil {
+		return false, err
+	}
+	return changed || len(deleted) > 0, nil
+}
+
+// retireAddon handles an addon of this source that is gone from it: the row
+// stays, its versions become missing and its overlays are deleted.
+func retireAddon(tx *store.Tx, source, name string) (bool, error) {
+	found, err := lockOwn(tx, source, name)
+	if err != nil || !found {
+		// Deleted or taken by another owner since it was listed: not ours.
+		var owned *ownedError
+		if errors.As(err, &owned) {
+			err = nil
+		}
+		return false, err
+	}
+	cur, err := tx.VersionsOf(name)
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	for _, v := range cur {
+		wrote, err := tx.MarkVersionMissing(name, v.Version)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || wrote
+	}
+	deleted, err := tx.DeleteOverlaysOfSource(name, source, nil)
+	if err != nil {
+		return false, err
+	}
+	return changed || len(deleted) > 0, nil
+}

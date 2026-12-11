@@ -277,3 +277,22 @@ func isFK(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
+
+// IsDataError reports an error that a bad row causes, not the database: a
+// constraint the row breaks (SQLSTATE class 23, ErrExists), a value Postgres
+// refuses (class 22), or a row that changed in between (ErrConflict). Writing
+// other rows can still work.
+func IsDataError(err error) bool {
+	if errors.Is(err, ErrExists) || errors.Is(err, ErrConflict) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (strings.HasPrefix(pgErr.Code, "22") || strings.HasPrefix(pgErr.Code, "23"))
+}
+
+// Notify sends payload on the runtime_manager channel, which the leader
+// listens to.
+func (s *Store) Notify(ctx context.Context, payload string) error {
+	_, err := s.pool.Exec(ctx, `SELECT pg_notify('runtime_manager', $1)`, payload)
+	return err
+}
