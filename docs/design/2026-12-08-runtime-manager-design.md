@@ -71,11 +71,14 @@ Postgres is the **source of truth** for desired state and the audit log. ArgoCD 
 | `addon_versions` | `addon`, `version`, `artifact_ref`, `default_values`, `values_schema`, `k8s_min`, `k8s_max`, `argocd` (`syncOptions`, `ignoreDifferences`, `syncWave`), `requires_secrets[]`, `status` |
 | `overlays` | `addon`, `name`, `selector`, `priority`, `values`, `source` |
 | `argocd_instances` | `name`, `url`, `token_ref`, `status` (`active`, `draining`) |
-| `clusters` | `name`, `env`, `provider`, `labels`, `argocd_instance`, `argocd_endpoint` (`server`, `caData`, `serverName`, `proxyUrl`, client cert ref), `auth_strategy`, `auth_config`, `access_provider`, `inventory_source`, `state` (`ONBOARDING`, `READY`, `OFFBOARDING`, `OFFBOARDED`), `k8s_version` |
+| `clusters` | `name`, `env`, `provider`, `labels`, `argocd_instance`, `argocd_endpoint` (`server`, `caData`, `serverName`, `proxyUrl`, client cert ref), `auth_strategy`, `auth_config`, `access_provider`, `inventory_source`, `inventory_missing`, `inventory_note`, `state` (`ONBOARDING`, `READY`, `OFFBOARDING`, `OFFBOARDED`), `k8s_version` |
 | `instances` | `cluster`, `instance`, `addon`, `namespace`, `version`, `values`, `freeform`, `desired`, `management_mode`, `generation`, `observed_generation`, `state`, `health`, `last_error` |
 | `namespaces` | `cluster`, `name`, `labels`, `annotations`, `desired` |
 | `operations` | `id`, `kind`, `cluster`, `instance`, `target_generation`, `state`, `approval_ref`, `messages`, timestamps |
 | `audit_log`, `sessions` | Audit rows (kept forever); UI sessions |
+| `events` | `id`, `seq`, `type`, `subject_kind`, `subject_key`, `at`, `data`, `fanned_out`: the outbox (section 11) |
+| `event_deliveries` | `event_id`, `sink`, `state` (`PENDING`, `DELIVERED`, `DEAD`), `attempts`, `next_at`, `last_error` |
+| `sync_status` | `kind` (`inventory`, `catalog`), `name`, `revision`, `error`, `errors` (per addon), `last_attempt_at`, `last_success_at` |
 
 Version status: `available`, `default` (used when no version is given), `deprecated` (no new installs), `blocked` (no new installs, must upgrade), `missing` (gone from its source; like `blocked`).
 
@@ -154,7 +157,7 @@ Write rules: `If-Match` (ETag) on every write; the version must be `available` o
 
 Steps, each idempotent (a retry continues from the first step not done):
 
-1. Read cluster details from the inventory adapter.
+1. With `inventory: <name>`, read env, provider, labels and endpoint from that inventory. Giving any of these 4 fields as well is `400`. With `inventory` empty or `builtin`, the request carries them. A later `POST` may change a cluster's inventory (audited). Every inventory interval (default 1 h) the leader lists each inventory: changed env, provider or labels are written (audit actor `inventory:<name>`); a different endpoint is not applied but noted in `inventory_note`; a cluster missing from the list gets `inventory_missing`. A failed list changes nothing. A re-read never onboards or offboards.
 2. Only for `serviceaccount-token`: get an admin kubeconfig from the access provider (memory only), create the ServiceAccount, ClusterRoleBinding and long-lived token Secret, and read the token.
 3. `POST /api/v1/clusters?upsert=true` on the ArgoCD instance with `argocd_endpoint` and the login material. The service never stores the material; ArgoCD keeps it in its cluster secret.
 4. Create AppProject `addons-<cluster>`: this cluster as the only destination, catalog repos as the only sources.
@@ -184,7 +187,7 @@ Steps, each idempotent (a retry continues from the first step not done):
 
 `api` (default): admins write addons, versions and overlays through the API.
 
-`git`: the service syncs a repo every 5 minutes and on an optional webhook.
+`git`: the service syncs a repo branch (default `main`, under an optional `path`) every 5 minutes and on `POST /v1/catalog-sources/{name}:sync`. That call needs no login, ignores its body and returns `202`; the content always comes from git. The leader syncs one source at most once per 10 s; calls in between merge. URLs are `https://` (optional token) or `file://`.
 
 ```
 addons/<name>/addon.yaml
@@ -192,7 +195,16 @@ addons/<name>/versions/<version>.yaml
 addons/<name>/overlays/<overlay>.yaml
 ```
 
-Each addon belongs to one source (API writes to git-owned addons and duplicate names are refused). An addon whose files fail validation is skipped and keeps its last good state. A version gone from git becomes `missing`; nothing is uninstalled. `system-namespaces` is a normal addon whose chart ships with each release.
+Each file is the API body of `POST /v1/addons`, `.../versions` or `.../overlays` in YAML. The name comes from the path; a `name` or `version` field, if present, must match. Unknown fields and unknown files in an addon folder are errors. Git may set status `available`, `default`, `deprecated` or `blocked`; only the service sets `missing`.
+
+Apply rules, per addon, all or nothing:
+
+- An addon with any invalid file keeps its last good state; its error shows in `GET /v1/catalog-sources`.
+- Each addon belongs to one source. An addon owned by another source or by the API is skipped and reported. API writes to an addon whose source is not `api` are `409`.
+- Present files are upserted. A version gone from git becomes `missing` (row kept). An overlay gone from git is deleted. An addon gone from git keeps its row; its versions become `missing` and its overlays are deleted.
+- Nothing is uninstalled. Changes from git are not gated. Each sync that changed rows writes one audit row (actor `catalog:<source>`).
+
+`system-namespaces` is a normal addon whose chart ships with each release.
 
 ## 11. Adapters
 
@@ -214,6 +226,24 @@ Each interface has a local default, a generic `http` adapter where it makes sens
 | `Driver` | `argocd-helm` (HTTP and OCI repos) | by `addons.type` |
 | `ApprovalGate` | `none`, `http` | policy rules, first match wins |
 | `SecretResolver` | none in v1 | extension point |
+
+Adapters fetch or send data only. An inventory returns cluster details and a catalog source returns raw files and a revision; the core parses, validates, diffs and applies.
+
+**Events.** An event row is written in the same transaction as the change: SQL triggers on the rows write most of them, so no code path can forget one, and the catalog sync writes its own.
+
+| Type | When |
+|---|---|
+| `operation.waiting_approval`, `.running`, `.succeeded`, `.failed`, `.superseded`, `.cancelled` | an Operation is created or changes state (a reject is `failed`, with "rejected by ..." in `message`) |
+| `cluster.onboarded`, `cluster.offboarded` | `ONBOARDING` to `READY`; any state to `OFFBOARDED` |
+| `cluster.inventory_missing` | the cluster is gone from its inventory |
+| `instance.health_changed` | the ArgoCD health of an instance changed |
+| `breaker.tripped`, `breaker.reset` | the delete breaker of an ArgoCD instance |
+| `orphan.found` | a new orphan row |
+| `catalog.synced`, `catalog.sync_failed` | a sync changed rows; a sync error text changed |
+
+The body is `{id, type, time, subject: {kind, key}, data}`. `data` holds ids, names, states, `message`, generations and an API `path`; never values, params or login material. Each sink takes the types that start with one of its `types` (empty: all).
+
+Delivery: the leader fans out each new event once, one delivery row per matching sink, so a transaction that commits late is never skipped. Each delivery is sent on its own: `2xx` is delivered; anything else retries after `10s * 2^attempts` (max 1 h); 24 h after the event it is `DEAD`. A sink added later gets only new events; deliveries of a removed sink are deleted. Events are deleted 7 days after they happen when no delivery is `PENDING`. A webhook carries `X-Event-Id`, `X-Event-Type`, `X-Event-Timestamp` and `X-Event-Signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<body>">`, the scheme of the `http` approval gate.
 
 The ArgoCD token per instance is scoped to the service's own objects:
 

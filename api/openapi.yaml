@@ -917,6 +917,9 @@ components:
             argocd_endpoint: {$ref: '#/components/schemas/Endpoint'}
             auth_strategy: {type: string}
             access_provider: {type: string}
+            inventory: {type: string, description: 'The inventory that owns env, provider and labels; builtin when the request gave them'}
+            inventory_missing: {type: boolean, description: 'The cluster is gone from its inventory list'}
+            inventory_note: {type: string, description: 'What the inventory reports that was not applied, such as a different endpoint'}
             state: {type: string, enum: [ONBOARDING, READY, OFFBOARDING, OFFBOARDED]}
             k8s_version: {type: string}
             last_error: {type: string}

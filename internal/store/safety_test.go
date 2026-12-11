@@ -30,8 +30,8 @@ func TestMigrate0003Idempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := store.MigrationNames()
-	if got := names[len(names)-1]; got != "0003_safety.sql" {
-		t.Errorf("last migration = %q", got)
+	if len(names) < 3 || names[2] != "0003_safety.sql" {
+		t.Errorf("migrations = %v", names)
 	}
 	// An old Operation (no started_at) gets started_at = created_at.
 	seedLifecycleCluster(t, s, "c1")

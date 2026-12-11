@@ -1,0 +1,54 @@
+package store
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Sync status kinds.
+const (
+	SyncInventory = "inventory"
+	SyncCatalog   = "catalog"
+)
+
+// SyncStatus is the result of the last sync of one inventory or catalog
+// source. Errors maps an addon to why it was skipped (catalog only). Error
+// and Errors never carry tokens or response bodies.
+type SyncStatus struct {
+	Kind          string            `db:"kind" json:"-"`
+	Name          string            `db:"name" json:"name"`
+	Revision      string            `db:"revision" json:"revision"`
+	Error         string            `db:"error" json:"error"`
+	Errors        map[string]string `db:"errors" json:"errors"`
+	LastAttemptAt *time.Time        `db:"last_attempt_at" json:"last_attempt_at"`
+	LastSuccessAt *time.Time        `db:"last_success_at" json:"last_success_at"`
+}
+
+// PutSyncStatus writes the status of one source. An empty Revision and a nil
+// LastSuccessAt keep the stored ones, so a failed attempt does not erase the
+// last good revision or the time of the last success.
+func (s *Store) PutSyncStatus(ctx context.Context, st SyncStatus) error {
+	if st.Errors == nil {
+		st.Errors = map[string]string{}
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO sync_status (kind, name, revision, error, errors, last_attempt_at, last_success_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (kind, name) DO UPDATE SET
+			revision = CASE WHEN EXCLUDED.revision = '' THEN sync_status.revision ELSE EXCLUDED.revision END,
+			error = EXCLUDED.error, errors = EXCLUDED.errors, last_attempt_at = EXCLUDED.last_attempt_at,
+			last_success_at = COALESCE(EXCLUDED.last_success_at, sync_status.last_success_at)`,
+		st.Kind, st.Name, st.Revision, st.Error, st.Errors, st.LastAttemptAt, st.LastSuccessAt)
+	return err
+}
+
+// ListSyncStatus lists the status rows of one kind by name.
+func (s *Store) ListSyncStatus(ctx context.Context, kind string) ([]SyncStatus, error) {
+	rows, err := s.pool.Query(ctx, `SELECT kind, name, revision, error, errors, last_attempt_at, last_success_at
+		FROM sync_status WHERE kind = $1 ORDER BY name`, kind)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[SyncStatus])
+}

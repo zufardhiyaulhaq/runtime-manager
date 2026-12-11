@@ -22,29 +22,31 @@ const (
 // Cluster is an onboarded (or onboarding) cluster. Auth and access config are
 // never returned by the API: they may hold refs a caller should not see.
 type Cluster struct {
-	Name            string            `db:"name" json:"name"`
-	Env             string            `db:"env" json:"env"`
-	Provider        string            `db:"provider" json:"provider"`
-	Labels          map[string]string `db:"labels" json:"labels"`
-	ArgoCDInstance  string            `db:"argocd_instance" json:"argocd_instance"`
-	Endpoint        adapter.Endpoint  `db:"argocd_endpoint" json:"argocd_endpoint"`
-	AuthStrategy    string            `db:"auth_strategy" json:"auth_strategy"`
-	AuthConfig      json.RawMessage   `db:"auth_config" json:"-"`
-	AccessProvider  string            `db:"access_provider" json:"access_provider"`
-	AccessConfig    json.RawMessage   `db:"access_config" json:"-"`
-	InventorySource string            `db:"inventory_source" json:"-"`
-	State           string            `db:"state" json:"state"`
-	K8sVersion      string            `db:"k8s_version" json:"k8s_version"`
-	K8sCheckedAt    *time.Time        `db:"k8s_version_checked_at" json:"-"`
-	RefsHash        string            `db:"refs_hash" json:"-"`
-	RefsCheckedAt   *time.Time        `db:"refs_checked_at" json:"-"`
-	LastError       string            `db:"last_error" json:"last_error"`
-	RV              int64             `db:"rv" json:"-"`
-	CreatedAt       time.Time         `db:"created_at" json:"created_at"`
-	UpdatedAt       time.Time         `db:"updated_at" json:"updated_at"`
+	Name             string            `db:"name" json:"name"`
+	Env              string            `db:"env" json:"env"`
+	Provider         string            `db:"provider" json:"provider"`
+	Labels           map[string]string `db:"labels" json:"labels"`
+	ArgoCDInstance   string            `db:"argocd_instance" json:"argocd_instance"`
+	Endpoint         adapter.Endpoint  `db:"argocd_endpoint" json:"argocd_endpoint"`
+	AuthStrategy     string            `db:"auth_strategy" json:"auth_strategy"`
+	AuthConfig       json.RawMessage   `db:"auth_config" json:"-"`
+	AccessProvider   string            `db:"access_provider" json:"access_provider"`
+	AccessConfig     json.RawMessage   `db:"access_config" json:"-"`
+	InventorySource  string            `db:"inventory_source" json:"inventory"`
+	InventoryMissing bool              `db:"inventory_missing" json:"inventory_missing"`
+	InventoryNote    string            `db:"inventory_note" json:"inventory_note"`
+	State            string            `db:"state" json:"state"`
+	K8sVersion       string            `db:"k8s_version" json:"k8s_version"`
+	K8sCheckedAt     *time.Time        `db:"k8s_version_checked_at" json:"-"`
+	RefsHash         string            `db:"refs_hash" json:"-"`
+	RefsCheckedAt    *time.Time        `db:"refs_checked_at" json:"-"`
+	LastError        string            `db:"last_error" json:"last_error"`
+	RV               int64             `db:"rv" json:"-"`
+	CreatedAt        time.Time         `db:"created_at" json:"created_at"`
+	UpdatedAt        time.Time         `db:"updated_at" json:"updated_at"`
 }
 
-const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, rv, created_at, updated_at`
+const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, inventory_missing, inventory_note, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, rv, created_at, updated_at`
 
 // Info converts the row into what adapters see.
 func (c Cluster) Info() adapter.ClusterInfo {
@@ -81,7 +83,7 @@ func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 		ON CONFLICT (name) DO UPDATE SET env = EXCLUDED.env, provider = EXCLUDED.provider, labels = EXCLUDED.labels,
 			argocd_instance = EXCLUDED.argocd_instance, argocd_endpoint = EXCLUDED.argocd_endpoint, auth_strategy = EXCLUDED.auth_strategy,
 			auth_config = EXCLUDED.auth_config, access_provider = EXCLUDED.access_provider, access_config = EXCLUDED.access_config,
-			state = EXCLUDED.state, rv = clusters.rv + 1, updated_at = now()
+			inventory_source = EXCLUDED.inventory_source, state = EXCLUDED.state, rv = clusters.rv + 1, updated_at = now()
 		RETURNING `+clusterCols,
 		c.Name, c.Env, c.Provider, c.Labels, c.ArgoCDInstance, c.Endpoint, c.AuthStrategy, string(c.AuthConfig), c.AccessProvider, string(c.AccessConfig), c.InventorySource, c.State)
 	return one[Cluster](rows, err)
@@ -102,6 +104,41 @@ func (t *Tx) SetClusterLogin(name string, ep adapter.Endpoint, authConfig json.R
 	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET argocd_endpoint = $2, auth_config = $3, refs_hash = $4, last_error = '', rv = rv + 1, updated_at = now()
 		WHERE name = $1 RETURNING `+clusterCols, name, ep, string(authConfig), refsHash)
 	return one[Cluster](rows, err)
+}
+
+// SetClusterInventoryData writes the env, provider and labels an inventory
+// reports for a cluster. It writes and bumps rv only when one of them
+// changed, and reports whether it did. An unknown name is ErrNotFound.
+func (t *Tx) SetClusterInventoryData(name, env, provider string, labels map[string]string) (bool, error) {
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	tag, err := t.tx.Exec(t.ctx, `UPDATE clusters SET env = $2, provider = $3, labels = $4, rv = rv + 1, updated_at = now()
+		WHERE name = $1 AND (env, provider, labels) IS DISTINCT FROM ($2, $3, $4::jsonb)`, name, env, provider, labels)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 1 {
+		return true, nil
+	}
+	var exists bool
+	if err := t.tx.QueryRow(t.ctx, `SELECT EXISTS (SELECT 1 FROM clusters WHERE name = $1)`, name).Scan(&exists); err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, ErrNotFound
+	}
+	return false, nil
+}
+
+// SetInventoryFlags records whether the cluster is missing from its
+// inventory and the note about what the inventory reports. It does not bump
+// rv, and it writes nothing when both are the same, so a re-read that finds
+// nothing new does not wake the workers.
+func (s *Store) SetInventoryFlags(ctx context.Context, name string, missing bool, note string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE clusters SET inventory_missing = $2, inventory_note = $3
+		WHERE name = $1 AND (inventory_missing, inventory_note) IS DISTINCT FROM ($2, $3)`, name, missing, note)
+	return err
 }
 
 // GetClusterForUpdate reads and locks a cluster row.
