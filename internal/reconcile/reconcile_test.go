@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -495,5 +496,50 @@ func TestLeaderRunsEventPasses(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if ev.passes.Load() != after || ev.running.Load() != 0 {
 		t.Error("event passes go on after the leader stopped")
+	}
+}
+
+// fakeResync counts the re-reads of each inventory.
+type fakeResync struct {
+	mu    sync.Mutex
+	calls map[string]int
+}
+
+func (f *fakeResync) Resync(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls[name]++
+	return errors.New("inventory down")
+}
+
+func (f *fakeResync) count(name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[name]
+}
+
+func TestLeaderResyncsInventories(t *testing.T) {
+	e := newEnv(t, config.Reconcile{Interval: time.Hour})
+	rs := &fakeResync{calls: map[string]int{}}
+	e.deps.Inventory = rs
+	e.deps.InventoryIntervals = map[string]time.Duration{"fast": 10 * time.Millisecond, "slow": time.Hour}
+	m := reconcile.New(e.deps)
+	ctx, cancel := context.WithCancel(bg)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = m.Run(ctx) }()
+	// Each inventory is read once when the leader starts, then on its own
+	// interval; an error does not stop the loop.
+	waitFor(t, 5*time.Second, "3 re-reads of fast", func() bool { return rs.count("fast") >= 3 })
+	waitFor(t, 5*time.Second, "1 re-read of slow", func() bool { return rs.count("slow") >= 1 })
+	time.Sleep(50 * time.Millisecond)
+	if n := rs.count("slow"); n != 1 {
+		t.Errorf("slow re-reads = %d, want 1", n)
+	}
+	cancel()
+	<-done
+	after := rs.count("fast")
+	time.Sleep(100 * time.Millisecond)
+	if rs.count("fast") != after {
+		t.Error("re-reads go on after the leader stopped")
 	}
 }

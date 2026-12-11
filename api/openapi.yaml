@@ -9,6 +9,34 @@ info:
   license: {name: Apache-2.0, identifier: Apache-2.0}
 security:
   - bearer: []
+x-inventory-http-protocol:
+  description: >-
+    What a system must serve to be an inventory of type http (config inventories[].url). runtime-manager sends
+    GET requests only, with "Authorization: Bearer <token>" when token_env is set, and a 10 s timeout. It
+    follows no redirect. Any answer other than 2xx (and 404 on a single cluster) is a failure; an error never
+    holds the answer body. Unknown fields in an answer are ignored.
+  endpoints:
+    - request: GET <url>/clusters/<name>
+      answer: The cluster object below. 404 means the inventory does not know the cluster.
+    - request: GET <url>/clusters
+      answer: '{"clusters": [<cluster object>, ...]}. Every name is set and used once, or the whole list is refused.'
+  cluster:
+    type: object
+    required: [name, endpoint]
+    properties:
+      name: {type: string, description: 'The cluster name; for GET <url>/clusters/<name> it must be <name>'}
+      env: {type: string}
+      provider: {type: string}
+      labels: {type: object, additionalProperties: {type: string}, description: Kubernetes label keys and values}
+      endpoint:
+        type: object
+        required: [server]
+        description: Where ArgoCD reaches the cluster API server. There is no insecure flag.
+        properties:
+          server: {type: string, format: uri}
+          ca_data: {type: string, description: Base64 PEM}
+          server_name: {type: string}
+          proxy_url: {type: string}
 paths:
   /v1/argocd-instances:
     get:
@@ -219,6 +247,12 @@ paths:
         has a record with this name at another server (onboarding never deletes a record it did not create;
         only the record of an earlier failed attempt of this onboarding is deleted), or when another call for
         this cluster is running. A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does.
+        With inventory set, env, provider, labels and argocd_endpoint come from that inventory before anything is
+        stored: an inventory that is not configured, or that does not know the cluster, is 422; an inventory that
+        is down or gives a bad answer (another name, bad labels, no endpoint server) is 502 and no row is written.
+        A later request may move a READY cluster to another inventory, or bring newer env, provider and labels
+        from its inventory, when its endpoint and login are the same; the move is audited (set-inventory) and
+        answers 200.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OnboardRequest'}}}}
       responses:
         "200": {$ref: '#/components/responses/ClusterOnboarded'}
@@ -654,6 +688,19 @@ paths:
       responses:
         "200": {$ref: '#/components/responses/OrphanList'}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/inventories:
+    get:
+      operationId: listInventories
+      tags: [inventories]
+      description: >-
+        The configured inventories and the result of the last re-read of each. The leader re-reads each inventory
+        once when it starts to lead and then every inventories[].interval (default 1h). A failed re-read sets
+        error and keeps last_success_at; a good one clears error. errors names the clusters whose entry failed the
+        checks (each such cluster is left as it is). revision is always empty for an inventory. The protocol of
+        the http inventory is in x-inventory-http-protocol.
+      responses:
+        "200": {$ref: '#/components/responses/InventoryList'}
+        default: {$ref: '#/components/responses/Problem'}
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer}
@@ -749,6 +796,9 @@ components:
     AuditList:
       description: Audit rows, newest first
       content: {application/json: {schema: {$ref: '#/components/schemas/AuditList'}}}
+    InventoryList:
+      description: Inventories
+      content: {application/json: {schema: {$ref: '#/components/schemas/InventoryList'}}}
     OrphanList:
       description: Orphan Applications
       content: {application/json: {schema: {$ref: '#/components/schemas/OrphanList'}}}
@@ -859,9 +909,15 @@ components:
       required: [name, argocd_instance, argocd_endpoint, auth]
       properties:
         name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}
+        inventory:
+          type: string
+          default: builtin
+          description: >-
+            The inventory that gives env, provider, labels and argocd_endpoint. With an inventory, sending any of
+            those 4 fields is 400. Empty or builtin: the request gives them.
         env: {type: string}
         provider: {type: string}
-        labels: {type: object, additionalProperties: {type: string}}
+        labels: {type: object, additionalProperties: {type: string}, description: 'Kubernetes label keys and values; others are 422'}
         argocd_instance: {type: string}
         argocd_endpoint: {$ref: '#/components/schemas/Endpoint'}
         auth:
@@ -1069,6 +1125,17 @@ components:
         name: {type: string, description: The Application name}
         first_seen: {type: string, format: date-time}
         last_seen: {type: string, format: date-time}
+    InventoryStatus:
+      type: object
+      required: [name, type, revision, error, errors, last_attempt_at, last_success_at]
+      properties:
+        name: {type: string}
+        type: {type: string, description: 'http, or the type of an inventory a private build added'}
+        revision: {type: string, description: Always empty for an inventory}
+        error: {type: string, description: 'Why the last re-read failed; empty after a good one'}
+        errors: {type: object, additionalProperties: {type: string}, description: 'Per cluster: why its entry was not applied'}
+        last_attempt_at: {type: [string, "null"], format: date-time}
+        last_success_at: {type: [string, "null"], format: date-time}
     Page:
       type: object
       properties:
@@ -1091,5 +1158,10 @@ components:
       allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Operation'}}}}]
     AuditList:
       allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/AuditEntry'}}}}]
+    InventoryList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/InventoryStatus'}}
     OrphanList:
       allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Orphan'}}}}]

@@ -12,7 +12,7 @@ import (
 )
 
 // inventorySeed is what the suite puts in an inventory. Endpoint has only
-// Server and CAData, the 2 fields every inventory must carry.
+// Server and CAData; an inventory may also carry ServerName and ProxyURL.
 func inventorySeed() []adapter.InventoryCluster {
 	return []adapter.InventoryCluster{
 		{Name: "conformance-a", Env: "dev", Provider: "cloud-one",

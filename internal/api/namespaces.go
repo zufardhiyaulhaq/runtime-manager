@@ -14,6 +14,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 )
 
 var nsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
@@ -206,13 +207,8 @@ func (s *Server) deleteNamespace(w http.ResponseWriter, r *http.Request) {
 // metadataProblem checks label keys and values and annotation keys as
 // Kubernetes does. It returns "" when they are valid.
 func metadataProblem(labels, annotations map[string]string) string {
-	for _, k := range sortedKeys(labels) {
-		if errs := validation.IsQualifiedName(k); len(errs) > 0 {
-			return "label key " + strconv.Quote(k) + " is not valid: " + strings.Join(errs, "; ")
-		}
-		if errs := validation.IsValidLabelValue(labels[k]); len(errs) > 0 {
-			return "value of label " + strconv.Quote(k) + " is not valid: " + strings.Join(errs, "; ")
-		}
+	if err := validate.Labels(labels); err != nil {
+		return err.Error()
 	}
 	for _, k := range sortedKeys(annotations) {
 		if errs := validation.IsQualifiedName(k); len(errs) > 0 {

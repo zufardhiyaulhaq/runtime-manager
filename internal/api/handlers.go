@@ -13,6 +13,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/inventory"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -29,6 +30,7 @@ type Services struct {
 	ClusterOps *clusterops.Service
 	Namespaces *namespaces.Service
 	Approval   *approval.Service
+	Inventory  *inventory.Service
 }
 
 // handlers maps operationIds to their handlers; others answer 501.
@@ -81,6 +83,7 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"getOperation":         s.getOperation,
 		"cancelOperation":      s.cancelOperation,
 		"approvalCallback":     s.approvalCallback,
+		"listInventories":      s.listInventories,
 	}
 }
 
@@ -192,4 +195,18 @@ func (s *Server) listOrphans(w http.ResponseWriter, r *http.Request) {
 // audit writes an audit row for the caller in tx.
 func audit(tx *store.Tx, r *http.Request, action, kind, key string, before, after any) error {
 	return tx.Audit(store.AuditEntry{Actor: PrincipalFrom(r.Context()).Subject, Action: action, ObjectKind: kind, ObjectKey: key, Before: before, After: after})
+}
+
+// listInventories lists the configured inventories and the result of the
+// last re-read of each.
+func (s *Server) listInventories(w http.ResponseWriter, r *http.Request) {
+	items := []inventory.Status{}
+	if s.d.Inventory != nil {
+		var err error
+		if items, err = s.d.Inventory.Statuses(r.Context()); err != nil {
+			s.storeErr(w, r, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

@@ -75,7 +75,9 @@ func (c *Cluster) defaults() {
 }
 
 // UpsertCluster inserts the cluster or replaces its spec fields (state kept
-// from c). It locks the row for the rest of the transaction.
+// from c). It locks the row for the rest of the transaction. It clears
+// inventory_missing and inventory_note: they describe what an inventory said
+// about the spec this call replaces.
 func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 	c.defaults()
 	rows, err := t.tx.Query(t.ctx, `INSERT INTO clusters (name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, state)
@@ -83,7 +85,8 @@ func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 		ON CONFLICT (name) DO UPDATE SET env = EXCLUDED.env, provider = EXCLUDED.provider, labels = EXCLUDED.labels,
 			argocd_instance = EXCLUDED.argocd_instance, argocd_endpoint = EXCLUDED.argocd_endpoint, auth_strategy = EXCLUDED.auth_strategy,
 			auth_config = EXCLUDED.auth_config, access_provider = EXCLUDED.access_provider, access_config = EXCLUDED.access_config,
-			inventory_source = EXCLUDED.inventory_source, state = EXCLUDED.state, rv = clusters.rv + 1, updated_at = now()
+			inventory_source = EXCLUDED.inventory_source, inventory_missing = false, inventory_note = '',
+			state = EXCLUDED.state, rv = clusters.rv + 1, updated_at = now()
 		RETURNING `+clusterCols,
 		c.Name, c.Env, c.Provider, c.Labels, c.ArgoCDInstance, c.Endpoint, c.AuthStrategy, string(c.AuthConfig), c.AccessProvider, string(c.AccessConfig), c.InventorySource, c.State)
 	return one[Cluster](rows, err)
@@ -141,6 +144,13 @@ func (s *Store) SetInventoryFlags(ctx context.Context, name string, missing bool
 	return err
 }
 
+// SetInventoryFlags is Store.SetInventoryFlags inside the transaction.
+func (t *Tx) SetInventoryFlags(name string, missing bool, note string) error {
+	_, err := t.tx.Exec(t.ctx, `UPDATE clusters SET inventory_missing = $2, inventory_note = $3
+		WHERE name = $1 AND (inventory_missing, inventory_note) IS DISTINCT FROM ($2, $3)`, name, missing, note)
+	return err
+}
+
 // GetClusterForUpdate reads and locks a cluster row.
 func (t *Tx) GetClusterForUpdate(name string) (Cluster, error) {
 	rows, err := t.tx.Query(t.ctx, `SELECT `+clusterCols+` FROM clusters WHERE name = $1 FOR UPDATE`, name)
@@ -174,6 +184,16 @@ func (s *Store) ListClusters(ctx context.Context, p Page) ([]Cluster, string, er
 // ClustersOf lists the clusters an ArgoCD instance manages, in any state.
 func (s *Store) ClustersOf(ctx context.Context, argocdInstance string) ([]Cluster, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+clusterCols+` FROM clusters WHERE argocd_instance = $1 ORDER BY name`, argocdInstance)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[Cluster])
+}
+
+// ClustersOfInventory lists the clusters whose inventory_source is inv, in
+// any state.
+func (s *Store) ClustersOfInventory(ctx context.Context, inv string) ([]Cluster, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+clusterCols+` FROM clusters WHERE inventory_source = $1 ORDER BY name`, inv)
 	if err != nil {
 		return nil, err
 	}

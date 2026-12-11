@@ -1,13 +1,19 @@
 // Package http is the built-in cluster inventory for any system that speaks
 // a small HTTP protocol.
 //
-//	GET <url>/clusters/<name>  ->  {name, env, provider, labels, endpoint: {server, ca_data?, insecure?}}
+//	GET <url>/clusters/<name>  ->  {name, env, provider, labels,
+//	                                endpoint: {server, ca_data?, server_name?, proxy_url?}}
 //	                               404 means the cluster is not known
 //	GET <url>/clusters         ->  {clusters: [<the same object>, ...]}
 //
 // When a token is set, each call sends "Authorization: Bearer <token>".
-// The endpoint field "insecure" is read but not used: the core has no
-// insecure mode, so a cluster that needs it fails the TLS check.
+// The endpoint fields are the ones of adapter.Endpoint that an inventory may
+// give. Other fields are not read. There is no insecure flag: the core always
+// checks TLS.
+//
+// The inventory only returns data. The core checks it: a Get answer must
+// have the name asked for, and a List with an empty or repeated name is
+// refused.
 package http
 
 import (
@@ -75,15 +81,17 @@ type wire struct {
 	Provider string            `json:"provider"`
 	Labels   map[string]string `json:"labels"`
 	Endpoint struct {
-		Server   string `json:"server"`
-		CAData   string `json:"ca_data"`
-		Insecure bool   `json:"insecure"`
+		Server     string `json:"server"`
+		CAData     string `json:"ca_data"`
+		ServerName string `json:"server_name"`
+		ProxyURL   string `json:"proxy_url"`
 	} `json:"endpoint"`
 }
 
 func (w wire) cluster() adapter.InventoryCluster {
 	return adapter.InventoryCluster{Name: w.Name, Env: w.Env, Provider: w.Provider, Labels: w.Labels,
-		Endpoint: adapter.Endpoint{Server: w.Endpoint.Server, CAData: w.Endpoint.CAData}}
+		Endpoint: adapter.Endpoint{Server: w.Endpoint.Server, CAData: w.Endpoint.CAData,
+			ServerName: w.Endpoint.ServerName, ProxyURL: w.Endpoint.ProxyURL}}
 }
 
 // Get reads one cluster. A 404 is adapter.ErrNotFound.

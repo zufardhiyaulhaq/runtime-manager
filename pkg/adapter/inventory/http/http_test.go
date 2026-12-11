@@ -14,9 +14,10 @@ import (
 )
 
 type wireEndpoint struct {
-	Server   string `json:"server"`
-	CAData   string `json:"ca_data,omitempty"`
-	Insecure bool   `json:"insecure,omitempty"`
+	Server     string `json:"server"`
+	CAData     string `json:"ca_data,omitempty"`
+	ServerName string `json:"server_name,omitempty"`
+	ProxyURL   string `json:"proxy_url,omitempty"`
 }
 
 type wireCluster struct {
@@ -28,7 +29,8 @@ type wireCluster struct {
 }
 
 func wire(c adapter.InventoryCluster) wireCluster {
-	return wireCluster{c.Name, c.Env, c.Provider, c.Labels, wireEndpoint{Server: c.Endpoint.Server, CAData: c.Endpoint.CAData}}
+	return wireCluster{c.Name, c.Env, c.Provider, c.Labels, wireEndpoint{Server: c.Endpoint.Server, CAData: c.Endpoint.CAData,
+		ServerName: c.Endpoint.ServerName, ProxyURL: c.Endpoint.ProxyURL}}
 }
 
 // server implements the inventory protocol for the tests.
@@ -190,5 +192,35 @@ func TestHTTPInventoryNew(t *testing.T) {
 	inv, err := invhttp.New(invhttp.Options{Name: "i", URL: "https://x.example.com/api/"})
 	if err != nil || inv.Name() != "i" {
 		t.Errorf("inv = %v, err = %v", inv, err)
+	}
+}
+
+// The endpoint on the wire has the fields of adapter.Endpoint an inventory
+// may give: server, ca_data, server_name and proxy_url. Refs and any other
+// field (an "insecure" flag too) are not read.
+func TestHTTPInventoryEndpointFields(t *testing.T) {
+	const body = `{"name": "a", "env": "dev", "endpoint": {"server": "https://198.51.100.10:6443", "ca_data": "Y2E=",
+		"server_name": "api.example.com", "proxy_url": "http://proxy.example.com:3128", "insecure": true,
+		"ca_ref": "db://x", "client_cert_ref": "db://y"}}`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/clusters" {
+			_, _ = w.Write([]byte(`{"clusters": [` + body + `]}`))
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(ts.Close)
+	inv, err := invhttp.New(invhttp.Options{Name: "inv", URL: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := adapter.Endpoint{Server: "https://198.51.100.10:6443", CAData: "Y2E=", ServerName: "api.example.com", ProxyURL: "http://proxy.example.com:3128"}
+	got, err := inv.Get(t.Context(), "a")
+	if err != nil || got.Endpoint != want {
+		t.Errorf("Get endpoint = %+v, %v; want %+v", got.Endpoint, err, want)
+	}
+	list, err := inv.List(t.Context())
+	if err != nil || len(list) != 1 || list[0].Endpoint != want {
+		t.Errorf("List = %+v, %v", list, err)
 	}
 }

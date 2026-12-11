@@ -20,7 +20,9 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/inventory"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
@@ -39,7 +41,10 @@ func fail(status int, format string, a ...any) error {
 
 // Request is POST /v1/clusters.
 type Request struct {
-	Name           string            `json:"name"`
+	Name string `json:"name"`
+	// Inventory names the inventory that gives env, provider, labels and
+	// argocd_endpoint (D3). Empty or Builtin: the request gives them.
+	Inventory      string            `json:"inventory"`
 	Env            string            `json:"env"`
 	Provider       string            `json:"provider"`
 	Labels         map[string]string `json:"labels"`
@@ -71,7 +76,14 @@ type Service struct {
 	// KubeVersion reads "major.minor" from a cluster with an admin
 	// kubeconfig. Nil means KubeVersionFromKubeconfig.
 	KubeVersion func(ctx context.Context, kubeconfig []byte) (string, error)
+	// Inventory looks up a cluster of a request with inventory set. Nil
+	// means no inventory is configured.
+	Inventory *inventory.Service
 }
+
+// Builtin is the inventory of a cluster whose request gave its env,
+// provider, labels and endpoint.
+const Builtin = "builtin"
 
 // DetachTimeout bounds the work onboarding does after step 0, and the
 // auto-installs after READY. That work runs on even if the caller goes away.
@@ -94,8 +106,69 @@ func (req Request) row() (store.Cluster, error) {
 		Name: req.Name, Env: req.Env, Provider: req.Provider, Labels: req.Labels,
 		ArgoCDInstance: req.ArgoCDInstance, Endpoint: req.ArgoCDEndpoint,
 		AuthStrategy: req.Auth.Strategy, AuthConfig: auth,
-		AccessProvider: req.Access.Provider, AccessConfig: ac, State: store.ClusterOnboarding,
+		AccessProvider: req.Access.Provider, AccessConfig: ac, InventorySource: req.Inventory, State: store.ClusterOnboarding,
 	}, nil
+}
+
+// checkInventoryFields refuses a request that names an inventory and also
+// gives a field the inventory owns (D3).
+func checkInventoryFields(req Request) error {
+	if req.Inventory == Builtin {
+		return nil
+	}
+	var given []string
+	if req.Env != "" {
+		given = append(given, "env")
+	}
+	if req.Provider != "" {
+		given = append(given, "provider")
+	}
+	if req.Labels != nil {
+		given = append(given, "labels")
+	}
+	if req.ArgoCDEndpoint != (adapter.Endpoint{}) {
+		given = append(given, "argocd_endpoint")
+	}
+	if len(given) > 0 {
+		return fail(http.StatusBadRequest, "do not send %s with inventory %s: the inventory gives them", strings.Join(given, ", "), req.Inventory)
+	}
+	return nil
+}
+
+// fromInventory fills env, provider, labels and argocd_endpoint from the
+// inventory the request names. It runs before step 0, so a failed lookup
+// leaves no row.
+func (s *Service) fromInventory(ctx context.Context, req *Request) error {
+	if req.Inventory == Builtin {
+		return nil
+	}
+	if s.Inventory == nil {
+		return fail(http.StatusUnprocessableEntity, "inventory %q is not configured", req.Inventory)
+	}
+	c, err := s.Inventory.Lookup(ctx, req.Inventory, req.Name)
+	switch {
+	case errors.Is(err, inventory.ErrUnknown):
+		return fail(http.StatusUnprocessableEntity, "inventory %q is not configured", req.Inventory)
+	case errors.Is(err, adapter.ErrNotFound):
+		return fail(http.StatusUnprocessableEntity, "cluster %s is not in inventory %s", req.Name, req.Inventory)
+	case err != nil:
+		// The error names the inventory and never holds an answer body.
+		return fail(http.StatusBadGateway, "%v", err)
+	}
+	req.Env, req.Provider, req.Labels = c.Env, c.Provider, c.Labels
+	req.ArgoCDEndpoint = adapter.Endpoint{Server: c.Endpoint.Server, CAData: c.Endpoint.CAData,
+		ServerName: c.Endpoint.ServerName, ProxyURL: c.Endpoint.ProxyURL}
+	return nil
+}
+
+// withInventoryData is cur with the fields an inventory owns taken from
+// want, when want comes from an inventory: those fields are the inventory's
+// to change.
+func withInventoryData(cur, want store.Cluster) store.Cluster {
+	if want.InventorySource != Builtin {
+		cur.Env, cur.Provider, cur.Labels = want.Env, want.Provider, want.Labels
+	}
+	return cur
 }
 
 // sameSpec compares the fields a caller sets.
@@ -118,12 +191,24 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	if req.Access.Provider == "" {
 		req.Access.Provider = "inline"
 	}
+	if req.Inventory == "" {
+		req.Inventory = Builtin
+	}
+	if err := checkInventoryFields(req); err != nil {
+		return store.Cluster{}, false, err
+	}
 	strategy, ok := s.Login.Strategies[req.Auth.Strategy]
 	if !ok {
 		return store.Cluster{}, false, fail(http.StatusUnprocessableEntity, "auth strategy %q is not available", req.Auth.Strategy)
 	}
 	if _, ok := s.Login.Access[req.Access.Provider]; strategy.NeedsBootstrap() && !ok {
 		return store.Cluster{}, false, fail(http.StatusUnprocessableEntity, "access provider %q is not available", req.Access.Provider)
+	}
+	if err := s.fromInventory(ctx, &req); err != nil {
+		return store.Cluster{}, false, err
+	}
+	if err := validate.Labels(req.Labels); err != nil {
+		return store.Cluster{}, false, fail(http.StatusUnprocessableEntity, "labels: %v", err)
 	}
 	// ArgoCD stores the server without a trailing '/': store the same, so
 	// the push never takes its own record for an old one.
@@ -180,9 +265,20 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 			return err
 		case cur.ArgoCDInstance != req.ArgoCDInstance && cur.State != store.ClusterOffboarded:
 			return fail(http.StatusConflict, "cluster %s is managed by ArgoCD instance %s", req.Name, cur.ArgoCDInstance)
-		case cur.State == store.ClusterReady && sameSpec(cur, want):
+		case cur.State == store.ClusterReady && sameSpec(cur, want) && cur.InventorySource == want.InventorySource:
 			row, done = cur, true
 			return nil
+		case cur.State == store.ClusterReady && sameSpec(withInventoryData(cur, want), want):
+			// The same cluster, moved to another inventory, or with newer
+			// data from its inventory (D3). Only the inventory and the
+			// fields it owns change; the login stays as it is.
+			moved := want
+			moved.State = cur.State
+			if row, err = tx.UpsertCluster(moved); err != nil {
+				return err
+			}
+			done = true
+			return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "set-inventory", ObjectKind: "cluster", ObjectKey: req.Name, Before: cur, After: row})
 		case cur.State == store.ClusterReady || cur.State == store.ClusterOffboarding:
 			return fail(http.StatusConflict, "cluster %s is %s with another spec; onboarding does not change an onboarded cluster", req.Name, cur.State)
 		}

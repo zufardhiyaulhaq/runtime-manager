@@ -277,7 +277,10 @@ type EventSink interface {
 
 // InventoryCluster is what an inventory knows about a cluster: the facts the
 // core needs to onboard it. Name is the cluster name. Endpoint uses only
-// Server and CAData.
+// Server, CAData, ServerName and ProxyURL; the refs (CARef, ClientCertRef)
+// are not read. The core checks the data: the name must be the one asked for
+// (Get), every name in a List is set and used once, Endpoint.Server is set,
+// and Labels are valid Kubernetes labels.
 type InventoryCluster struct {
 	Name     string
 	Env      string

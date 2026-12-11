@@ -35,6 +35,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/inventory"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
@@ -121,6 +122,9 @@ type harness struct {
 	// approval gates every write of addon "gated" with gate.
 	approval *approval.Service
 	gate     *testGate
+	// inv is inventory "inv1" (type "test"); invSvc reads it.
+	inv    *testInventory
+	invSvc *inventory.Service
 }
 
 // gatedAddon is the addon the harness policy sends to testGateName.
@@ -223,7 +227,10 @@ func newHarness(t *testing.T) *harness {
 	newArgo := func(i adapter.ArgoCDInstance) *argocd.Client { return argocd.New(i, http.DefaultClient) }
 	kubeVersion := new(string)
 	beforeLogin := new(func())
+	inv := &testInventory{clusters: map[string]adapter.InventoryCluster{}}
+	invSvc := &inventory.Service{Store: st, Inventories: map[string]adapter.ClusterInventory{"inv1": inv}, Types: map[string]string{"inv1": "test"}}
 	ob := &onboard.Service{
+		Inventory: invSvc,
 		KubeVersion: func(context.Context, []byte) (string, error) {
 			if *beforeLogin != nil {
 				(*beforeLogin)()
@@ -276,14 +283,15 @@ func newHarness(t *testing.T) *harness {
 			{Name: "viewer", Token: "viewer-token", Groups: []string{"view"}},
 		})},
 		Authorizer: authz,
-		Services:   api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss, Approval: appr},
+		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss, Approval: appr,
+			Inventory: invSvc},
 	})
 	rlogs := &syncBuffer{}
 	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: ob.Login, NewArgoCD: newArgo,
 		Logger: slog.New(slog.NewTextHandler(rlogs, nil)), LeaderRetry: 100 * time.Millisecond,
 		// A test that wants the approval poller sets rdeps.Approval.
 		ApprovalInterval: 50 * time.Millisecond}
-	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops, approval: appr, gate: gate}
+	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops, approval: appr, gate: gate, inv: inv, invSvc: invSvc}
 }
 
 // startReconciler runs the reconciler against the harness until the test

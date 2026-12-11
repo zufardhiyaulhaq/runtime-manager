@@ -531,6 +531,14 @@ func TestClusterInventoryColumns(t *testing.T) {
 	if c.InventorySource != "inv2" {
 		t.Errorf("upsert on conflict inventory = %q, want inv2", c.InventorySource)
 	}
+	// A new spec from onboarding clears what an inventory said about the old one.
+	if err := s.SetInventoryFlags(ctx, "c1", true, "a note"); err != nil {
+		t.Fatal(err)
+	}
+	c = upsert("inv2")
+	if c.InventoryMissing || c.InventoryNote != "" {
+		t.Errorf("flags after upsert = %v %q, want cleared", c.InventoryMissing, c.InventoryNote)
+	}
 	b, _ := json.Marshal(c)
 	var m map[string]any
 	_ = json.Unmarshal(b, &m)

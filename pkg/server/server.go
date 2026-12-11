@@ -22,6 +22,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/events"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/inventory"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/metrics"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
@@ -88,13 +89,16 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if err != nil {
 		return err
 	}
-	// The inventories are for onboarding and the re-read loop; nothing reads
-	// the map yet.
+	// The inventories are for onboarding and the leader's re-read loop.
 	inventories, err := buildInventories(cfg.Inventories, o.inventories)
 	if err != nil {
 		return err
 	}
-	_ = inventories
+	invTypes := map[string]string{}
+	invIntervals := map[string]time.Duration{}
+	for _, c := range cfg.Inventories {
+		invTypes[c.Name], invIntervals[c.Name] = c.Type, c.Interval
+	}
 	st, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
@@ -155,7 +159,8 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 			return i.Namespace, err
 		}}
 	login := clusterlogin.Deps{Strategies: strategies, Access: access, Creds: creds}
-	ob := &onboard.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo, Instances: inst}
+	invs := &inventory.Service{Store: st, Inventories: inventories, Types: invTypes}
+	ob := &onboard.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo, Instances: inst, Inventory: invs}
 	cops := &clusterops.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo, Log: log}
 	nss := &namespaces.Service{Store: st}
 	// With no rules the policy gates nothing, so every write runs as before.
@@ -174,7 +179,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 
 	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Authenticators: authn, Authorizer: authz,
 		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops,
-			Namespaces: nss, Approval: appr}})
+			Namespaces: nss, Approval: appr, Inventory: invs}})
 	opsH := api.NewOpsHandler(st, promReg)
 
 	apiL, opsL := o.apiL, o.opsL
@@ -198,7 +203,8 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		// The deliverer runs with no sinks too: it marks events fanned out
 		// and deletes old ones, so the outbox does not grow.
 		Events:         &events.Deliverer{Store: st, Sinks: sinks, Filters: filters, Metrics: m, Logger: log},
-		EventsInterval: cfg.Events.Interval})
+		EventsInterval: cfg.Events.Interval,
+		Inventory:      invs, InventoryIntervals: invIntervals})
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	wg.Add(3)

@@ -46,6 +46,15 @@ type Deps struct {
 	// one Pass every EventsInterval (0 means 5 s), one after another.
 	Events         EventDeliverer
 	EventsInterval time.Duration
+	// Inventory, when set, re-reads each inventory of InventoryIntervals
+	// on the leader: once at the start, then every interval of its own.
+	Inventory          InventoryResyncer
+	InventoryIntervals map[string]time.Duration
+}
+
+// InventoryResyncer re-reads one inventory and applies what changed.
+type InventoryResyncer interface {
+	Resync(ctx context.Context, name string) error
 }
 
 // EventDeliverer runs one delivery pass of the event outbox.
@@ -185,6 +194,12 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); m.deliverEvents(lctx) }()
 	}
+	if m.d.Inventory != nil {
+		for name, every := range m.d.InventoryIntervals {
+			wg.Add(1)
+			go func() { defer wg.Done(); m.resyncInventory(lctx, name, every) }()
+		}
+	}
 
 	workers := map[string]*worker{}
 	syncWorkers := func() {
@@ -276,6 +291,28 @@ func (m *Manager) deliverEvents(ctx context.Context) {
 	for {
 		if err := m.d.Events.Pass(ctx); err != nil && ctx.Err() == nil {
 			m.d.Logger.Error("reconciler: event delivery pass failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// resyncInventory re-reads one inventory at the start and then every
+// interval, until ctx ends. A failed re-read is in the inventory's sync
+// status; the next tick tries again. A slow re-read makes the ticker drop
+// ticks, so 2 re-reads of one inventory never run at the same time.
+func (m *Manager) resyncInventory(ctx context.Context, name string, every time.Duration) {
+	if every <= 0 {
+		every = time.Hour
+	}
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		if err := m.d.Inventory.Resync(ctx, name); err != nil && ctx.Err() == nil {
+			m.d.Logger.Warn("reconciler: inventory re-read failed", "inventory", name, "err", err)
 		}
 		select {
 		case <-ctx.Done():
