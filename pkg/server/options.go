@@ -21,6 +21,7 @@ type options struct {
 	authn      []adapter.Authenticator
 	authz      adapter.Authorizer
 	drivers    []adapter.Driver
+	gates      []adapter.ApprovalGate
 	apiL, opsL net.Listener
 	logger     *slog.Logger
 }
@@ -54,6 +55,12 @@ func WithAuthorizer(a adapter.Authorizer) Option {
 // WithDriver adds a Driver (by Type).
 func WithDriver(d adapter.Driver) Option {
 	return func(o *options) { o.drivers = append(o.drivers, d) }
+}
+
+// WithApprovalGate adds an ApprovalGate (by Name). A gate with the name of a
+// built-in or configured gate replaces it.
+func WithApprovalGate(g adapter.ApprovalGate) Option {
+	return func(o *options) { o.gates = append(o.gates, g) }
 }
 
 // WithListeners serves on the given listeners instead of the config addresses.

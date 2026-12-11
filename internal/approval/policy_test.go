@@ -1,0 +1,111 @@
+package approval_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+)
+
+type gate string
+
+func (g gate) Name() string { return string(g) }
+func (gate) Request(context.Context, adapter.ApprovalRequest) (string, error) {
+	return "", nil
+}
+func (gate) Status(context.Context, string) (adapter.ApprovalDecision, error) {
+	return adapter.ApprovalDecision{}, nil
+}
+
+func gates(names ...string) map[string]adapter.ApprovalGate {
+	m := map[string]adapter.ApprovalGate{}
+	for _, n := range names {
+		m[n] = gate(n)
+	}
+	return m
+}
+
+func cluster(env string, labels map[string]string) store.Cluster {
+	return store.Cluster{Name: "c1", Env: env, Labels: labels}
+}
+
+func TestPolicyFirstMatchWins(t *testing.T) {
+	p, err := approval.NewPolicy([]config.ApprovalRule{
+		{Kinds: []string{"install"}, Env: []string{"prod"}, Gate: "a"},
+		{Kinds: []string{"install", "update"}, Gate: "b"},
+		{Kinds: []string{"offboard"}, Gate: "none"},
+		{Kinds: []string{"offboard"}, Gate: "a"},
+	}, gates("a", "b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		s    approval.Subject
+		want string
+	}{
+		{"both match", approval.Subject{Kind: "install", Cluster: cluster("prod", nil)}, "a"},
+		{"second only", approval.Subject{Kind: "install", Cluster: cluster("stg", nil)}, "b"},
+		{"no match", approval.Subject{Kind: "uninstall", Cluster: cluster("prod", nil)}, ""},
+		{"none gate is not gated and stops the search", approval.Subject{Kind: "offboard", Cluster: cluster("prod", nil)}, ""},
+	} {
+		if got := p.GateFor(c.s); got != c.want {
+			t.Errorf("%s: GateFor = %q, want %q", c.name, got, c.want)
+		}
+	}
+	// Empty lists match all.
+	all, _ := approval.NewPolicy([]config.ApprovalRule{{Gate: "a"}}, gates("a"))
+	if got := all.GateFor(approval.Subject{Kind: "adopt", Cluster: cluster("x", nil)}); got != "a" {
+		t.Errorf("empty rule = %q, want a", got)
+	}
+}
+
+func TestPolicyAddonAndCategory(t *testing.T) {
+	p, _ := approval.NewPolicy([]config.ApprovalRule{
+		{Addons: []string{"cert-manager"}, Gate: "a"},
+		{Categories: []string{"security"}, Gate: "b"},
+	}, gates("a", "b"))
+	if got := p.GateFor(approval.Subject{Kind: "install", Addon: store.Addon{Name: "cert-manager", Category: "networking"}}); got != "a" {
+		t.Errorf("by addon = %q", got)
+	}
+	if got := p.GateFor(approval.Subject{Kind: "install", Addon: store.Addon{Name: "falco", Category: "security"}}); got != "b" {
+		t.Errorf("by category = %q", got)
+	}
+	// A cluster kind has no addon, so an addon rule does not match it.
+	if got := p.GateFor(approval.Subject{Kind: "offboard"}); got != "" {
+		t.Errorf("cluster kind = %q, want empty", got)
+	}
+}
+
+func TestPolicySelectorAllLabels(t *testing.T) {
+	p, _ := approval.NewPolicy([]config.ApprovalRule{
+		{ClusterSelector: map[string]string{"tier": "critical", "zone": "a"}, Gate: "a"},
+	}, gates("a"))
+	for _, c := range []struct {
+		labels map[string]string
+		want   string
+	}{
+		{map[string]string{"tier": "critical", "zone": "a", "extra": "1"}, "a"},
+		{map[string]string{"tier": "critical"}, ""},
+		{map[string]string{"tier": "critical", "zone": "b"}, ""},
+		{nil, ""},
+	} {
+		if got := p.GateFor(approval.Subject{Kind: "install", Cluster: cluster("prod", c.labels)}); got != c.want {
+			t.Errorf("labels %v: %q, want %q", c.labels, got, c.want)
+		}
+	}
+}
+
+func TestPolicyUnknownGateFailsStart(t *testing.T) {
+	_, err := approval.NewPolicy([]config.ApprovalRule{{Gate: "missing-gate"}}, gates("a"))
+	if err == nil || !strings.Contains(err.Error(), "missing-gate") {
+		t.Fatalf("err = %v, want the gate name", err)
+	}
+	if _, err := approval.NewPolicy([]config.ApprovalRule{{Gate: "none"}}, nil); err != nil {
+		t.Errorf("gate none must always be known: %v", err)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
@@ -56,6 +57,9 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if _, err := byName("driver", nil, o.drivers, adapter.Driver.Type); err != nil {
 		return err
 	}
+	if _, err := byName("approval gate", nil, o.gates, adapter.ApprovalGate.Name); err != nil {
+		return err
+	}
 	log := o.logger
 	if log == nil {
 		log = slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -64,6 +68,15 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if err != nil {
 		return err
 	}
+	gates, err := buildGates(cfg.Approval, o.gates)
+	if err != nil {
+		return err
+	}
+	policy, err := approval.NewPolicy(cfg.Approval.Rules, gates)
+	if err != nil {
+		return err
+	}
+	_ = policy // the approval service takes it when it is wired in
 	st, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err

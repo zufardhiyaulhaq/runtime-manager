@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
@@ -203,4 +204,42 @@ const (
 // Authorizer decides whether a principal may do an action.
 type Authorizer interface {
 	Allow(p Principal, a Action) bool
+}
+
+// ApprovalRequest is what a gate gets when a change needs approval. ApprovalRef
+// is the ref the core made for this request. CallbackURL is empty when the
+// server has no callback_base_url.
+type ApprovalRequest struct {
+	OperationID, Kind, Cluster, Instance, Actor, ApprovalRef, Summary, CallbackURL string
+}
+
+// ApprovalState is the answer of a gate.
+type ApprovalState string
+
+const (
+	ApprovalPending  ApprovalState = "pending"
+	ApprovalApproved ApprovalState = "approved"
+	ApprovalRejected ApprovalState = "rejected"
+)
+
+// ApprovalDecision is a gate's answer for one ref.
+type ApprovalDecision struct {
+	State   ApprovalState
+	Message string
+}
+
+// ApprovalGate asks an outside system whether a change may go ahead. Request
+// returns the gate's own ref for the ticket. Status asks for the decision.
+type ApprovalGate interface {
+	Name() string
+	Request(ctx context.Context, r ApprovalRequest) (ref string, err error)
+	Status(ctx context.Context, ref string) (ApprovalDecision, error)
+}
+
+// CallbackVerifier is optional: a gate that takes callbacks checks them.
+// VerifyCallback checks the headers and body of a callback and returns the ref
+// and the decision in it. It must fail when the signature is wrong or now is
+// too far from the timestamp.
+type CallbackVerifier interface {
+	VerifyCallback(header http.Header, body []byte, now time.Time) (ref string, d ApprovalDecision, err error)
 }
