@@ -274,7 +274,7 @@ Each event is one `POST <url>` with this body:
  "data": {"id": "...", "kind": "install", "cluster": "c1", "instance": "web", "state": "FAILED", "message": "...", "target_generation": 3, "actor": "alice", "path": "/v1/operations/..."}}
 ```
 
-`data` holds ids, names, states, a message, generations and the API `path` of the object. It never holds values, operation params, tokens or other secrets. Read the object at `path` when you need more.
+`data` holds ids, names, states, a message, generations and the API `path` of the object. It never holds values, operation params, tokens or other secrets. The `message` of an operation event may include ArgoCD's error text, and it is cut to 1000 characters; the Operation keeps the full message. Read the object at `path` when you need more.
 
 The call has 4 headers:
 

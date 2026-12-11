@@ -127,6 +127,22 @@ func TestEventTriggers(t *testing.T) {
 			t.Errorf("message = %v", m)
 		}
 	}))
+	t.Run("operation.failed message is cut to 1000 characters", opCase(store.OpRunning, "operation.failed", func(t *testing.T, s *store.Store, op store.Operation) {
+		// An ArgoCD error can carry a long answer text; the event keeps
+		// only the first 1000 characters of it. The operation keeps all.
+		long := strings.Repeat("é", 5000)
+		if err := s.FinishOperation(ctx, op.ID, store.OpFailed, long); err != nil {
+			t.Fatal(err)
+		}
+		m, _ := oneEvent(t, s, "operation.failed", "operation", op.ID, opKeys...)["message"].(string)
+		if n := len([]rune(m)); n != 1000 || m != long[:len(m)] {
+			t.Errorf("event message has %d characters, want the first 1000", n)
+		}
+		var full string
+		if err := s.Pool().QueryRow(ctx, `SELECT message FROM operations WHERE id = $1`, op.ID).Scan(&full); err != nil || full != long {
+			t.Errorf("operation message changed: %d characters, %v", len([]rune(full)), err)
+		}
+	}))
 	t.Run("operation.superseded", opCase(store.OpRunning, "operation.superseded", func(t *testing.T, s *store.Store, op store.Operation) {
 		mustTx(t, s, func(tx *store.Tx) error { return tx.SupersedeRunning("c1", "i") })
 	}))

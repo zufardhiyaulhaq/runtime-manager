@@ -43,13 +43,14 @@ CREATE TABLE sync_status (
 -- Event triggers. Each builds data from named columns only: never
 -- operations.params, instance values or any config column.
 
--- operation.<state>: a new Operation, or a change of its state.
+-- operation.<state>: a new Operation, or a change of its state. message can
+-- hold ArgoCD's error text, so the event gets only its first 1000 characters.
 CREATE FUNCTION operation_event() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     INSERT INTO events (type, subject_kind, subject_key, data)
     VALUES ('operation.' || lower(NEW.state), 'operation', NEW.id::text,
         jsonb_build_object('id', NEW.id::text, 'kind', NEW.kind, 'cluster', NEW.cluster, 'instance', NEW.instance,
-            'state', NEW.state, 'message', NEW.message, 'target_generation', NEW.target_generation,
+            'state', NEW.state, 'message', left(NEW.message, 1000), 'target_generation', NEW.target_generation,
             'actor', NEW.actor, 'path', '/v1/operations/' || NEW.id::text));
     RETURN NULL;
 END;
