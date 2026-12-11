@@ -111,6 +111,21 @@ func TestStrategyChecksCatchBrokenStrategies(t *testing.T) {
 				return argocd.ClusterConfig{}, nil
 			}}, stratFix)
 		}},
+		{"login gives only a proxy URL", func() error {
+			return checkStrategyLogin(fakeStrategy{name: "x", login: func(context.Context, adapter.LoginInput) (argocd.ClusterConfig, error) {
+				return argocd.ClusterConfig{ProxyURL: "http://proxy.example.com:3128"}, nil
+			}}, stratFix)
+		}},
+		{"login gives a cert without a key", func() error {
+			return checkStrategyLogin(fakeStrategy{name: "x", login: func(context.Context, adapter.LoginInput) (argocd.ClusterConfig, error) {
+				return argocd.ClusterConfig{TLSClientConfig: argocd.TLSClientConfig{CAData: []byte("ca"), CertData: []byte("cert")}}, nil
+			}}, stratFix)
+		}},
+		{"login gives a null exec config", func() error {
+			return checkStrategyLogin(fakeStrategy{name: "x", login: func(context.Context, adapter.LoginInput) (argocd.ClusterConfig, error) {
+				return argocd.ClusterConfig{ExecProviderConfig: json.RawMessage("null")}, nil
+			}}, stratFix)
+		}},
 		{"second login fails", func() error {
 			return checkStrategyLoginTwice(fakeStrategy{name: "x", login: loginN(1)}, stratFix)
 		}},
@@ -130,4 +145,19 @@ func TestStrategyChecksCatchBrokenStrategies(t *testing.T) {
 
 func TestClusterAuthStrategySuiteRunsOnGoodStrategy(t *testing.T) {
 	ClusterAuthStrategy(t, goodStrategy(), stratFix)
+}
+
+// Each kind of credential passes the login check.
+func TestStrategyLoginCheckAcceptsEachCredential(t *testing.T) {
+	for name, cfg := range map[string]argocd.ClusterConfig{
+		"bearer token": {BearerToken: "t"},
+		"client cert":  {TLSClientConfig: argocd.TLSClientConfig{CertData: []byte("cert"), KeyData: []byte("key")}},
+		"exec":         {ExecProviderConfig: json.RawMessage(`{"command":"x"}`)},
+		"aws":          {AWSAuthConfig: json.RawMessage(`{"clusterName":"c1"}`)},
+	} {
+		s := fakeStrategy{name: "x", login: func(context.Context, adapter.LoginInput) (argocd.ClusterConfig, error) { return cfg, nil }}
+		if err := checkStrategyLogin(s, stratFix); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }

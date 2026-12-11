@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,9 +55,11 @@ func checkStrategyBadConfig(s adapter.ClusterAuthStrategy, f StrategyFixture) er
 	return nil
 }
 
-// checkStrategyLogin: Login must give a config that carries some login
-// material. ClusterConfig has no server field, so the cluster address is not
-// checked here; the core sets it.
+// checkStrategyLogin: Login must give a config that carries a credential:
+// a bearer token, a client certificate with its key, an exec provider
+// config, or an AWS auth config. A config with only a CA, a server name or
+// a proxy URL logs in as nobody, so it fails. ClusterConfig has no server
+// field, so the cluster address is not checked here; the core sets it.
 func checkStrategyLogin(s adapter.ClusterAuthStrategy, f StrategyFixture) error {
 	return loginOnce(s, f.Input)
 }
@@ -67,10 +69,20 @@ func loginOnce(s adapter.ClusterAuthStrategy, in adapter.LoginInput) error {
 	if err != nil {
 		return fmt.Errorf("Login failed: %w", err)
 	}
-	if reflect.DeepEqual(cfg, argocd.ClusterConfig{}) {
-		return errors.New("Login returned an empty config")
+	if !hasCredential(cfg) {
+		return errors.New("Login returned a config with no credential (no bearer token, no client certificate and key, no exec provider config, no AWS auth config)")
 	}
 	return nil
+}
+
+// hasCredential reports whether cfg carries something ArgoCD can log in
+// with.
+func hasCredential(cfg argocd.ClusterConfig) bool {
+	set := func(raw []byte) bool { s := strings.TrimSpace(string(raw)); return s != "" && s != "null" }
+	tls := cfg.TLSClientConfig
+	return cfg.BearerToken != "" ||
+		(len(tls.CertData) > 0 && len(tls.KeyData) > 0) ||
+		set(cfg.ExecProviderConfig) || set(cfg.AWSAuthConfig)
 }
 
 // checkStrategyLoginTwice: Login must be safe to repeat.
