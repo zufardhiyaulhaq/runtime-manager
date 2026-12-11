@@ -70,6 +70,8 @@ A private build can add its own gate with `server.WithApprovalGate`. A gate with
 
 A gated write answers `202` with an Operation in `WAITING_APPROVAL`. Until a decision comes, nothing changes: the instance keeps its version, values and ETag, and ArgoCD gets no new or changed Application.
 
+Some writes answer `202` whether they are gated or not: `DELETE` of an instance, offboard (`DELETE /v1/clusters/{c}`) and `:adopt`. The status code does not tell you that the change waits, so always read the Operation's `state`: `WAITING_APPROVAL` means it waits for a decision, `RUNNING` means it started. `DELETE` of an instance also has 2 body shapes: not gated, the body is the Operation itself; gated, it is `{"instance": ..., "operation": ...}` with the current row, unchanged.
+
 - **Approved** (by poll or callback): the change runs like any other write, and the Operation ends `SUCCEEDED` or `FAILED`.
 - **Rejected**: the Operation is `FAILED` with "rejected by `<gate>`: `<message>`". Nothing changed, so there is nothing to undo.
 - **Cancel**: `POST /v1/operations/{id}:cancel` (the same role as the write) answers `200` with the Operation in `CANCELLED`.

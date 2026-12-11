@@ -251,7 +251,13 @@ paths:
         - {$ref: '#/components/parameters/ifMatch'}
         - {name: mode, in: query, schema: {type: string, enum: [orphan, uninstall], default: orphan}}
       responses:
-        "202": {$ref: '#/components/responses/Operation'}
+        "202":
+          description: >-
+            The offboard Operation. The status is 202 both when the offboard runs and when it waits for
+            approval: read operation.state, RUNNING or WAITING_APPROVAL, to tell them apart.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
         default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}/argocd-auth:
     parameters: [{name: c, in: path, required: true, schema: {type: string}}]
@@ -464,7 +470,11 @@ paths:
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       responses:
         "202":
-          description: The uninstall Operation, or the instance and the Operation that waits for approval
+          description: >-
+            The status is 202 both when the uninstall runs and when it waits for approval, and the body has 2
+            shapes. Not gated: the uninstall Operation itself, with state RUNNING. Gated: an object with the
+            current instance row, unchanged, and the Operation, with state WAITING_APPROVAL. Read the state of
+            the Operation to tell them apart.
           headers: {ETag: {$ref: '#/components/headers/ETag'}}
           content:
             application/json:
@@ -536,7 +546,9 @@ paths:
             schema: {$ref: '#/components/schemas/InstanceAdopt'}
       responses:
         "202":
-          description: The adopt Operation, RUNNING or WAITING_APPROVAL
+          description: >-
+            The adopt Operation. The status is 202 both when the adopt runs and when it waits for approval:
+            read operation.state, RUNNING or WAITING_APPROVAL, to tell them apart.
           content:
             application/json:
               schema:
