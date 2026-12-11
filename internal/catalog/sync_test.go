@@ -643,3 +643,31 @@ func TestNoAddonsFolderChangesNothing(t *testing.T) {
 		t.Errorf("audit rows = %d, want 1 (the first sync only)", n)
 	}
 }
+
+// The caller stops (the leader loses its lock, or SIGTERM) after the addon
+// transactions committed: the audit row and the event are still written.
+// Without them the next sync sees no diff and the change is never audited.
+func TestApplyAuditsAfterCancel(t *testing.T) {
+	e := newSyncEnv(t)
+	ctx, cancel := context.WithCancel(bg)
+	defer cancel()
+	defer catalog.SetAfterAddons(cancel)()
+	files := folder("web", "", map[string]string{"1.0.0": "default"})
+	parsed, bad := catalog.Parse(snapshot("r1", files))
+	if len(bad) != 0 {
+		t.Fatal(bad)
+	}
+	res, err := catalog.Apply(ctx, e.st, "git1", parsed, "r1")
+	if err != nil || !reflect.DeepEqual(res.Changed, []string{"web"}) {
+		t.Fatalf("Apply = %+v, %v", res, err)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("the hook did not cancel the context")
+	}
+	if n := e.count(`SELECT count(*) FROM audit_log WHERE actor = 'catalog:git1' AND action = 'sync'`); n != 1 {
+		t.Errorf("audit rows = %d, want 1", n)
+	}
+	if n := e.events("catalog.synced"); n != 1 {
+		t.Errorf("catalog.synced = %d, want 1", n)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
@@ -15,6 +16,10 @@ type Result struct {
 	Changed []string
 	Errors  map[string]string
 }
+
+// afterAddons, when set (by a test), runs after the addon transactions and
+// before the audit row.
+var afterAddons func()
 
 // Actor is the audit actor of the changes a sync of catalog source name
 // writes.
@@ -106,6 +111,9 @@ func Apply(ctx context.Context, st *store.Store, source string, parsed map[strin
 			}
 		}
 	}
+	if afterAddons != nil {
+		afterAddons()
+	}
 	sort.Strings(res.Changed)
 	if len(res.Changed) > 0 {
 		if aerr := record(ctx, st, source, rev, res.Changed); aerr != nil {
@@ -115,9 +123,17 @@ func Apply(ctx context.Context, st *store.Store, source string, parsed map[strin
 	return res, err
 }
 
+// recordTimeout bounds the audit write of a sync whose caller stopped.
+const recordTimeout = 10 * time.Second
+
 // record writes the audit row and the catalog.synced event of a sync that
-// changed rows.
+// changed rows. The addon transactions are committed already, so it runs
+// even when ctx is cancelled (the leader lost its lock, or the process
+// stops): without the row the next sync sees no diff, and the change would
+// never be audited (D16). A short timeout bounds it.
 func record(ctx context.Context, st *store.Store, source, rev string, changed []string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
 	data := map[string]any{"revision": rev, "addons": changed}
 	return st.InTx(ctx, func(tx *store.Tx) error {
 		if err := tx.Audit(store.AuditEntry{Actor: Actor(source), Action: "sync", ObjectKind: "catalog_source", ObjectKey: source, After: data}); err != nil {
