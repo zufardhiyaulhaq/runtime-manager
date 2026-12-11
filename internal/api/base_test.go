@@ -50,6 +50,62 @@ func TestEveryOperationHasAction(t *testing.T) {
 			t.Errorf("route %s is not in openapi.yaml", id)
 		}
 	}
+	// Every action is a known one, and only the routes that say so need no
+	// login. In openapi.yaml such a route has "security: []".
+	known := map[adapter.Action]bool{adapter.ActionRead: true, adapter.ActionWriteInstance: true, adapter.ActionAdmin: true, api.ActionAnonymous: true}
+	var anon []string
+	for id, a := range actions {
+		if !known[a] {
+			t.Errorf("route %s has unknown action %q", id, a)
+		}
+		if a == api.ActionAnonymous {
+			anon = append(anon, id)
+		}
+	}
+	if len(anon) != 1 || anon[0] != "approvalCallback" {
+		t.Errorf("anonymous routes = %v, want only approvalCallback", anon)
+	}
+	for path, item := range doc.Paths.Map() {
+		for method, op := range item.Operations() {
+			noLogin := op.Security != nil && len(*op.Security) == 0
+			if noLogin != (actions[op.OperationID] == api.ActionAnonymous) {
+				t.Errorf("%s %s (%s): security: [] is %v, but the route action is %q", method, path, op.OperationID, noLogin, actions[op.OperationID])
+			}
+		}
+	}
+}
+
+// TestAnonymousOnlyOnDeclaredRoutes checks that only the callback route skips
+// the login, whatever the path or method looks like.
+func TestAnonymousOnlyOnDeclaredRoutes(t *testing.T) {
+	h := baseHandler(t, nil)
+	for _, req := range []string{
+		"POST /v1/operations/" + "00000000-0000-4000-8000-000000000000" + ":cancel",
+		"GET /v1/operations/x:approval-callback",
+		"PUT /v1/operations/x:approval-callback",
+		"POST /v1/operations/x:approval-callbacks",
+		"POST /v1/operations/x:approval-callback:cancel",
+		"POST /v1/clusters/c1:approval-callback",
+		"POST /v1/clusters/c1/instances/x:approval-callback",
+		"POST /v1/operations/x:approval-callback/",
+		"POST /v1/operations//x:approval-callback",
+		"POST /v1/operations/../clusters/c1:approval-callback",
+		"GET /v1/operations",
+	} {
+		method, path, _ := strings.Cut(req, " ")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader("{}")))
+		if rec.Code != 401 {
+			t.Errorf("%s with no login = %d, want 401", req, rec.Code)
+		}
+	}
+	// The callback route itself gets past the login. This handler has no
+	// approval service, so it cannot take the callback.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/operations/x:approval-callback", strings.NewReader("{}")))
+	if rec.Code == 401 {
+		t.Errorf("callback with no login = 401, want it past the login")
+	}
 }
 
 func baseHandler(t *testing.T, logs *bytes.Buffer) http.Handler {

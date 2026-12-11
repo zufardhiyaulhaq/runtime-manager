@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strconv"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
@@ -27,6 +28,7 @@ type Services struct {
 	Instances  *instances.Service
 	ClusterOps *clusterops.Service
 	Namespaces *namespaces.Service
+	Approval   *approval.Service
 }
 
 // handlers maps operationIds to their handlers; others answer 501.
@@ -73,6 +75,8 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"deleteNamespace":      s.deleteNamespace,
 		"listOperations":       s.listOperations,
 		"getOperation":         s.getOperation,
+		"cancelOperation":      s.cancelOperation,
+		"approvalCallback":     s.approvalCallback,
 	}
 }
 

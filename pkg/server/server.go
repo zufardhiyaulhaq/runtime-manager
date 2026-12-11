@@ -77,7 +77,6 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if err != nil {
 		return err
 	}
-	_ = policy // the approval service takes it when it is wired in
 	st, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
@@ -140,6 +139,17 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	login := clusterlogin.Deps{Strategies: strategies, Access: access, Creds: creds}
 	ob := &onboard.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo, Instances: inst}
 	cops := &clusterops.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo, Log: log}
+	nss := &namespaces.Service{Store: st}
+	// With no rules the policy gates nothing, so every write runs as before.
+	// "adopt" is added here when instances.Apply can apply it.
+	appr := &approval.Service{Store: st, Policy: policy, Gates: gates, Authz: authz,
+		CallbackBase: cfg.Approval.CallbackBaseURL, Log: log,
+		Appliers: map[string]approval.Applier{
+			"install": inst.Apply, "update": inst.Apply, "uninstall": inst.Apply,
+			"offboard": cops.ApplyOffboard, "update-endpoint": cops.ApplyEndpoint,
+			"namespace-delete": nss.ApplyDelete,
+		}}
+	inst.Approval, cops.Approval, nss.Approval = appr, appr, appr
 
 	promReg := prometheus.NewRegistry()
 	promReg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
@@ -147,7 +157,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 
 	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Authenticators: authn, Authorizer: authz,
 		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops,
-			Namespaces: &namespaces.Service{Store: st}}})
+			Namespaces: nss, Approval: appr}})
 	opsH := api.NewOpsHandler(st, promReg)
 
 	apiL, opsL := o.apiL, o.opsL
@@ -166,7 +176,8 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	opsSrv := &http.Server{Handler: opsH, ReadHeaderTimeout: 10 * time.Second}
 
 	rctx, rcancel := context.WithCancel(context.Background())
-	mgr := reconcile.New(reconcile.Deps{Store: st, Registry: reg, Instances: inst, Login: login, NewArgoCD: newArgo, Config: cfg.Reconcile, Metrics: m, Logger: log})
+	mgr := reconcile.New(reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: login, NewArgoCD: newArgo,
+		Config: cfg.Reconcile, Metrics: m, Logger: log, Approval: appr, ApprovalInterval: cfg.Approval.PollInterval})
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	wg.Add(3)

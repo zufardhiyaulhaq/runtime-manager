@@ -493,6 +493,55 @@ paths:
       responses:
         "200": {$ref: '#/components/responses/Operation'}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/operations/{id}:cancel:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+    post:
+      operationId: cancelOperation
+      tags: [operations]
+      description: >-
+        Ends a WAITING_APPROVAL Operation CANCELLED, so the change it holds is never applied. The caller needs
+        the role of the original write: operator for install, update, uninstall, adopt and namespace-delete,
+        admin for offboard and update-endpoint (else 403). An Operation that is not waiting is 409; to undo a
+        running change, PUT the older version. Answers the cancelled Operation.
+      responses:
+        "200": {$ref: '#/components/responses/Operation'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/operations/{id}:approval-callback:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+    post:
+      operationId: approvalCallback
+      tags: [operations]
+      security: []
+      description: >-
+        An approval gate sends its decision here. It needs no bearer token: the gate of the Operation checks
+        the signature, and the ref in the body must be the Operation's gate ref. The headers and body below are
+        those of the built-in http gate; another gate may check other headers. The body is at most 64 KiB (413).
+        A bad or missing signature is 401 with a fixed message. An unknown Operation is 404. An Operation that is
+        no longer waiting (approved, rejected, cancelled or superseded) is 409. A pending decision changes nothing
+        and is 204. When the decision cannot be applied now (too many decisions at once, a busy cluster, a
+        database error) the answer is 503 with Retry-After; send the callback again.
+      parameters:
+        - {name: X-Approval-Timestamp, in: header, description: 'Unix seconds; at most 5 minutes from the server clock', schema: {type: string}}
+        - {name: X-Approval-Signature, in: header, description: 'sha256=<hex HMAC-SHA256 of "<timestamp>.<body>" with the gate secret>', schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ref, state]
+              properties:
+                ref: {type: string, description: The ref the gate returned for the request}
+                state: {type: string, enum: [pending, approved, rejected]}
+                message: {type: string}
+      responses:
+        "204": {description: The decision is taken}
+        "503":
+          description: The decision could not be applied now; send it again
+          headers:
+            Retry-After: {description: Seconds to wait, schema: {type: string}}
+          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+        default: {$ref: '#/components/responses/Problem'}
   /v1/audit:
     get:
       operationId: listAudit

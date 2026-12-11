@@ -19,6 +19,11 @@ const (
 	admin = adapter.ActionAdmin
 )
 
+// ActionAnonymous is the action of a route that needs no login. The handler
+// of such a route must check the request itself (the approval callback checks
+// the gate's signature). Only routes that name it skip the login.
+const ActionAnonymous adapter.Action = "anonymous"
+
 var routes = []route{
 	{"GET", "/v1/argocd-instances", "listArgoCDInstances", read},
 	{"POST", "/v1/argocd-instances", "createArgoCDInstance", admin},
@@ -60,6 +65,10 @@ var routes = []route{
 	{"DELETE", "/v1/clusters/{c}/namespaces/{ns}", "deleteNamespace", write},
 	{"GET", "/v1/operations", "listOperations", read},
 	{"GET", "/v1/operations/{id}", "getOperation", read},
+	// Cancel needs read here; the approval service checks the role of the
+	// original write (D6).
+	{"POST", "/v1/operations/{id}:cancel", "cancelOperation", read},
+	{"POST", "/v1/operations/{id}:approval-callback", "approvalCallback", ActionAnonymous},
 	{"GET", "/v1/audit", "listAudit", read},
 }
 
@@ -70,6 +79,20 @@ func Actions() map[string]adapter.Action {
 		out[rt.opID] = rt.action
 	}
 	return out
+}
+
+// routeActions is Actions(), read once.
+var routeActions = Actions()
+
+// isAnonymous reports whether r goes to a route that needs no login. It runs
+// a copy of r through a mux built from the same routes as the real one, so
+// both pick the same route. A request the mux would redirect or not match is
+// not anonymous.
+func isAnonymous(r *http.Request) bool {
+	rec := &headerRecorder{h: http.Header{}}
+	matchMux.ServeHTTP(rec, r.Clone(r.Context()))
+	op := rec.h.Get("X-Op")
+	return op != "" && routeActions[op] == ActionAnonymous
 }
 
 // splitAction splits ".../{n}:preview" into ".../{n}", "n", "preview".

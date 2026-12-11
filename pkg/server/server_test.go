@@ -53,6 +53,12 @@ type running struct {
 // start runs server.Run against a fresh schema and returns its addresses.
 func start(t *testing.T, opts ...server.Option) *running {
 	t.Helper()
+	return startWith(t, "", opts...)
+}
+
+// startWith is start with extra top-level YAML added to the config file.
+func startWith(t *testing.T, extra string, opts ...server.Option) *running {
+	t.Helper()
 	schemaStore := storetest.Open(t)
 	var schema string
 	_ = schemaStore.Pool().QueryRow(context.Background(), `SELECT current_schema()`).Scan(&schema)
@@ -67,7 +73,7 @@ func start(t *testing.T, opts ...server.Option) *running {
 	t.Setenv("RUNTIME_MANAGER_DB_KEY", base64.StdEncoding.EncodeToString(key))
 	t.Setenv("TEST_ADMIN_TOKEN", "admin-token")
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
-	_ = os.WriteFile(cfg, []byte("reconcile:\n  interval: 200ms\nauth:\n  static_tokens:\n  - {name: admin, token_env: TEST_ADMIN_TOKEN, groups: [admins]}\n  roles:\n    admin: [admins]\n"), 0o600)
+	_ = os.WriteFile(cfg, []byte("reconcile:\n  interval: 200ms\nauth:\n  static_tokens:\n  - {name: admin, token_env: TEST_ADMIN_TOKEN, groups: [admins]}\n  roles:\n    admin: [admins]\n"+extra), 0o600)
 	apiL, _ := net.Listen("tcp", "127.0.0.1:0")
 	opsL, _ := net.Listen("tcp", "127.0.0.1:0")
 	ctx, cancel := context.WithCancel(context.Background())

@@ -833,3 +833,111 @@ func TestCallbackApplierErrorLogged(t *testing.T) {
 		}
 	}
 }
+
+// TestDecisionLimit runs many callbacks at once with an applier that blocks.
+// No more than MaxConcurrentDecisions appliers run at the same time.
+func TestDecisionLimit(t *testing.T) {
+	e := newEnv(t)
+	e.svc.MaxConcurrentDecisions = 2
+	e.svc.DecisionWait = 10 * time.Second
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	inside, most := 0, 0
+	release := make(chan struct{})
+	e.svc.Appliers["install"] = func(ctx context.Context, tx *store.Tx, op store.Operation) error {
+		mu.Lock()
+		inside++
+		most = max(most, inside)
+		mu.Unlock()
+		<-release
+		mu.Lock()
+		inside--
+		mu.Unlock()
+		return e.startApplier(ctx, tx, op)
+	}
+	const n = 6
+	body := `{"ref":"ref-1","state":"approved"}`
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		op := e.waiting("install")
+		wg.Add(1)
+		go func() { defer wg.Done(); errs[i] = e.svc.Callback(ctx, op.ID, signed(t, body), []byte(body)) }()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		got := inside
+		mu.Unlock()
+		if got == 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond) // give a third applier time to start, if the limit is broken
+	close(release)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("callback %d: %v", i, err)
+		}
+	}
+	if most != 2 {
+		t.Errorf("most appliers at once = %d, want 2", most)
+	}
+	if c := e.calls.Load(); c != n {
+		t.Errorf("applied = %d, want %d", c, n)
+	}
+}
+
+// TestCallbackBusy: a callback that gets no free slot within DecisionWait
+// returns ErrBusy and leaves the Operation waiting.
+func TestCallbackBusy(t *testing.T) {
+	e := newEnv(t)
+	e.svc.MaxConcurrentDecisions = 1
+	e.svc.DecisionWait = 100 * time.Millisecond
+	ctx := context.Background()
+	a, b := e.waiting("install"), e.waiting("install")
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	e.svc.Appliers["install"] = func(ctx context.Context, tx *store.Tx, op store.Operation) error {
+		if op.ID == a.ID {
+			close(entered)
+			<-release
+		}
+		return e.startApplier(ctx, tx, op)
+	}
+	body := `{"ref":"ref-1","state":"approved"}`
+	done := make(chan error, 1)
+	go func() { done <- e.svc.Callback(ctx, a.ID, signed(t, body), []byte(body)) }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("the first callback ended before its applier: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first callback never reached the applier")
+	}
+	start := time.Now()
+	err := e.svc.Callback(ctx, b.ID, signed(t, body), []byte(body))
+	// A pending callback needs no slot.
+	pending := `{"ref":"ref-1","state":"pending"}`
+	pendErr := e.svc.Callback(ctx, b.ID, signed(t, pending), []byte(pending))
+	close(release)
+	if pendErr != nil {
+		t.Errorf("pending callback while full = %v", pendErr)
+	}
+	if !errors.Is(err, approval.ErrBusy) {
+		t.Fatalf("second callback = %v, want ErrBusy", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("busy answer took %s", d)
+	}
+	if err := <-done; err != nil {
+		t.Errorf("first callback = %v", err)
+	}
+	if got := e.get(b.ID); got.State != store.OpWaitingApproval {
+		t.Errorf("second op = %s, want WAITING_APPROVAL", got.State)
+	}
+}

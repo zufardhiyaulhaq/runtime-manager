@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
@@ -37,6 +38,10 @@ type Deps struct {
 	Logger      *slog.Logger
 	Now         func() time.Time
 	LeaderRetry time.Duration
+	// Approval, when set, is polled by the leader every ApprovalInterval
+	// (0 means 2 minutes) for the decisions of waiting Operations.
+	Approval         *approval.Service
+	ApprovalInterval time.Duration
 }
 
 // Manager runs the reconciler while it holds the leader lock.
@@ -58,6 +63,9 @@ func New(d Deps) *Manager {
 	}
 	if d.LeaderRetry == 0 {
 		d.LeaderRetry = 5 * time.Second
+	}
+	if d.ApprovalInterval <= 0 {
+		d.ApprovalInterval = 2 * time.Minute
 	}
 	return &Manager{d: d}
 }
@@ -141,6 +149,11 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 		}
 	}()
 
+	if m.d.Approval != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); m.pollApprovals(lctx) }()
+	}
+
 	workers := map[string]*worker{}
 	syncWorkers := func() {
 		// List may return the instances it could resolve together with an
@@ -201,6 +214,23 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 				_ = m.Housekeep(lctx)
 				lastHK = m.d.Now()
 			}
+		}
+	}
+}
+
+// pollApprovals asks the gates for the decisions of waiting Operations, once
+// at the start and then every ApprovalInterval, until ctx ends.
+func (m *Manager) pollApprovals(ctx context.Context) {
+	tick := time.NewTicker(m.d.ApprovalInterval)
+	defer tick.Stop()
+	for {
+		if err := m.d.Approval.Poll(ctx); err != nil && ctx.Err() == nil {
+			m.d.Logger.Error("reconciler: approval poll failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
 		}
 	}
 }

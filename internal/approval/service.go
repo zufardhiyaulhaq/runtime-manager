@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -19,7 +20,17 @@ var (
 	ErrBadSignature = errors.New("the approval callback is not valid")
 	ErrNotFound     = errors.New("operation not found")
 	ErrForbidden    = errors.New("forbidden")
+	// ErrBusy: a callback found no free decision slot in time. The gate may
+	// send it again; the poller retries by itself.
+	ErrBusy = errors.New("too many approval decisions are running; try again later")
 )
+
+// defaultMaxDecisions is the decision limit when MaxConcurrentDecisions is 0
+// (a small pool lowers it).
+const defaultMaxDecisions = 4
+
+// defaultDecisionWait is how long a callback waits for a free decision slot.
+const defaultDecisionWait = 5 * time.Second
 
 // gateTimeout bounds one call to a gate.
 const gateTimeout = 10 * time.Second
@@ -57,6 +68,17 @@ type Service struct {
 	CallbackBase string
 	Log          *slog.Logger
 	Now          func() time.Time
+	// MaxConcurrentDecisions bounds how many decisions (Poll and Callback)
+	// apply at the same time. An applier holds a transaction and still reads
+	// through the pool, so this must stay below the pool size. 0 means 4, or
+	// half the pool when the pool has fewer than 8 connections.
+	MaxConcurrentDecisions int
+	// DecisionWait is how long a callback waits for a free slot before it
+	// returns ErrBusy. 0 means 5 s. Poll waits until its context ends.
+	DecisionWait time.Duration
+
+	semOnce sync.Once
+	sem     chan struct{}
 }
 
 func (s *Service) log() *slog.Logger {
@@ -71,6 +93,46 @@ func (s *Service) now() time.Time {
 		return time.Now()
 	}
 	return s.Now()
+}
+
+func (s *Service) slots() chan struct{} {
+	s.semOnce.Do(func() {
+		n := s.MaxConcurrentDecisions
+		if n <= 0 {
+			n = defaultMaxDecisions
+			if s.Store != nil {
+				if half := int(s.Store.Pool().Config().MaxConns) / 2; half < n {
+					n = max(1, half)
+				}
+			}
+		}
+		s.sem = make(chan struct{}, n)
+	})
+	return s.sem
+}
+
+// decideLimited runs decide inside a decision slot. A pending decision needs
+// no slot. wait 0 waits until ctx ends; else after wait it returns ErrBusy.
+func (s *Service) decideLimited(ctx context.Context, op store.Operation, d adapter.ApprovalDecision, wait time.Duration) error {
+	if d.State == adapter.ApprovalPending {
+		return nil
+	}
+	sem := s.slots()
+	var timeout <-chan time.Time
+	if wait > 0 {
+		t := time.NewTimer(wait)
+		defer t.Stop()
+		timeout = t.C
+	}
+	select {
+	case sem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timeout:
+		return ErrBusy
+	}
+	defer func() { <-sem }()
+	return s.decide(ctx, op, d)
 }
 
 // GateFor returns the gate for a change, or "" when it is not gated.
@@ -167,7 +229,7 @@ func (s *Service) Poll(ctx context.Context) error {
 			s.log().Warn("approval: could not read the decision from the gate", "operation", op.ID, "gate", op.Gate, "error", err)
 			continue
 		}
-		s.logDecideErr(op, s.decide(ctx, op, d))
+		s.logDecideErr(op, s.decideLimited(ctx, op, d, 0))
 	}
 	return nil
 }
@@ -184,6 +246,8 @@ func (s *Service) logDecideErr(op store.Operation, err error) {
 	case errors.Is(err, ErrNotWaiting):
 		// Another path (callback, cancel, supersede) won. This is normal.
 		s.log().Debug("approval: the operation was already decided", "operation", op.ID)
+	case errors.Is(err, context.Canceled):
+		// The poller is stopping; the next leader polls again.
 	default:
 		s.log().Error("approval: could not apply the decision", "operation", op.ID, "gate", op.Gate, "error", err)
 	}
@@ -199,6 +263,7 @@ func (s *Service) Callback(ctx context.Context, id string, h http.Header, body [
 		return ErrNotFound
 	}
 	if err != nil {
+		s.log().Error("approval: could not read the operation of a callback", "operation", id, "error", err)
 		return err
 	}
 	v, ok := s.Gates[op.Gate].(adapter.CallbackVerifier)
@@ -212,8 +277,16 @@ func (s *Service) Callback(ctx context.Context, id string, h http.Header, body [
 	if op.GateRef == "" || ref != op.GateRef {
 		return fmt.Errorf("%w: the ref is not the operation's gate ref", ErrBadSignature)
 	}
-	err = s.decide(ctx, op, d)
-	if err != nil && !errors.Is(err, ErrNotWaiting) {
+	wait := s.DecisionWait
+	if wait <= 0 {
+		wait = defaultDecisionWait
+	}
+	err = s.decideLimited(ctx, op, d, wait)
+	switch {
+	case err == nil, errors.Is(err, ErrNotWaiting):
+	case errors.Is(err, ErrBusy):
+		s.log().Warn("approval: no free decision slot for a callback; the gate may send it again", "operation", op.ID, "gate", op.Gate)
+	default:
 		s.log().Error("approval: could not apply the callback decision", "operation", op.ID, "kind", op.Kind, "gate", op.Gate, "error", err)
 	}
 	return err

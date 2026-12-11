@@ -43,6 +43,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/inline"
+	httpgate "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/approval/http"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/statictoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/providedtoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/satoken"
@@ -152,6 +153,15 @@ func (g *testGate) Status(context.Context, string) (adapter.ApprovalDecision, er
 		return adapter.ApprovalDecision{State: adapter.ApprovalPending}, nil
 	}
 	return g.decision, nil
+}
+
+// testGateSecret signs the harness gate's callbacks.
+var testGateSecret = []byte("test-gate-secret")
+
+// VerifyCallback checks a callback the way the built-in http gate does, with
+// testGateSecret.
+func (g *testGate) VerifyCallback(h http.Header, body []byte, now time.Time) (string, adapter.ApprovalDecision, error) {
+	return httpgate.New(httpgate.Options{Name: testGateName, URL: "http://gate.invalid", Secret: testGateSecret}).VerifyCallback(h, body, now)
 }
 
 func (g *testGate) seen() []adapter.ApprovalRequest {
@@ -266,11 +276,13 @@ func newHarness(t *testing.T) *harness {
 			{Name: "viewer", Token: "viewer-token", Groups: []string{"view"}},
 		})},
 		Authorizer: authz,
-		Services:   api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss},
+		Services:   api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss, Approval: appr},
 	})
 	rlogs := &syncBuffer{}
 	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: ob.Login, NewArgoCD: newArgo,
-		Logger: slog.New(slog.NewTextHandler(rlogs, nil)), LeaderRetry: 100 * time.Millisecond}
+		Logger: slog.New(slog.NewTextHandler(rlogs, nil)), LeaderRetry: 100 * time.Millisecond,
+		// A test that wants the approval poller sets rdeps.Approval.
+		ApprovalInterval: 50 * time.Millisecond}
 	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops, approval: appr, gate: gate}
 }
 
@@ -331,6 +343,7 @@ func (h *harness) do(method, path string, body any, hdr ...string) resp {
 	return h.as("admin-token", method, path, body, hdr...)
 }
 
+// as sends a request as token; an empty token sends no Authorization header.
 func (h *harness) as(token, method, path string, body any, hdr ...string) resp {
 	h.t.Helper()
 	var rd io.Reader
@@ -343,7 +356,9 @@ func (h *harness) as(token, method, path string, body any, hdr ...string) resp {
 		}
 	}
 	r := httptest.NewRequest(method, path, rd)
-	r.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
 	r.Header.Set("Content-Type", "application/json")
 	for i := 0; i+1 < len(hdr); i += 2 {
 		r.Header.Set(hdr[i], hdr[i+1])
