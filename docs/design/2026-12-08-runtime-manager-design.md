@@ -187,7 +187,7 @@ Steps, each idempotent (a retry continues from the first step not done):
 
 `api` (default): admins write addons, versions and overlays through the API.
 
-`git`: the service syncs a repo branch (default `main`, under an optional `path`) every 5 minutes and on `POST /v1/catalog-sources/{name}:sync`. That call needs no login, ignores its body and returns `202`; the content always comes from git. The leader syncs one source at most once per 10 s; calls in between merge. URLs are `https://` (optional token) or `file://`.
+`git`: the service syncs a repo branch (default `main`, under an optional `path`) every `interval` (default 5 minutes) and on `POST /v1/catalog-sources/{name}:sync`. That call needs no login, ignores its body and returns `202`; the content always comes from git. The leader syncs one source at most once per 10 s; calls in between merge. URLs are `https://` (optional token) or `file://`. The first sync after a replica starts to lead reads the whole source, so a changed `path` or `url`, or new file rules after an upgrade, apply at once; later syncs read only what changed since the last revision. Rows that did not change are not written.
 
 ```
 addons/<name>/addon.yaml
@@ -200,8 +200,11 @@ Each file is the API body of `POST /v1/addons`, `.../versions` or `.../overlays`
 Apply rules, per addon, all or nothing:
 
 - An addon with any invalid file keeps its last good state; its error shows in `GET /v1/catalog-sources`.
-- Each addon belongs to one source. An addon owned by another source or by the API is skipped and reported. API writes to an addon whose source is not `api` are `409`.
-- Present files are upserted. A version gone from git becomes `missing` (row kept). An overlay gone from git is deleted. An addon gone from git keeps its row; its versions become `missing` and its overlays are deleted.
+- Each addon belongs to one source. An addon owned by the API or by another configured source is skipped and reported. An addon owned by a source that is no longer in the config (removed or renamed) is taken over by the source that holds its folder; the sync audit row names it.
+- API writes to an addon owned by a configured catalog source are `409`, except 2 deletes that clean up what git removed: a version with status `missing`, and an addon whose versions are all `missing`. Both stay `409` while an instance uses them.
+- An addon owned by a source that is no longer in the config is released: the API may change it, and the first API write makes `api` its source (and its overlays' source) in the same transaction.
+- Present files are upserted. A version gone from git becomes `missing` (row kept). An overlay file gone from git is deleted. An addon folder gone from git keeps its row and its overlays; its versions become `missing`.
+- A sync never changes an instance row. But an overlay is part of the values of every Application it matches, so changing or removing an overlay file changes those Applications at their next render.
 - Nothing is uninstalled. Changes from git are not gated. Each sync that changed rows writes one audit row (actor `catalog:<source>`).
 
 `system-namespaces` is a normal addon whose chart ships with each release.

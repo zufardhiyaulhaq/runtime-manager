@@ -227,7 +227,7 @@ A sync never changes an instance row and never uninstalls anything. But an overl
 An addon that a configured source owns can only change in git. The API answers `PATCH` or `DELETE` on the addon, and any write to its versions or overlays, with `409`: `addon <a> is owned by catalog source <s>; change it in git`. 2 deletes are allowed, to clean up what git removed:
 
 - `DELETE` of a version whose status is `missing`.
-- `DELETE` of the addon when all its versions are `missing` (its folder is gone from git). Its versions and overlays go with it.
+- `DELETE` of the addon when all its versions are `missing` (for example, its folder is gone from git) or it has no versions. Its versions and overlays go with it.
 
 Both still answer `409` while an instance uses what they would delete.
 
