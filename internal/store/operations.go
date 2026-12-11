@@ -73,6 +73,17 @@ func (t *Tx) SupersedeWaiting(cluster, instance string) error {
 		WHERE cluster = $1 AND instance = $2 AND state = 'WAITING_APPROVAL'`, cluster, instance)
 }
 
+// SupersedeWaitingClusterOperations ends the operations of a kind that
+// belong to the cluster itself (not to an instance) and wait for approval. A
+// new request of the same kind uses it. namespace, when set, limits it to
+// the operations for that namespace (params.request.namespace). A running
+// operation is never touched.
+func (t *Tx) SupersedeWaitingClusterOperations(cluster, kind, namespace string) error {
+	return t.Exec(`UPDATE operations SET state = 'SUPERSEDED', message = 'a newer change replaced it', finished_at = now(), updated_at = now()
+		WHERE cluster = $1 AND instance = '' AND kind = $2 AND state = 'WAITING_APPROVAL'
+		AND ($3 = '' OR params->'request'->>'namespace' = $3)`, cluster, kind, namespace)
+}
+
 // SupersedeOthers ends the unfinished operations of an instance, except the
 // operation keep. An approved change uses it: its own Operation is the one
 // that goes on.

@@ -231,6 +231,8 @@ paths:
         OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts
         a new one when the last one failed. Other states return 409. Applications in the project that no
         instance owns are never deleted; the offboard waits until they are gone.
+        When an approval rule matches a READY cluster, the cluster does not change: the 202 Operation is
+        WAITING_APPROVAL, and the offboard starts only when the gate approves it.
       parameters:
         - {$ref: '#/components/parameters/ifMatch'}
         - {name: mode, in: query, schema: {type: string, enum: [orphan, uninstall], default: orphan}}
@@ -265,6 +267,9 @@ paths:
         to the new endpoint, the Operation ends FAILED, and the call returns 502 with operation_id: send the same
         PATCH again to finish the cleanup. Material and kubeconfig are used in memory only. A trailing '/' on
         server is removed, as ArgoCD does.
+        When an approval rule matches, the answer is 202 with the cluster, unchanged, and the WAITING_APPROVAL
+        Operation; the reconciler runs the change once the gate approves it. A gated change runs later, so it
+        must log in from refs only: material or access.kubeconfig in the body is 422.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       requestBody:
         required: true
@@ -291,6 +296,8 @@ paths:
                     kubeconfig: {type: string, writeOnly: true, description: 'Base64 kubeconfig; used in memory only, never stored'}
       responses:
         "200": {$ref: '#/components/responses/ClusterOperation'}
+        "202": {$ref: '#/components/responses/ClusterOperation'}
+        "422": {$ref: '#/components/responses/Problem'}
         default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}:rotate-token:
     parameters: [{name: c, in: path, required: true, schema: {type: string}}]
@@ -354,9 +361,21 @@ paths:
     delete:
       operationId: deleteNamespace
       tags: [namespaces]
-      description: Stops managing the namespace (desired becomes false). The row stays, and the namespace stays on the cluster.
+      description: >-
+        Stops managing the namespace (desired becomes false). The row stays, and the namespace stays on the cluster.
+        When an approval rule matches, the answer is 202 with the WAITING_APPROVAL Operation and the row does not
+        change until the gate approves it.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       responses:
+        "202":
+          description: The delete waits for approval
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [operation]
+                properties:
+                  operation: {$ref: '#/components/schemas/Operation'}
         "204": {description: Done}
         default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}/capabilities:

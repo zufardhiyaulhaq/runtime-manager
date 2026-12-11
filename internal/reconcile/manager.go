@@ -15,6 +15,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/metrics"
@@ -24,9 +25,11 @@ import (
 
 // Deps are the reconciler's dependencies.
 type Deps struct {
-	Store       *store.Store
-	Registry    adapter.ArgoCDRegistry
-	Instances   *instances.Service
+	Store     *store.Store
+	Registry  adapter.ArgoCDRegistry
+	Instances *instances.Service
+	// ClusterOps runs approved endpoint changes (optional).
+	ClusterOps  *clusterops.Service
 	Login       clusterlogin.Deps
 	NewArgoCD   func(adapter.ArgoCDInstance) *argocd.Client
 	Config      config.Reconcile

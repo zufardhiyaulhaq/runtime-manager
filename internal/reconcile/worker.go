@@ -66,6 +66,9 @@ func (m *Manager) pass(ctx context.Context, name string) error {
 			}
 			m.d.Logger.Warn("reconciler: cluster", "cluster", cl.Name, "err", err)
 		}
+		if err := m.endpoint(ctx, cl); err != nil && ctx.Err() == nil {
+			m.d.Logger.Warn("reconciler: endpoint change", "cluster", cl.Name, "err", err)
+		}
 	}
 	return nil
 }

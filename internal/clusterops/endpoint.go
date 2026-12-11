@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -60,13 +61,19 @@ func mergeEndpoint(cur adapter.Endpoint, patch json.RawMessage) (adapter.Endpoin
 // the row always moves to the new endpoint, even if an old record could not be
 // deleted (decision D11): ArgoCD has a working record there. The same PATCH
 // again finishes the cleanup.
+//
+// When an approval rule matches, the checks that need no network run, the
+// cluster row does not change, and the Operation is WAITING_APPROVAL. The
+// change runs later from its params, so it must log in from refs only: the
+// request may carry no material and no kubeconfig.
 func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster string, ifMatch int64, req EndpointRequest) (store.Cluster, store.Operation, error) {
 	var op store.Operation
 	cl, unlock, err := s.target(ctx, cluster, ifMatch)
 	if err != nil {
 		return cl, op, err
 	}
-	defer unlock()
+	release := sync.OnceFunc(unlock)
+	defer release()
 	ctx, cancel := s.detach(ctx)
 	defer cancel()
 	next, err := mergeEndpoint(cl.Endpoint, req.ArgoCDEndpoint)
@@ -80,6 +87,22 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 	}
 	if next.CAData != "" && next.CARef != "" {
 		return cl, op, fail(http.StatusUnprocessableEntity, "argocd_endpoint: set ca_data or ca_ref, not both")
+	}
+	if gate := s.gateFor("update-endpoint", cl); gate != "" {
+		if err := s.Login.ValidateConfig(cl.AuthStrategy, cl.AuthConfig); err != nil {
+			return cl, op, loginErr(err)
+		}
+		if !isNull(req.Material) || req.Access.Kubeconfig != "" {
+			return cl, op, fail(http.StatusUnprocessableEntity, "a gated endpoint change needs a login built from refs")
+		}
+		change := endpointChange{From: cl.Endpoint, To: next}
+		op, err := s.requestGated(ctx, p, "update-endpoint", gate, cl, endpointRequest{Request: change, RV: cl.RV}, change)
+		if err != nil {
+			return cl, op, err
+		}
+		release() // the gate call below needs no lock
+		summary := fmt.Sprintf("change the ArgoCD endpoint of cluster %s from %s to %s", cl.Name, cl.Endpoint.Server, next.Server)
+		return cl, s.requested(ctx, op, summary), nil
 	}
 	in, err := DecodeInput(req.Material, req.Access.Kubeconfig)
 	if err != nil {
@@ -97,6 +120,15 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 	if err != nil {
 		return cl, op, err
 	}
+	return s.runEndpoint(ctx, p.Subject, cl, next, in, op)
+}
+
+// runEndpoint moves the cluster cl to endpoint next: the login, the ArgoCD
+// record and the cluster row, and it ends the running Operation op. The
+// caller holds the cluster lock. actor is who asked for the change. An error
+// that ended op is an *Error with OperationID. MoveEndpoint and RunEndpoint
+// both use it.
+func (s *Service) runEndpoint(ctx context.Context, actor string, cl store.Cluster, next adapter.Endpoint, in clusterlogin.Input, op store.Operation) (store.Cluster, store.Operation, error) {
 	// The work below finishes its records even if the caller went away
 	// (ctx is detached). The writes that end the Operation use finishCtx:
 	// the work may use up all of ctx's deadline, and an Operation left
@@ -156,7 +188,7 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 		}
 		// The audit row holds the cluster as the API shows it: no auth
 		// config, no material.
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "update-endpoint-applied", ObjectKind: "cluster", ObjectKey: cl.Name, Before: cl, After: out})
+		return tx.Audit(store.AuditEntry{Actor: actor, Action: "update-endpoint-applied", ObjectKind: "cluster", ObjectKey: cl.Name, Before: cl, After: out})
 	})
 	if err != nil {
 		// ArgoCD has the new record but the row could not follow. Tell the

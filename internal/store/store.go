@@ -82,6 +82,10 @@ func open(ctx context.Context, url, schema string) (*Store, error) {
 // so cluster locks stay apart from the migration and leader locks.
 const clusterLockClass = 1919773548
 
+// clusterLockKey is the advisory lock key of cluster $1: the class, then a
+// hash of the schema and the name.
+const clusterLockKey = `1919773548, hashtext(current_schema() || '/' || $1)`
+
 // lockPoolSize is the most cluster operations that run at once per replica.
 const lockPoolSize = 8
 
@@ -106,9 +110,8 @@ func (s *Store) LockCluster(ctx context.Context, name string) (unlock func(), er
 		}
 		return nil, err
 	}
-	const key = `1919773548, hashtext(current_schema() || '/' || $1)`
 	var ok bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+key+`)`, name).Scan(&ok); err != nil {
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+clusterLockKey+`)`, name).Scan(&ok); err != nil {
 		conn.Release()
 		return nil, err
 	}
@@ -120,12 +123,21 @@ func (s *Store) LockCluster(ctx context.Context, name string) (unlock func(), er
 		// A cancelled request must still unlock.
 		uctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock(`+key+`)`, name); err != nil {
+		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock(`+clusterLockKey+`)`, name); err != nil {
 			// The lock state is unknown: close the connection, which drops it.
 			_ = conn.Conn().Close(uctx)
 		}
 		conn.Release()
 	}, nil
+}
+
+// TryLockCluster takes the lock of LockCluster for the rest of the
+// transaction. It returns false at once when another holder has it. Postgres
+// drops the lock when the transaction ends.
+func (t *Tx) TryLockCluster(name string) (bool, error) {
+	var ok bool
+	err := t.tx.QueryRow(t.ctx, `SELECT pg_try_advisory_xact_lock(`+clusterLockKey+`)`, name).Scan(&ok)
+	return ok, err
 }
 
 // Pool returns the underlying pool.

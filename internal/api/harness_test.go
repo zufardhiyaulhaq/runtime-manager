@@ -35,6 +35,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/registry"
@@ -237,17 +238,24 @@ func newHarness(t *testing.T) *harness {
 	authz := roles.New([]string{"admins"}, []string{"ops"}, []string{"view"})
 	inst := &instances.Service{Store: st, Drivers: map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}, Authorizer: authz}
 	ob.Instances = inst
+	nss := &namespaces.Service{Store: st}
 	logs := &syncBuffer{}
 	gate := &testGate{}
 	gates := map[string]adapter.ApprovalGate{testGateName: gate}
-	policy, err := approval.NewPolicy([]config.ApprovalRule{{Addons: []string{gatedAddon}, Gate: testGateName}}, gates)
+	policy, err := approval.NewPolicy([]config.ApprovalRule{
+		{Addons: []string{gatedAddon}, Gate: testGateName},
+		{Kinds: []string{"offboard", "update-endpoint", "namespace-delete"}, ClusterSelector: map[string]string{"approval": "required"}, Gate: testGateName},
+	}, gates)
 	if err != nil {
 		t.Fatal(err)
 	}
 	appr := &approval.Service{Store: st, Policy: policy, Gates: gates, Authz: authz,
-		Appliers: map[string]approval.Applier{"install": inst.Apply, "update": inst.Apply, "uninstall": inst.Apply},
-		Log:      slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+		Appliers: map[string]approval.Applier{"install": inst.Apply, "update": inst.Apply, "uninstall": inst.Apply,
+			"offboard": cops.ApplyOffboard, "update-endpoint": cops.ApplyEndpoint, "namespace-delete": nss.ApplyDelete},
+		Log: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
 	inst.Approval = appr
+	cops.Approval = appr
+	nss.Approval = appr
 	h := api.NewHandler(api.Deps{
 		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Store:  st,
@@ -257,10 +265,10 @@ func newHarness(t *testing.T) *harness {
 			{Name: "viewer", Token: "viewer-token", Groups: []string{"view"}},
 		})},
 		Authorizer: authz,
-		Services:   api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops},
+		Services:   api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss},
 	})
 	rlogs := &syncBuffer{}
-	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, Login: ob.Login, NewArgoCD: newArgo,
+	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: ob.Login, NewArgoCD: newArgo,
 		Logger: slog.New(slog.NewTextHandler(rlogs, nil)), LeaderRetry: 100 * time.Millisecond}
 	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops, approval: appr, gate: gate}
 }

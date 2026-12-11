@@ -12,6 +12,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
@@ -25,6 +26,7 @@ type Services struct {
 	Onboard    *onboard.Service
 	Instances  *instances.Service
 	ClusterOps *clusterops.Service
+	Namespaces *namespaces.Service
 }
 
 // handlers maps operationIds to their handlers; others answer 501.

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -48,6 +49,9 @@ type Service struct {
 	// DetachTimeout bounds the work after the cluster lock is held
 	// (optional; 0 means 2 minutes).
 	DetachTimeout time.Duration
+	// Approval decides which offboards and endpoint changes wait for
+	// approval. nil: none waits.
+	Approval *approval.Service
 }
 
 // AuthRequest is PUT /v1/clusters/{c}/argocd-auth. Config replaces the

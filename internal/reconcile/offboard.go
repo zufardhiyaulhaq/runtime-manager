@@ -2,7 +2,6 @@ package reconcile
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -38,8 +37,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	if err != nil || op == nil {
 		return err
 	}
-	var params clusterops.OffboardParams
-	_ = json.Unmarshal(op.Params, &params)
+	uninstall := clusterops.OffboardMode(op.Params) == clusterops.ModeUninstall
 	project := onboard.ProjectName(cl.Name)
 
 	// Step 1.
@@ -68,7 +66,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		}
 	}
 	if len(present) > 0 {
-		sent, err := m.deleteApps(ctx, c, inst, cl, present, params.Mode == clusterops.ModeUninstall)
+		sent, err := m.deleteApps(ctx, c, inst, cl, present, uninstall)
 		if err != nil && workerWide(err) {
 			return err
 		}

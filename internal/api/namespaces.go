@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
@@ -179,55 +180,27 @@ func (s *Server) putNamespace(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteNamespace stops managing a namespace: desired becomes false and the
-// row stays. The namespace itself stays on the cluster.
+// row stays. The namespace itself stays on the cluster. A gated delete
+// answers 202 with the Operation that waits for approval.
 func (s *Server) deleteNamespace(w http.ResponseWriter, r *http.Request) {
-	cluster, name := r.PathValue("c"), r.PathValue("ns")
 	rv, ok := requireIfMatch(w, r)
 	if !ok {
 		return
 	}
-	cur, err := s.d.Store.GetNamespace(r.Context(), cluster, name)
-	if err != nil {
+	op, err := s.d.Namespaces.Delete(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("ns"), rv)
+	var ne *namespaces.Error
+	switch {
+	case errors.As(err, &ne):
+		WriteProblem(w, ne.Status, "", ne.Msg)
+	case err != nil:
 		s.storeErr(w, r, err)
-		return
+	case op != nil:
+		writeJSON(w, http.StatusAccepted, struct {
+			Operation *store.Operation `json:"operation"`
+		}{op})
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
-	if cur.RV != rv {
-		s.storeErr(w, r, store.ErrConflict)
-		return
-	}
-	var refused bool
-	err = s.d.Store.InTx(r.Context(), func(tx *store.Tx) error {
-		ok, err := s.clusterReadyTx(w, r, tx, cluster)
-		if err != nil || !ok {
-			refused = !ok
-			return err
-		}
-		locked, err := tx.GetNamespaceForUpdate(cluster, name)
-		if err != nil {
-			return err
-		}
-		if locked.RV != cur.RV {
-			return store.ErrConflict
-		}
-		if !locked.Desired {
-			return nil // already unmanaged
-		}
-		next := locked
-		next.Desired = false
-		after, err := tx.PutNamespace(next)
-		if err != nil {
-			return err
-		}
-		return audit(tx, r, "delete", "namespace", cluster+"/"+name, locked, after)
-	})
-	if refused {
-		return
-	}
-	if err != nil {
-		s.storeErr(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // metadataProblem checks label keys and values and annotation keys as

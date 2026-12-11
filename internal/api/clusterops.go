@@ -95,8 +95,12 @@ func (s *Server) patchArgoCDEndpoint(w http.ResponseWriter, r *http.Request) {
 		s.opsErr(w, r, err)
 		return
 	}
+	status := http.StatusOK
+	if op.State == store.OpWaitingApproval {
+		status = http.StatusAccepted // the cluster is unchanged
+	}
 	SetETag(w, c.RV)
-	writeJSON(w, http.StatusOK, struct {
+	writeJSON(w, status, struct {
 		Cluster   store.Cluster   `json:"cluster"`
 		Operation store.Operation `json:"operation"`
 	}{c, op})
