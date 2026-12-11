@@ -106,6 +106,35 @@ func writeWaiting(w http.ResponseWriter, inst store.Instance, op *store.Operatio
 	writeJSON(w, http.StatusAccepted, body)
 }
 
+// importInstance records an addon another tool installed: 201 for a new
+// row, 200 over an IMPORTED or fully uninstalled row.
+func (s *Server) importInstance(w http.ResponseWriter, r *http.Request) {
+	var req instances.ImportRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	rv, present, err := IfMatch(r)
+	if err != nil {
+		WriteProblem(w, http.StatusBadRequest, "", err.Error())
+		return
+	}
+	var ifMatch *int64
+	if present {
+		ifMatch = &rv
+	}
+	inst, created, err := s.d.Instances.Import(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), req, ifMatch)
+	if err != nil {
+		s.instErr(w, r, err)
+		return
+	}
+	SetETag(w, inst.RV)
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, inst)
+}
+
 func (s *Server) previewInstance(w http.ResponseWriter, r *http.Request) {
 	var req instances.PutRequest
 	if !decode(w, r, &req) {

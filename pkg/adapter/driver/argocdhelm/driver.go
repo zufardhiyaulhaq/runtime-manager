@@ -46,6 +46,10 @@ func (driver) Application(in adapter.DriverInput) (argocd.Application, error) {
 	if w := in.Version.ArgoCD.SyncWave; w != nil {
 		ann["argocd.argoproj.io/sync-wave"] = strconv.Itoa(*w)
 	}
+	release := in.ReleaseName
+	if release == "" {
+		release = in.Instance
+	}
 	opts := append([]string(nil), in.Version.ArgoCD.SyncOptions...)
 	if !contains(opts, "CreateNamespace=true") {
 		opts = append(opts, "CreateNamespace=true")
@@ -65,7 +69,7 @@ func (driver) Application(in adapter.DriverInput) (argocd.Application, error) {
 			Destination: argocd.Destination{Name: in.Cluster.Name, Namespace: in.Namespace},
 			Source: argocd.Source{
 				RepoURL: in.Version.Artifact.RepoURL, Chart: in.Version.Artifact.Chart, TargetRevision: in.Version.Artifact.TargetRevision,
-				Helm: &argocd.Helm{ReleaseName: in.Instance, ValuesObject: in.Values},
+				Helm: &argocd.Helm{ReleaseName: release, ValuesObject: in.Values},
 			},
 			SyncPolicy:        &argocd.SyncPolicy{Automated: &argocd.Automated{Prune: true, SelfHeal: true}, SyncOptions: opts},
 			IgnoreDifferences: in.Version.ArgoCD.IgnoreDifferences,

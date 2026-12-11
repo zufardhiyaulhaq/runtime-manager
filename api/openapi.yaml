@@ -487,6 +487,25 @@ paths:
           description: Preview
           content: {application/json: {schema: {$ref: '#/components/schemas/Preview'}}}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}/instances/{n}:import:
+    parameters:
+      - {name: c, in: path, required: true, schema: {type: string}}
+      - {name: n, in: path, required: true, schema: {type: string}}
+    post:
+      operationId: importInstance
+      tags: [instances]
+      description: >-
+        Records an addon that another tool installed, so a later adopt can take it over. Writes an IMPORTED,
+        desired instance with no Operation and no Application. The version is any text and the values are stored
+        as given; adopt checks them. release_name defaults to the instance name. 201 for a new instance; 200 over
+        an IMPORTED instance or a MANAGED one that is fully uninstalled (If-Match required). Any other MANAGED
+        instance is 409.
+      parameters: [{$ref: '#/components/parameters/ifMatchOptional'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/InstanceImport'}}}}
+      responses:
+        "200": {$ref: '#/components/responses/Instance'}
+        "201": {$ref: '#/components/responses/Instance'}
+        default: {$ref: '#/components/responses/Problem'}
   /v1/operations:
     get:
       operationId: listOperations
@@ -874,6 +893,15 @@ components:
         namespace: {type: string, description: Defaults to the addon's target namespace}
         values: {$ref: '#/components/schemas/Values'}
         approval_ref: {type: string}
+    InstanceImport:
+      type: object
+      required: [addon, version, namespace]
+      properties:
+        addon: {type: string, description: A catalog addon}
+        version: {type: string, description: The version that is installed; it need not be in the catalog}
+        namespace: {type: string}
+        release_name: {type: string, description: 'The Helm release name the other tool used; defaults to the instance name'}
+        values: {$ref: '#/components/schemas/Values'}
     Instance:
       allOf:
         - $ref: '#/components/schemas/Timestamps'

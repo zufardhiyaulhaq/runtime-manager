@@ -241,6 +241,17 @@ func (c *Client) GetApplication(ctx context.Context, name, appNamespace, project
 	return out, err
 }
 
+// ManagedResources reads the objects of an Application with their live,
+// target and predicted states. project lets ArgoCD answer 404 (not 403) for
+// a missing app under a token scoped to that project.
+func (c *Client) ManagedResources(ctx context.Context, name, appNamespace, project string) ([]api.ResourceDiff, error) {
+	var out struct {
+		Items []api.ResourceDiff `json:"items"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+url.PathEscape(name)+"/managed-resources", appQuery(appNamespace, project), nil, &out)
+	return out.Items, err
+}
+
 // ListApplications lists the Applications of a project.
 func (c *Client) ListApplications(ctx context.Context, project string) ([]api.Application, error) {
 	var out struct {

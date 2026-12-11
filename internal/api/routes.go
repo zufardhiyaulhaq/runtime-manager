@@ -60,6 +60,7 @@ var routes = []route{
 	{"PUT", "/v1/clusters/{c}/instances/{n}", "putInstance", write},
 	{"DELETE", "/v1/clusters/{c}/instances/{n}", "deleteInstance", write},
 	{"POST", "/v1/clusters/{c}/instances/{n}:preview", "previewInstance", write},
+	{"POST", "/v1/clusters/{c}/instances/{n}:import", "importInstance", admin},
 	{"GET", "/v1/clusters/{c}/namespaces", "listNamespaces", read},
 	{"GET", "/v1/clusters/{c}/namespaces/{ns}", "getNamespace", read},
 	{"PUT", "/v1/clusters/{c}/namespaces/{ns}", "putNamespace", write},

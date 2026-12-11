@@ -170,6 +170,9 @@ type DriverInput struct {
 	Version      AddonVersion
 	Values       map[string]any
 	Generation   int64
+	// ReleaseName is the Helm release name to use. Empty means the
+	// instance name. An imported instance keeps the name it had.
+	ReleaseName string
 }
 
 // Driver turns an instance into an ArgoCD Application. Selected by addons.type.

@@ -28,8 +28,10 @@ type Server struct {
 	srv   *httptest.Server
 	token string
 
-	mu       sync.Mutex
-	apps     map[string]api.Application
+	mu   sync.Mutex
+	apps map[string]api.Application
+	// managed holds the managed-resources answer of each application.
+	managed  map[string][]api.ResourceDiff
 	clusters map[string]api.Cluster // by server, as in ArgoCD
 	projects map[string]api.AppProject
 	deletes  []Delete
@@ -54,7 +56,7 @@ type hold struct{ in, out, done chan struct{} }
 
 // New starts a fake that accepts only token.
 func New(token string) *Server {
-	s := &Server{token: token, apps: map[string]api.Application{}, clusters: map[string]api.Cluster{},
+	s := &Server{token: token, apps: map[string]api.Application{}, managed: map[string][]api.ResourceDiff{}, clusters: map[string]api.Cluster{},
 		projects: map[string]api.AppProject{}, fail: map[string]int{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{},
 		rejectServer: map[string]bool{}, unreachable: map[string]bool{}, failDelete: map[string]int{}, goneBeforeDelete: map[string]bool{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
@@ -79,13 +81,32 @@ func (s *Server) RejectApp(name string, code int) {
 	s.reject[name] = code
 }
 
-// SetStatus sets an application's status.
+// SetStatus sets an application's status. The conditions SetConditions set
+// stay.
 func (s *Server) SetStatus(app string, st api.ApplicationStatus) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a := s.apps[app]
+	st.Conditions = a.Status.Conditions
 	a.Status = st
 	s.apps[app] = a
+}
+
+// SetConditions sets an application's status.conditions.
+func (s *Server) SetConditions(app string, cs []api.Condition) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.apps[app]
+	a.Status.Conditions = append([]api.Condition(nil), cs...)
+	s.apps[app] = a
+}
+
+// SetManagedResources sets what the managed-resources call returns for an
+// application.
+func (s *Server) SetManagedResources(app string, items []api.ResourceDiff) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.managed[app] = append([]api.ResourceDiff(nil), items...)
 }
 
 // SetClusterInfo sets what ArgoCD reports about every record named name.
@@ -493,6 +514,21 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			if proj == "" || a.Spec.Project == proj {
 				items = append(items, a)
 			}
+		}
+		writeJSON(w, 200, map[string]any{"items": items})
+	case strings.HasPrefix(path, "/api/v1/applications/") && strings.HasSuffix(path, "/managed-resources") && r.Method == http.MethodGet:
+		name := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/applications/"), "/managed-resources")
+		a, ok := s.apps[name]
+		if p := r.URL.Query().Get("project"); ok && p != "" && a.Spec.Project != p {
+			ok = false
+		}
+		if !ok {
+			notFound(w, "application")
+			return
+		}
+		items := s.managed[name]
+		if items == nil {
+			items = []api.ResourceDiff{}
 		}
 		writeJSON(w, 200, map[string]any{"items": items})
 	case strings.HasPrefix(path, "/api/v1/applications/"):

@@ -236,3 +236,61 @@ func TestCreateClusterUnreachableTarget(t *testing.T) {
 		t.Fatalf("proxy 504: err = %v, want ErrUnavailable", err)
 	}
 }
+
+func TestManagedResourcesDecode(t *testing.T) {
+	c, f := client(t, "fake-token")
+	if _, err := c.UpsertApplication(ctx, app()); err != nil {
+		t.Fatal(err)
+	}
+	items := []api.ResourceDiff{
+		{Group: "apps", Kind: "Deployment", Namespace: "x", Name: "x",
+			NormalizedLiveState: `{"spec":{"replicas":1}}`, PredictedLiveState: `{"spec":{"replicas":2}}`,
+			TargetState: `{"spec":{"replicas":2}}`, LiveState: `{"spec":{"replicas":1}}`, Modified: true},
+		// A missing live object has the JSON text "null" as its live state.
+		{Kind: "ConfigMap", Namespace: "x", Name: "x-config", TargetState: `{"data":{}}`, LiveState: "null", NormalizedLiveState: "null", PredictedLiveState: `{"data":{}}`, Modified: true},
+	}
+	f.SetManagedResources("c1-x", items)
+	got, err := c.ManagedResources(ctx, "c1-x", "argocd", "addons-c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, items) {
+		t.Errorf("items = %+v", got)
+	}
+	q := f.LastQuery("/api/v1/applications/c1-x/managed-resources")
+	if q.Get("appNamespace") != "argocd" || q.Get("project") != "addons-c1" {
+		t.Errorf("query = %v", q)
+	}
+	// Empty appNamespace and project are left out.
+	if _, err := c.ManagedResources(ctx, "c1-x", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if q := f.LastQuery("/api/v1/applications/c1-x/managed-resources"); q.Has("appNamespace") || q.Has("project") {
+		t.Errorf("empty params sent: %v", q)
+	}
+	if _, err := c.ManagedResources(ctx, "nope", "argocd", "addons-c1"); !errors.Is(err, argocd.ErrNotFound) {
+		t.Errorf("missing app: err = %v, want ErrNotFound", err)
+	}
+	// An app in another project is not found, as with GetApplication.
+	if _, err := c.ManagedResources(ctx, "c1-x", "argocd", "addons-c2"); !errors.Is(err, argocd.ErrNotFound) {
+		t.Errorf("other project: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestConditionsDecode(t *testing.T) {
+	c, f := client(t, "fake-token")
+	if _, err := c.UpsertApplication(ctx, app()); err != nil {
+		t.Fatal(err)
+	}
+	cs := []api.Condition{{Type: "SharedResourceWarning", Message: "Deployment/x is part of applications argocd/c1-x and other"}}
+	f.SetConditions("c1-x", cs)
+	// SetStatus keeps the conditions.
+	f.SetStatus("c1-x", api.ApplicationStatus{Sync: api.SyncStatus{Status: "OutOfSync"}})
+	got, err := c.GetApplication(ctx, "c1-x", "argocd", "addons-c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Status.Conditions, cs) || got.Status.Sync.Status != "OutOfSync" {
+		t.Errorf("status = %+v", got.Status)
+	}
+}

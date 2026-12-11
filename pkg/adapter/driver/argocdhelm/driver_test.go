@@ -90,3 +90,23 @@ func TestIgnoreDifferencesKept(t *testing.T) {
 		t.Errorf("ignoreDifferences = %v", a.Spec.IgnoreDifferences)
 	}
 }
+
+func TestDriverReleaseName(t *testing.T) {
+	in := input()
+	in.ReleaseName = "legacy"
+	a, err := New().Application(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Spec.Source.Helm.ReleaseName != "legacy" {
+		t.Errorf("releaseName = %q, want legacy", a.Spec.Source.Helm.ReleaseName)
+	}
+	// The name and labels still use the instance name.
+	if a.Metadata.Name != "c1-cm" || a.Metadata.Labels[LabelInstance] != "cm" {
+		t.Errorf("meta = %+v", a.Metadata)
+	}
+	in.ReleaseName = ""
+	if a, _ = New().Application(in); a.Spec.Source.Helm.ReleaseName != "cm" {
+		t.Errorf("empty: releaseName = %q, want the instance name", a.Spec.Source.Helm.ReleaseName)
+	}
+}

@@ -142,6 +142,14 @@ type ApplicationStatus struct {
 	Sync           SyncStatus      `json:"sync,omitempty"`
 	Health         HealthStatus    `json:"health,omitempty"`
 	OperationState *OperationState `json:"operationState,omitempty"`
+	Conditions     []Condition     `json:"conditions,omitempty"`
+}
+
+// Condition is a problem ArgoCD reports about an Application, such as
+// SharedResourceWarning when another Application tracks the same object.
+type Condition struct {
+	Type    string `json:"type"`
+	Message string `json:"message,omitempty"`
 }
 
 // SyncStatus says whether live state equals the source ComparedTo.
@@ -166,4 +174,19 @@ type HealthStatus struct {
 type OperationState struct {
 	Phase   string `json:"phase,omitempty"`
 	Message string `json:"message,omitempty"`
+}
+
+// ResourceDiff is one object of an Application as the managed-resources call
+// returns it. The states are JSON documents sent as strings; a missing live
+// object has the state "null".
+type ResourceDiff struct {
+	Group               string `json:"group,omitempty"`
+	Kind                string `json:"kind"`
+	Namespace           string `json:"namespace,omitempty"`
+	Name                string `json:"name"`
+	NormalizedLiveState string `json:"normalizedLiveState,omitempty"`
+	PredictedLiveState  string `json:"predictedLiveState,omitempty"`
+	TargetState         string `json:"targetState,omitempty"`
+	LiveState           string `json:"liveState,omitempty"`
+	Modified            bool   `json:"modified,omitempty"`
 }

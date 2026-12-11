@@ -250,8 +250,12 @@ func (s *Service) rules(ctx context.Context, clusterName, name string, req PutRe
 		return nil, fail(http.StatusUnprocessableEntity, "addon type %q has no driver", ad.Type)
 	}
 	gen := int64(1)
+	// An instance keeps its Helm release name for good (an adopted one has
+	// the name another tool gave it).
+	var release string
 	if existing != nil {
 		gen = existing.Generation + 1
+		release = existing.ReleaseName
 	}
 	appNS := "argocd"
 	if s.AppNamespace != nil {
@@ -262,7 +266,7 @@ func (s *Service) rules(ctx context.Context, clusterName, name string, req PutRe
 	if _, err := argocdhelm.ApplicationName(cl.Name, name); err != nil {
 		return nil, fail(http.StatusUnprocessableEntity, "%v", err)
 	}
-	app, err := drv.Application(DriverInput(cl, name, ns, appNS, ver, final, gen))
+	app, err := drv.Application(DriverInput(cl, name, ns, appNS, release, ver, final, gen))
 	if err != nil {
 		return nil, fail(http.StatusUnprocessableEntity, "%v", err)
 	}
@@ -273,14 +277,15 @@ func (s *Service) rules(ctx context.Context, clusterName, name string, req PutRe
 	return &plan{
 		cluster: cl, addon: ad, version: ver, existing: existing, values: final, app: app, outside: outside,
 		next: store.Instance{Cluster: cl.Name, Instance: name, Addon: ad.Name, Namespace: ns, Version: ver.Version,
-			Values: vals, Freeform: freeform, Desired: true, Generation: gen},
+			Values: vals, Freeform: freeform, Desired: true, Generation: gen, ReleaseName: release},
 	}, nil
 }
 
-// DriverInput converts store rows into what a Driver needs.
-func DriverInput(cl store.Cluster, instance, ns, appNS string, v store.AddonVersion, vals map[string]any, gen int64) adapter.DriverInput {
+// DriverInput converts store rows into what a Driver needs. release is the
+// row's release_name; empty means the instance name.
+func DriverInput(cl store.Cluster, instance, ns, appNS, release string, v store.AddonVersion, vals map[string]any, gen int64) adapter.DriverInput {
 	return adapter.DriverInput{
-		Cluster: cl.Info(), Instance: instance, Namespace: ns, AppNamespace: appNS, Values: vals, Generation: gen,
+		Cluster: cl.Info(), Instance: instance, Namespace: ns, AppNamespace: appNS, ReleaseName: release, Values: vals, Generation: gen,
 		Version: adapter.AddonVersion{
 			Addon: v.Addon, Version: v.Version,
 			Artifact: adapter.Artifact{RepoURL: v.Artifact.RepoURL, Chart: v.Artifact.Chart, TargetRevision: v.Artifact.TargetRevision},
@@ -813,7 +818,7 @@ func (s *Service) Desired(ctx context.Context, cl store.Cluster, i store.Instanc
 	if !ok {
 		return argocd.Application{}, ad, ver, fmt.Errorf("addon type %q has no driver", ad.Type)
 	}
-	app, err := drv.Application(DriverInput(cl, i.Instance, i.Namespace, appNS, ver, final, i.Generation))
+	app, err := drv.Application(DriverInput(cl, i.Instance, i.Namespace, appNS, i.ReleaseName, ver, final, i.Generation))
 	return app, ad, ver, err
 }
 
