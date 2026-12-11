@@ -10,11 +10,12 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 )
 
 // Config is the loaded configuration with defaults applied and secrets resolved.
@@ -305,8 +306,6 @@ func (a *Approval) resolveGates() error {
 	return nil
 }
 
-var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-
 // reserved are names no configured source or sink may take.
 var reserved = map[string]bool{"builtin": true, "inline": true, "api": true}
 
@@ -316,7 +315,7 @@ func checkName(what string, i int, name string, seen map[string]bool) error {
 	switch {
 	case name == "":
 		return fmt.Errorf("config: %s[%d] needs a name", what, i)
-	case len(name) > 63 || !dnsLabel.MatchString(name):
+	case !validate.DNSLabel(name):
 		return fmt.Errorf("config: %s name %q must be a DNS label (a-z, 0-9, -; at most 63)", what, name)
 	case reserved[name]:
 		return fmt.Errorf("config: %s name %q is reserved", what, name)

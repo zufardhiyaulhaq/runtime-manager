@@ -4,6 +4,7 @@ package validate
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,4 +30,12 @@ func Labels(labels map[string]string) error {
 		}
 	}
 	return nil
+}
+
+var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// DNSLabel reports whether s is a DNS label: a-z, 0-9 and -, at most 63
+// characters, starting and ending with a letter or digit.
+func DNSLabel(s string) bool {
+	return len(s) <= 63 && dnsLabel.MatchString(s)
 }

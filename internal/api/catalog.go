@@ -2,24 +2,44 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"regexp"
 
-	"k8s.io/apimachinery/pkg/labels"
-
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/values"
 )
 
-var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+// Catalog writes answer in this order, so a client can predict the result:
+//
+//	404  the addon (or the version, overlay) does not exist
+//	409  the addon is owned by a catalog source, not by the API
+//	412  If-Match is stale
+//	422  the body breaks a catalog rule
+//
+// The owner check runs inside the write transaction, on a locked addon row,
+// so a sync that takes ownership in between is seen. The body is checked
+// before the transaction, but its answer is held until the owner and
+// If-Match checks pass.
 
-func validName(w http.ResponseWriter, what, name string) bool {
-	if len(name) > 63 || !dnsLabel.MatchString(name) {
-		WriteProblem(w, http.StatusUnprocessableEntity, "", fmt.Sprintf("%s %q must be a DNS label (a-z, 0-9, -; at most 63)", what, name))
-		return false
+// writeOwned locks the addon in tx and refuses the write when a catalog source
+// owns it. exclusive is true for a write to the addon itself.
+func writeOwned(tx *store.Tx, addon string, exclusive bool) error {
+	a, err := tx.LockAddon(addon, exclusive)
+	if err != nil {
+		return err
 	}
-	return true
+	return catalog.CheckOwner(a)
+}
+
+// invalidFirst is what an update does with a body that failed its check:
+// 412 when If-Match is stale, else the 422. It returns nil for a valid body.
+func invalidFirst(bad error, ifMatch, currentRV int64) error {
+	switch {
+	case bad == nil:
+		return nil
+	case ifMatch != currentRV:
+		return store.ErrConflict
+	}
+	return bad
 }
 
 func (s *Server) listAddons(w http.ResponseWriter, r *http.Request) {
@@ -45,28 +65,13 @@ func (s *Server) getAddon(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, a)
 }
 
-func checkAddon(w http.ResponseWriter, a store.Addon) bool {
-	if !validName(w, "addon name", a.Name) {
-		return false
-	}
-	if a.TargetNamespace == "" || !dnsLabel.MatchString(a.TargetNamespace) {
-		WriteProblem(w, http.StatusUnprocessableEntity, "", "target_namespace must be a DNS label")
-		return false
-	}
-	if _, err := labels.Parse(a.InstallSelector); err != nil {
-		WriteProblem(w, http.StatusUnprocessableEntity, "", "install_selector: "+err.Error())
-		return false
-	}
-	if a.Type != "" && a.Type != "argocd-helm" {
-		WriteProblem(w, http.StatusUnprocessableEntity, "", fmt.Sprintf("addon type %q has no driver", a.Type))
-		return false
-	}
-	return true
-}
-
 func (s *Server) createAddon(w http.ResponseWriter, r *http.Request) {
 	var a store.Addon
-	if !decode(w, r, &a) || !checkAddon(w, a) {
+	if !decode(w, r, &a) {
+		return
+	}
+	if err := catalog.CheckAddon(a); err != nil {
+		s.storeErr(w, r, err)
 		return
 	}
 	a.Source = "api"
@@ -101,10 +106,14 @@ func (s *Server) updateAddon(w http.ResponseWriter, r *http.Request) {
 	if a.Type != cur.Type && !s.notInUse(w, r, cur.Name, "", "addon "+cur.Name+" has instances; its type cannot change") {
 		return
 	}
-	if !checkAddon(w, a) {
-		return
-	}
+	bad := catalog.CheckAddon(a)
 	err = s.d.Store.InTx(r.Context(), func(tx *store.Tx) (err error) {
+		if err := writeOwned(tx, cur.Name, true); err != nil {
+			return err
+		}
+		if err := invalidFirst(bad, rv, cur.RV); err != nil {
+			return err
+		}
 		if a, err = tx.UpdateAddon(a, rv); err != nil {
 			return err
 		}
@@ -125,6 +134,9 @@ func (s *Server) deleteAddon(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("a")
 	err := s.d.Store.InTx(r.Context(), func(tx *store.Tx) error {
+		if err := writeOwned(tx, name, true); err != nil {
+			return err
+		}
 		if err := tx.DeleteAddon(name, rv); err != nil {
 			return err
 		}
@@ -160,42 +172,20 @@ func (s *Server) getAddonVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 
-var versionStatus = map[string]bool{"available": true, "default": true, "deprecated": true, "blocked": true, "missing": true}
-
-// checkVersion: the schema compiles and the default values pass it.
-func checkVersion(w http.ResponseWriter, v store.AddonVersion) bool {
-	if v.Version == "" || v.Artifact.RepoURL == "" || v.Artifact.Chart == "" || v.Artifact.TargetRevision == "" {
-		WriteProblem(w, http.StatusUnprocessableEntity, "", "version and artifact.repo_url, chart, target_revision are required")
-		return false
-	}
-	if v.Status != "" && !versionStatus[v.Status] {
-		WriteProblem(w, http.StatusUnprocessableEntity, "", fmt.Sprintf("status %q is not valid", v.Status))
-		return false
-	}
-	sch, err := values.CompileSchema(v.ValuesSchema)
-	if err != nil {
-		WriteProblem(w, http.StatusUnprocessableEntity, "Invalid values_schema", err.Error())
-		return false
-	}
-	if v.DefaultValues != nil {
-		if err := sch.Validate(v.DefaultValues); err != nil {
-			WriteProblem(w, http.StatusUnprocessableEntity, "default_values do not match values_schema", err.Error())
-			return false
-		}
-	}
-	return true
-}
-
 func (s *Server) createAddonVersion(w http.ResponseWriter, r *http.Request) {
 	var v store.AddonVersion
 	if !decode(w, r, &v) {
 		return
 	}
 	v.Addon = r.PathValue("a")
-	if !checkVersion(w, v) {
-		return
-	}
+	bad := catalog.CheckVersion(v)
 	err := s.d.Store.InTx(r.Context(), func(tx *store.Tx) (err error) {
+		if err := writeOwned(tx, v.Addon, false); err != nil {
+			return err
+		}
+		if bad != nil {
+			return bad
+		}
 		if v, err = tx.CreateAddonVersion(v); err != nil {
 			return err
 		}
@@ -232,10 +222,14 @@ func (s *Server) updateAddonVersion(w http.ResponseWriter, r *http.Request) {
 		!s.notInUse(w, r, cur.Addon, cur.Version, "version "+cur.Addon+"/"+cur.Version+" has instances; create a new version instead") {
 		return
 	}
-	if !checkVersion(w, v) {
-		return
-	}
+	bad := catalog.CheckVersion(v)
 	err = s.d.Store.InTx(r.Context(), func(tx *store.Tx) (err error) {
+		if err := writeOwned(tx, cur.Addon, false); err != nil {
+			return err
+		}
+		if err := invalidFirst(bad, rv, cur.RV); err != nil {
+			return err
+		}
 		if v, err = tx.UpdateAddonVersion(v, rv); err != nil {
 			return err
 		}
@@ -256,6 +250,9 @@ func (s *Server) deleteAddonVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	a, v := r.PathValue("a"), r.PathValue("v")
 	err := s.d.Store.InTx(r.Context(), func(tx *store.Tx) error {
+		if err := writeOwned(tx, a, false); err != nil {
+			return err
+		}
 		if err := tx.DeleteAddonVersion(a, v, rv); err != nil {
 			return err
 		}
@@ -291,27 +288,20 @@ func (s *Server) getOverlay(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, o)
 }
 
-func checkOverlay(w http.ResponseWriter, o store.Overlay) bool {
-	if !validName(w, "overlay name", o.Name) {
-		return false
-	}
-	if _, err := labels.Parse(o.Selector); err != nil {
-		WriteProblem(w, http.StatusUnprocessableEntity, "", "selector: "+err.Error())
-		return false
-	}
-	return true
-}
-
 func (s *Server) createOverlay(w http.ResponseWriter, r *http.Request) {
 	var o store.Overlay
 	if !decode(w, r, &o) {
 		return
 	}
 	o.Addon, o.Source = r.PathValue("a"), "api"
-	if !checkOverlay(w, o) {
-		return
-	}
+	bad := catalog.CheckOverlay(o)
 	err := s.d.Store.InTx(r.Context(), func(tx *store.Tx) (err error) {
+		if err := writeOwned(tx, o.Addon, false); err != nil {
+			return err
+		}
+		if bad != nil {
+			return bad
+		}
 		if o, err = tx.CreateOverlay(o); err != nil {
 			return err
 		}
@@ -336,10 +326,17 @@ func (s *Server) updateOverlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o, ok := patch(w, r, cur, "addon", "name", "source", "created_at", "updated_at")
-	if !ok || !checkOverlay(w, o) {
+	if !ok {
 		return
 	}
+	bad := catalog.CheckOverlay(o)
 	err = s.d.Store.InTx(r.Context(), func(tx *store.Tx) (err error) {
+		if err := writeOwned(tx, cur.Addon, false); err != nil {
+			return err
+		}
+		if err := invalidFirst(bad, rv, cur.RV); err != nil {
+			return err
+		}
 		if o, err = tx.UpdateOverlay(o, rv); err != nil {
 			return err
 		}
@@ -360,6 +357,9 @@ func (s *Server) deleteOverlay(w http.ResponseWriter, r *http.Request) {
 	}
 	a, o := r.PathValue("a"), r.PathValue("o")
 	err := s.d.Store.InTx(r.Context(), func(tx *store.Tx) error {
+		if err := writeOwned(tx, a, false); err != nil {
+			return err
+		}
 		if err := tx.DeleteOverlay(a, o, rv); err != nil {
 			return err
 		}

@@ -175,6 +175,19 @@ func (t *Tx) lockRV(sql string, ifMatch int64, args ...any) error {
 	return nil
 }
 
+// LockAddon reads an addon and locks its row until the transaction ends. An
+// exclusive lock is for a write to the addon; a shared lock is for a write to
+// its versions or overlays. Both wait for a transaction that is changing the
+// addon, so the caller sees its latest owner.
+func (t *Tx) LockAddon(name string, exclusive bool) (Addon, error) {
+	mode := `FOR SHARE`
+	if exclusive {
+		mode = `FOR UPDATE`
+	}
+	rows, err := t.tx.Query(t.ctx, `SELECT `+addonCols+` FROM addons WHERE name = $1 `+mode, name)
+	return one[Addon](rows, err)
+}
+
 // CreateAddon inserts an addon.
 func (t *Tx) CreateAddon(a Addon) (Addon, error) {
 	a.defaults()

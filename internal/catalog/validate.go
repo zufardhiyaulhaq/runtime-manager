@@ -1,0 +1,109 @@
+// Package catalog holds the rules for catalog data that the API and the git
+// sync share. The functions are pure: no HTTP types, no store calls.
+package catalog
+
+import (
+	"errors"
+	"fmt"
+
+	"k8s.io/apimachinery/pkg/labels"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/values"
+)
+
+// Invalid is a catalog object that breaks a rule. The API answers it with 422
+// and the same Title and Detail. An empty Title means the default title.
+type Invalid struct {
+	Title, Detail string
+}
+
+func (e *Invalid) Error() string { return e.Detail }
+
+func invalid(format string, args ...any) error {
+	return &Invalid{Detail: fmt.Sprintf(format, args...)}
+}
+
+// ErrOwned is matched (errors.Is) by the error CheckOwner returns.
+var ErrOwned = errors.New("addon is owned by a catalog source")
+
+// OwnedError says which source owns an addon.
+type OwnedError struct {
+	Addon, Source string
+}
+
+func (e *OwnedError) Error() string {
+	return fmt.Sprintf("addon %s is owned by catalog source %s; change it in git", e.Addon, e.Source)
+}
+
+// Is makes errors.Is(err, ErrOwned) true.
+func (e *OwnedError) Is(target error) bool { return target == ErrOwned }
+
+// CheckOwner returns an *OwnedError when the addon belongs to a catalog
+// source. Only the API may change an addon whose source is "api". Versions and
+// overlays belong to the addon they sit under.
+func CheckOwner(a store.Addon) error {
+	if a.Source == "" || a.Source == "api" {
+		return nil
+	}
+	return &OwnedError{Addon: a.Name, Source: a.Source}
+}
+
+func checkName(what, name string) error {
+	if !validate.DNSLabel(name) {
+		return invalid("%s %q must be a DNS label (a-z, 0-9, -; at most 63)", what, name)
+	}
+	return nil
+}
+
+// CheckAddon checks an addon's name, namespace, selector and type.
+func CheckAddon(a store.Addon) error {
+	if err := checkName("addon name", a.Name); err != nil {
+		return err
+	}
+	if !validate.DNSLabel(a.TargetNamespace) {
+		return invalid("target_namespace must be a DNS label")
+	}
+	if _, err := labels.Parse(a.InstallSelector); err != nil {
+		return invalid("install_selector: %s", err)
+	}
+	if a.Type != "" && a.Type != "argocd-helm" {
+		return invalid("addon type %q has no driver", a.Type)
+	}
+	return nil
+}
+
+var versionStatus = map[string]bool{"available": true, "default": true, "deprecated": true, "blocked": true, "missing": true}
+
+// CheckVersion checks the required fields and status, that the values schema
+// compiles, and that the default values pass it.
+func CheckVersion(v store.AddonVersion) error {
+	if v.Version == "" || v.Artifact.RepoURL == "" || v.Artifact.Chart == "" || v.Artifact.TargetRevision == "" {
+		return invalid("version and artifact.repo_url, chart, target_revision are required")
+	}
+	if v.Status != "" && !versionStatus[v.Status] {
+		return invalid("status %q is not valid", v.Status)
+	}
+	sch, err := values.CompileSchema(v.ValuesSchema)
+	if err != nil {
+		return &Invalid{Title: "Invalid values_schema", Detail: err.Error()}
+	}
+	if v.DefaultValues != nil {
+		if err := sch.Validate(v.DefaultValues); err != nil {
+			return &Invalid{Title: "default_values do not match values_schema", Detail: err.Error()}
+		}
+	}
+	return nil
+}
+
+// CheckOverlay checks an overlay's name and selector.
+func CheckOverlay(o store.Overlay) error {
+	if err := checkName("overlay name", o.Name); err != nil {
+		return err
+	}
+	if _, err := labels.Parse(o.Selector); err != nil {
+		return invalid("selector: %s", err)
+	}
+	return nil
+}

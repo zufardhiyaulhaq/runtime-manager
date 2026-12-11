@@ -168,6 +168,7 @@ paths:
       requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
       responses:
         "200": {$ref: '#/components/responses/Addon'}
+        "409": {$ref: '#/components/responses/OwnedByCatalog'}
         default: {$ref: '#/components/responses/Problem'}
     delete:
       operationId: deleteAddon
@@ -175,6 +176,7 @@ paths:
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       responses:
         "204": {description: Deleted}
+        "409": {$ref: '#/components/responses/OwnedByCatalog'}
         default: {$ref: '#/components/responses/Problem'}
   /v1/addons/{a}/versions:
     parameters: [{name: a, in: path, required: true, schema: {type: string}}]
@@ -191,6 +193,7 @@ paths:
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AddonVersion'}}}}
       responses:
         "201": {$ref: '#/components/responses/AddonVersion'}
+        "409": {$ref: '#/components/responses/OwnedByCatalog'}
         default: {$ref: '#/components/responses/Problem'}
   /v1/addons/{a}/versions/{v}:
     parameters:
@@ -209,6 +212,7 @@ paths:
       requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
       responses:
         "200": {$ref: '#/components/responses/AddonVersion'}
+        "409": {$ref: '#/components/responses/OwnedByCatalog'}
         default: {$ref: '#/components/responses/Problem'}
     delete:
       operationId: deleteAddonVersion
@@ -216,6 +220,7 @@ paths:
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       responses:
         "204": {description: Deleted}
+        "409": {$ref: '#/components/responses/OwnedByCatalog'}
         default: {$ref: '#/components/responses/Problem'}
   /v1/addons/{a}/overlays:
     parameters: [{name: a, in: path, required: true, schema: {type: string}}]
@@ -232,6 +237,7 @@ paths:
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Overlay'}}}}
       responses:
         "201": {$ref: '#/components/responses/Overlay'}
+        "409": {$ref: '#/components/responses/OwnedByCatalog'}
         default: {$ref: '#/components/responses/Problem'}
   /v1/addons/{a}/overlays/{o}:
     parameters:
@@ -250,6 +256,7 @@ paths:
       requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
       responses:
         "200": {$ref: '#/components/responses/Overlay'}
+        "409": {$ref: '#/components/responses/OwnedByCatalog'}
         default: {$ref: '#/components/responses/Problem'}
     delete:
       operationId: deleteOverlay
@@ -257,6 +264,7 @@ paths:
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       responses:
         "204": {description: Deleted}
+        "409": {$ref: '#/components/responses/OwnedByCatalog'}
         default: {$ref: '#/components/responses/Problem'}
   /v1/clusters:
     get:
@@ -745,6 +753,13 @@ components:
   responses:
     Problem:
       description: RFC 9457 problem details
+      content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+    OwnedByCatalog:
+      description: >
+        The addon is owned by a catalog source (its `source` is not `api`), or the write conflicts in another
+        way (an addon with instances, a concurrent change). For an owned addon the detail reads
+        "addon <name> is owned by catalog source <source>; change it in git". Change it in the source instead.
+        Catalog writes answer in this order: 404, then 409, then 412 (stale If-Match), then 422 (invalid body).
       content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
     ArgoCDInstance:
       description: ArgoCD instance

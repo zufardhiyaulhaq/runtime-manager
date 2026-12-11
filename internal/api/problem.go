@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
@@ -26,7 +27,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // storeErr maps store errors to problems.
 func (s *Server) storeErr(w http.ResponseWriter, r *http.Request, err error) {
+	var invalid *catalog.Invalid
 	switch {
+	case errors.Is(err, catalog.ErrOwned):
+		WriteProblem(w, http.StatusConflict, "", err.Error())
+	case errors.As(err, &invalid):
+		WriteProblem(w, http.StatusUnprocessableEntity, invalid.Title, invalid.Detail)
 	case errors.Is(err, store.ErrNotFound):
 		WriteProblem(w, http.StatusNotFound, "", err.Error())
 	case errors.Is(err, store.ErrBadCursor):

@@ -7,6 +7,7 @@ import (
 	"regexp"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/driver/argocdhelm"
 )
@@ -117,7 +118,7 @@ func (s *Service) importRules(ctx context.Context, cluster, name string, req *Im
 	if cl.State != store.ClusterReady {
 		return fail(http.StatusConflict, "cluster %s is %s, not READY", cluster, cl.State)
 	}
-	if len(name) > 63 || !dnsLabel.MatchString(name) {
+	if !validate.DNSLabel(name) {
 		return fail(http.StatusUnprocessableEntity, "instance name %q must be a DNS label", name)
 	}
 	if _, err := argocdhelm.ApplicationName(cluster, name); err != nil {
@@ -131,7 +132,7 @@ func (s *Service) importRules(ctx context.Context, cluster, name string, req *Im
 	if req.Version == "" {
 		return fail(http.StatusUnprocessableEntity, "give the version that is installed")
 	}
-	if len(req.Namespace) > 63 || !dnsLabel.MatchString(req.Namespace) {
+	if !validate.DNSLabel(req.Namespace) {
 		return fail(http.StatusUnprocessableEntity, "namespace %q must be a DNS label", req.Namespace)
 	}
 	if req.ReleaseName == "" {

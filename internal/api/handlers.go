@@ -17,8 +17,18 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
+
+// validName writes 422 and returns false when name is not a DNS label.
+func validName(w http.ResponseWriter, what, name string) bool {
+	if !validate.DNSLabel(name) {
+		WriteProblem(w, http.StatusUnprocessableEntity, "", fmt.Sprintf("%s %q must be a DNS label (a-z, 0-9, -; at most 63)", what, name))
+		return false
+	}
+	return true
+}
 
 // Services are the domain services handlers call.
 type Services struct {
