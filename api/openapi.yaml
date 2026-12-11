@@ -749,7 +749,9 @@ paths:
         when it starts to lead, then every catalog_sources[].interval (default 5m) and after each POST
         /v1/catalog-sources/{s}:sync. revision is the last revision that was applied. A failed fetch sets error and
         keeps revision, last_success_at and errors; a good sync clears error. errors maps an addon to why it was
-        left as it was (a broken file, or an addon owned by another source or by the API).
+        left as it was (a broken file, or an addon owned by another configured source or by the API). The first
+        sync after the leader starts reads the source in full. An addon of a source that is no longer configured is
+        taken over by the source that holds it.
       responses:
         "200": {$ref: '#/components/responses/CatalogSourceList'}
         default: {$ref: '#/components/responses/Problem'}
@@ -783,9 +785,12 @@ components:
       content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
     OwnedByCatalog:
       description: >
-        The addon is owned by a catalog source (its `source` is not `api`), or the write conflicts in another
-        way (an addon with instances, a concurrent change). For an owned addon the detail reads
-        "addon <name> is owned by catalog source <source>; change it in git". Change it in the source instead.
+        The addon is owned by a configured catalog source, or the write conflicts in another way (an addon with
+        instances, a concurrent change). For an owned addon the detail reads "addon <name> is owned by catalog
+        source <source>; change it in git". Change it in the source instead. 2 deletes on an owned addon are
+        allowed when no instance uses what they delete: a version whose status is missing, and the addon when
+        all its versions are missing. An addon of a source that is no longer configured is released: the API
+        may change it, and the first write sets its source to api.
         Catalog writes answer in this order: 404, then 409, then 412 (stale If-Match), then 422 (invalid body).
       content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
     ArgoCDInstance:

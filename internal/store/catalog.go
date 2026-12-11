@@ -567,6 +567,17 @@ func (t *Tx) DeleteOverlaysOfSource(addon, source string, keep []string) ([]stri
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// SetAddonSource makes to the owner of an addon that from owns: the addon
+// row (when its source is not to already) and every overlay of the addon
+// whose source is from. Each changed row gets a new rv. The caller holds
+// the addon row lock.
+func (t *Tx) SetAddonSource(addon, from, to string) error {
+	if err := t.Exec(`UPDATE addons SET source = $2, rv = rv + 1, updated_at = now() WHERE name = $1 AND source <> $2`, addon, to); err != nil {
+		return err
+	}
+	return t.Exec(`UPDATE overlays SET source = $3, rv = rv + 1, updated_at = now() WHERE addon = $1 AND source = $2`, addon, from, to)
+}
+
 // AddonsOfSource returns the names of the addons whose source is source.
 func (s *Store) AddonsOfSource(ctx context.Context, source string) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `SELECT name FROM addons WHERE source = $1 ORDER BY name`, source)

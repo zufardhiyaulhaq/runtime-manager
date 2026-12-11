@@ -36,8 +36,9 @@ func seedGitAddon(t *testing.T, h *harness, name, source string) {
 
 func TestCatalogWriteToGitAddonIs409(t *testing.T) {
 	h := newHarness(t)
-	seedGitAddon(t, h, "g", "team-git")
-	want := "addon g is owned by catalog source team-git; change it in git"
+	// git1 is a configured source of the harness.
+	seedGitAddon(t, h, "g", "git1")
+	want := "addon g is owned by catalog source git1; change it in git"
 	one := `"1"`
 	cases := []struct {
 		name, method, path string
@@ -81,7 +82,7 @@ func TestCatalogWriteToGitAddonIs409(t *testing.T) {
 // 422 (invalid body).
 func TestCatalogWriteOrder(t *testing.T) {
 	h := newHarness(t)
-	seedGitAddon(t, h, "g", "team-git")
+	seedGitAddon(t, h, "g", "git1")
 	// A stale If-Match and an owned addon: 409 wins over 412.
 	if r := h.do("PATCH", "/v1/addons/g", map[string]any{"category": "x"}, "If-Match", `"99"`); r.Code != 409 {
 		t.Errorf("stale + owned: %d %s, want 409", r.Code, r.Body)
@@ -187,14 +188,164 @@ func overlayCheck(raw []byte) error {
 }
 
 func TestCheckOwner(t *testing.T) {
-	if err := catalog.CheckOwner(store.Addon{Name: "a", Source: "api"}); err != nil {
+	configured := func(s string) bool { return s == "s1" }
+	if err := catalog.CheckOwner(store.Addon{Name: "a", Source: "api"}, configured); err != nil {
 		t.Errorf("api: %v", err)
 	}
-	if err := catalog.CheckOwner(store.Addon{Name: "a"}); err != nil {
+	if err := catalog.CheckOwner(store.Addon{Name: "a"}, configured); err != nil {
 		t.Errorf("empty source: %v", err)
 	}
-	err := catalog.CheckOwner(store.Addon{Name: "a", Source: "s1"})
+	err := catalog.CheckOwner(store.Addon{Name: "a", Source: "s1"}, configured)
 	if !errors.Is(err, catalog.ErrOwned) || err.Error() != "addon a is owned by catalog source s1; change it in git" {
 		t.Errorf("owned: %v", err)
+	}
+	// A source that is not configured any more owns nothing.
+	if err := catalog.CheckOwner(store.Addon{Name: "a", Source: "gone"}, configured); err != nil {
+		t.Errorf("unconfigured source: %v", err)
+	}
+	if !catalog.Released(store.Addon{Name: "a", Source: "gone"}, configured) || catalog.Released(store.Addon{Name: "a", Source: "s1"}, configured) ||
+		catalog.Released(store.Addon{Name: "a", Source: "api"}, configured) || catalog.Released(store.Addon{Name: "a"}, configured) {
+		t.Error("Released is wrong")
+	}
+}
+
+// An addon whose source is no longer configured (the source was removed
+// or renamed in config) is released: the API may change it, and the first
+// API write makes the API its owner.
+func TestReleasedAddonAPIWriteTakesOwnership(t *testing.T) {
+	h := newHarness(t)
+	seedGitAddon(t, h, "g", "removed-src")
+	r := h.do("PATCH", "/v1/addons/g", map[string]any{"category": "x"}, "If-Match", `"1"`)
+	if r.Code != 200 || r.json(t)["source"] != "api" || r.json(t)["category"] != "x" {
+		t.Fatalf("patch: %d %s", r.Code, r.Body)
+	}
+	tag := etag(r)
+	if r := h.do("GET", "/v1/addons/g/overlays/prod", nil); r.Code != 200 || r.json(t)["source"] != "api" {
+		t.Errorf("overlay: %d %s; its source must follow the addon", r.Code, r.Body)
+	}
+	r = h.do("GET", "/v1/audit?object=addon/g", nil)
+	items, _ := r.json(t)["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["action"] != "update" {
+		t.Fatalf("audit: %s", r.Body)
+	}
+	// Now an API addon: the next update is a plain one.
+	if r := h.do("PATCH", "/v1/addons/g", map[string]any{"category": "y"}, "If-Match", tag); r.Code != 200 || r.json(t)["source"] != "api" {
+		t.Errorf("second patch: %d %s", r.Code, r.Body)
+	}
+
+	// A write to a version or an overlay of a released addon releases it
+	// too, in the same transaction.
+	seedGitAddon(t, h, "h", "removed-src")
+	if r := h.do("PATCH", "/v1/addons/h/overlays/prod", map[string]any{"priority": 3}, "If-Match", `"1"`); r.Code != 200 || r.json(t)["source"] != "api" {
+		t.Fatalf("patch overlay: %d %s", r.Code, r.Body)
+	}
+	if r := h.do("GET", "/v1/addons/h", nil); r.Code != 200 || r.json(t)["source"] != "api" {
+		t.Errorf("addon h: %d %s, want source api", r.Code, r.Body)
+	}
+	seedGitAddon(t, h, "k", "removed-src")
+	if r := h.do("POST", "/v1/addons/k/versions", map[string]any{"version": "2.0.0",
+		"artifact": map[string]any{"repo_url": "https://charts.example.com", "chart": "k", "target_revision": "2.0.0"}}); r.Code != 201 {
+		t.Fatalf("create version: %d %s", r.Code, r.Body)
+	}
+	if r := h.do("GET", "/v1/addons/k", nil); r.json(t)["source"] != "api" {
+		t.Errorf("addon k: %s, want source api", r.Body)
+	}
+	if r := h.do("GET", "/v1/addons/k/overlays/prod", nil); r.json(t)["source"] != "api" {
+		t.Errorf("overlay k/prod: %s, want source api", r.Body)
+	}
+}
+
+// markMissing sets a version's status to missing, as a sync does when the
+// file is gone from git.
+func markMissing(t *testing.T, h *harness, addon, version string) {
+	t.Helper()
+	if _, err := h.store.Pool().Exec(t.Context(), `UPDATE addon_versions SET status = 'missing', rv = rv + 1 WHERE addon = $1 AND version = $2`, addon, version); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func useVersion(t *testing.T, h *harness, addon, version string) {
+	t.Helper()
+	if _, err := h.store.Pool().Exec(t.Context(), `INSERT INTO instances (cluster, instance, addon, namespace, version) VALUES ('c1', $1, $1, $1, $2)`, addon, version); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A missing version of a source-owned addon may be deleted when no
+// instance uses it; nothing else of the addon may change.
+func TestDeleteMissingVersionOfGitAddon(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	if r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1")); r.Code != 201 {
+		t.Fatalf("onboard: %d %s", r.Code, r.Body)
+	}
+	seedGitAddon(t, h, "g", "git1")
+	owned := "addon g is owned by catalog source git1; change it in git"
+	// Not missing: 409 owned.
+	if r := h.do("DELETE", "/v1/addons/g/versions/1.0.0", nil, "If-Match", `"1"`); r.Code != 409 || r.json(t)["detail"] != owned {
+		t.Fatalf("available version: %d %s", r.Code, r.Body)
+	}
+	markMissing(t, h, "g", "1.0.0")
+	// Missing and in use: 409 in use.
+	useVersion(t, h, "g", "1.0.0")
+	if r := h.do("DELETE", "/v1/addons/g/versions/1.0.0", nil, "If-Match", `"2"`); r.Code != 409 || r.json(t)["detail"] == owned {
+		t.Fatalf("missing, in use: %d %s, want the in-use 409", r.Code, r.Body)
+	}
+	if _, err := h.store.Pool().Exec(t.Context(), `DELETE FROM instances`); err != nil {
+		t.Fatal(err)
+	}
+	// A stale If-Match: 412.
+	if r := h.do("DELETE", "/v1/addons/g/versions/1.0.0", nil, "If-Match", `"1"`); r.Code != 412 {
+		t.Fatalf("missing, stale: %d %s", r.Code, r.Body)
+	}
+	// Missing, not in use: deleted. The addon stays with its source.
+	if r := h.do("DELETE", "/v1/addons/g/versions/1.0.0", nil, "If-Match", `"2"`); r.Code != 204 {
+		t.Fatalf("missing: %d %s", r.Code, r.Body)
+	}
+	if r := h.do("GET", "/v1/addons/g/versions/1.0.0", nil); r.Code != 404 {
+		t.Errorf("version: %d, want deleted", r.Code)
+	}
+	if r := h.do("GET", "/v1/addons/g", nil); r.json(t)["source"] != "git1" {
+		t.Errorf("addon: %s; it stays the source's", r.Body)
+	}
+	// Other writes to the addon stay 409.
+	if r := h.do("PATCH", "/v1/addons/g/overlays/prod", map[string]any{"priority": 3}, "If-Match", `"1"`); r.Code != 409 {
+		t.Errorf("patch overlay: %d", r.Code)
+	}
+}
+
+// A source-owned addon may be deleted when every version is missing (the
+// folder is gone from git) and no instance uses it.
+func TestDeleteRetiredGitAddon(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	if r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1")); r.Code != 201 {
+		t.Fatalf("onboard: %d %s", r.Code, r.Body)
+	}
+	seedGitAddon(t, h, "g", "git1")
+	if _, err := h.store.Pool().Exec(t.Context(), `INSERT INTO addon_versions (addon, version, artifact, status) VALUES ('g', '0.9.0', '{"repo_url":"https://charts.example.com","chart":"g","target_revision":"0.9.0"}', 'missing')`); err != nil {
+		t.Fatal(err)
+	}
+	owned := "addon g is owned by catalog source git1; change it in git"
+	// One version is not missing: 409 owned.
+	if r := h.do("DELETE", "/v1/addons/g", nil, "If-Match", `"1"`); r.Code != 409 || r.json(t)["detail"] != owned {
+		t.Fatalf("one version available: %d %s", r.Code, r.Body)
+	}
+	markMissing(t, h, "g", "1.0.0")
+	// All missing but in use: 409 in use.
+	useVersion(t, h, "g", "0.9.0")
+	if r := h.do("DELETE", "/v1/addons/g", nil, "If-Match", `"1"`); r.Code != 409 || r.json(t)["detail"] == owned {
+		t.Fatalf("all missing, in use: %d %s, want the in-use 409", r.Code, r.Body)
+	}
+	if _, err := h.store.Pool().Exec(t.Context(), `DELETE FROM instances`); err != nil {
+		t.Fatal(err)
+	}
+	if r := h.do("DELETE", "/v1/addons/g", nil, "If-Match", `"1"`); r.Code != 204 {
+		t.Fatalf("all missing: %d %s", r.Code, r.Body)
+	}
+	for _, p := range []string{"/v1/addons/g", "/v1/addons/g/versions/1.0.0", "/v1/addons/g/overlays/prod"} {
+		if r := h.do("GET", p, nil); r.Code != 404 {
+			t.Errorf("GET %s: %d, want deleted", p, r.Code)
+		}
 	}
 }

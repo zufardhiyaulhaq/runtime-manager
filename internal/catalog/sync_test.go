@@ -353,6 +353,8 @@ func TestAddonGoneAllMissing(t *testing.T) {
 
 func TestSkipAddonOwnedElsewhere(t *testing.T) {
 	e := newSyncEnv(t)
+	// git2 is configured too: its addons are not taken over.
+	e.sy.Sources["git2"] = &fakeSource{}
 	err := e.st.InTx(bg, func(tx *store.Tx) error {
 		if _, err := tx.CreateAddon(store.Addon{Name: "web", TargetNamespace: "web"}); err != nil {
 			return err
@@ -657,7 +659,7 @@ func TestApplyAuditsAfterCancel(t *testing.T) {
 	if len(bad) != 0 {
 		t.Fatal(bad)
 	}
-	res, err := catalog.Apply(ctx, e.st, "git1", parsed, "r1")
+	res, err := catalog.Apply(ctx, e.st, "git1", parsed, "r1", e.sy.Has)
 	if err != nil || !reflect.DeepEqual(res.Changed, []string{"web"}) {
 		t.Fatalf("Apply = %+v, %v", res, err)
 	}
@@ -719,5 +721,68 @@ func TestFirstSyncOfTermReadsInFull(t *testing.T) {
 	}
 	if n := audits(); n != 2 {
 		t.Errorf("audit rows = %d after a full read of the same content, want 2", n)
+	}
+}
+
+// A source renamed in config: the addons of the old name belong to no
+// configured source, so the new name takes them over on its first sync,
+// with their overlays, and the audit row says so.
+func TestRenamedSourceTakesOver(t *testing.T) {
+	e := newSyncEnv(t)
+	err := e.st.InTx(bg, func(tx *store.Tx) error {
+		if _, err := tx.CreateAddon(store.Addon{Name: "web", TargetNamespace: "web", Source: "old-name"}); err != nil {
+			return err
+		}
+		if _, err := tx.CreateAddonVersion(store.AddonVersion{Addon: "web", Version: "1.0.0", Status: "default",
+			Artifact: store.Artifact{RepoURL: "https://charts.example.com", Chart: "web", TargetRevision: "1.0.0"}}); err != nil {
+			return err
+		}
+		for _, o := range []string{"prod", "dev"} {
+			if _, err := tx.CreateOverlay(store.Overlay{Addon: "web", Name: o, Selector: "env=" + o, Source: "old-name", Values: map[string]any{"replicas": 3}}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.src.set("r1", folder("web", "", map[string]string{"1.0.0": "default"}, "prod"))
+	e.sync()
+	if a := e.addon("web"); a.Source != "git1" {
+		t.Errorf("web = %+v, want taken over by git1", a)
+	}
+	if o, err := e.st.GetOverlay(bg, "web", "prod"); err != nil || o.Source != "git1" {
+		t.Errorf("prod = %+v, %v; want source git1", o, err)
+	}
+	if _, err := e.st.GetOverlay(bg, "web", "dev"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("dev: %v; an overlay of the old name that is not in git is deleted", err)
+	}
+	if st := e.status(); len(st.Errors) != 0 {
+		t.Errorf("errors = %v", st.Errors)
+	}
+	items, _, err := e.st.ListAudit(bg, store.AuditFilter{Object: "catalog_source/git1"}, store.Page{})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("audit = %+v, %v", items, err)
+	}
+	var after struct {
+		Addons    []string          `json:"addons"`
+		TakenOver map[string]string `json:"taken_over"`
+	}
+	if err := json.Unmarshal(items[0].AfterRaw, &after); err != nil || !reflect.DeepEqual(after.Addons, []string{"web"}) ||
+		!reflect.DeepEqual(after.TakenOver, map[string]string{"web": "old-name"}) {
+		t.Errorf("after = %s, %v", items[0].AfterRaw, err)
+	}
+	// An addon of the API is never taken over.
+	if err := e.st.InTx(bg, func(tx *store.Tx) error {
+		_, err := tx.CreateAddon(store.Addon{Name: "db", TargetNamespace: "db"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.src.set("r2", merge(folder("web", "", map[string]string{"1.0.0": "default"}, "prod"), folder("db", "", map[string]string{"1": "default"})))
+	e.sync()
+	if a := e.addon("db"); a.Source != "api" {
+		t.Errorf("db = %+v; an API addon is not taken over", a)
 	}
 }

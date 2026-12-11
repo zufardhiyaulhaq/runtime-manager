@@ -110,7 +110,7 @@ func (s *Syncer) Sync(ctx context.Context, name string, full bool) error {
 	for n, e := range bad {
 		parsed[n] = AddonFiles{Err: e}
 	}
-	res, err := Apply(ctx, s.Store, name, parsed, snap.Revision)
+	res, err := Apply(ctx, s.Store, name, parsed, snap.Revision, s.Has)
 	if err != nil {
 		if ctx.Err() != nil {
 			return err

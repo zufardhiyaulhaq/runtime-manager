@@ -40,14 +40,29 @@ func (e *OwnedError) Error() string {
 // Is makes errors.Is(err, ErrOwned) true.
 func (e *OwnedError) Is(target error) bool { return target == ErrOwned }
 
-// CheckOwner returns an *OwnedError when the addon belongs to a catalog
-// source. Only the API may change an addon whose source is "api". Versions and
-// overlays belong to the addon they sit under.
-func CheckOwner(a store.Addon) error {
-	if a.Source == "" || a.Source == "api" {
+// CheckOwner returns an *OwnedError when the addon belongs to a configured
+// catalog source (configured reports whether a source name is in the
+// config). Only the API may change an addon whose source is "api". An addon
+// of a source that is not configured any more (removed or renamed) is
+// released: the API may change it too, see Released. Versions and overlays
+// belong to the addon they sit under.
+func CheckOwner(a store.Addon, configured func(string) bool) error {
+	if a.Source == "" || a.Source == "api" || Released(a, configured) {
 		return nil
 	}
 	return &OwnedError{Addon: a.Name, Source: a.Source}
+}
+
+// Released reports whether the addon belongs to a catalog source that is
+// not configured: its source is not "api" (or empty) and configured does not
+// know it. A nil configured knows no source. The first API write to a
+// released addon makes the API its owner; the first sync of a configured
+// source that holds it takes it over.
+func Released(a store.Addon, configured func(string) bool) bool {
+	if a.Source == "" || a.Source == "api" {
+		return false
+	}
+	return configured == nil || !configured(a.Source)
 }
 
 func checkName(what, name string) error {

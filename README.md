@@ -215,7 +215,8 @@ A version may use status `available`, `default`, `deprecated` or `blocked`. `mis
 Each addon is applied on its own, all or nothing:
 
 - **A broken addon folder** keeps its last good state, and its error shows in `errors` of the source status. A broken folder has any of: bad YAML, a YAML anchor or alias (`&x`, `*x`), an unknown field, an unknown file (for example `notes.txt` or `x.yml`), a name that does not match the path, status `missing`, 2 default versions, no `addon.yaml`, or a value the API would refuse with `422`. The other addons still apply.
-- **An addon that the API or another source owns** is skipped, and its error says `owned by <owner>`.
+- **An addon that the API or another configured source owns** is skipped, and its error says `owned by <owner>`.
+- **An addon of a source that is no longer in the config** (you removed or renamed the source) is taken over: its source, and the source of its overlays, become this source. The audit row of the sync names it under `taken_over`, with the old owner. So renaming a source in the config moves its addons to the new name on the first sync.
 - **Present files** are written when they differ from the database. A file that did not change is not written again, so its ETag stays.
 - **A version that is gone from git** becomes `missing`. Its row stays, so running instances keep working and render as before. A `missing` version takes no new installs. When the file comes back, the version gets its status from the file again.
 - **An overlay that is gone from git** is deleted.
@@ -223,7 +224,14 @@ Each addon is applied on its own, all or nothing:
 
 A sync never changes an instance row and never uninstalls anything. But an overlay is part of the values of every running Application it matches: changing or removing an overlay file changes the values of those Applications at their next render. A removed addon folder keeps its overlays, so its running Applications keep their values. Each sync that changed rows writes one audit row (actor `catalog:<source>`, action `sync`, object `catalog_source/<source>`, with the revision and the changed addons) and one `catalog.synced` event.
 
-An addon that a source owns can only change in git. The API answers `PATCH` or `DELETE` on the addon, and any write to its versions or overlays, with `409`: `addon <a> is owned by catalog source <s>; change it in git`.
+An addon that a configured source owns can only change in git. The API answers `PATCH` or `DELETE` on the addon, and any write to its versions or overlays, with `409`: `addon <a> is owned by catalog source <s>; change it in git`. 2 deletes are allowed, to clean up what git removed:
+
+- `DELETE` of a version whose status is `missing`.
+- `DELETE` of the addon when all its versions are `missing` (its folder is gone from git). Its versions and overlays go with it.
+
+Both still answer `409` while an instance uses what they would delete.
+
+An addon of a source that is no longer in the config is released: the API may change it. The first API write to it (to the addon, a version or an overlay) makes `api` its source, and the source of its overlays, in the same transaction. From then on it is an API addon, and a source that later holds the same addon folder skips it.
 
 ### When it syncs
 
