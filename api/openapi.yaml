@@ -906,7 +906,7 @@ components:
         client_cert_ref: {type: string}
     OnboardRequest:
       type: object
-      required: [name, argocd_instance, argocd_endpoint, auth]
+      required: [name, argocd_instance, auth]
       properties:
         name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}
         inventory:
@@ -914,12 +914,16 @@ components:
           default: builtin
           description: >-
             The inventory that gives env, provider, labels and argocd_endpoint. With an inventory, sending any of
-            those 4 fields is 400. Empty or builtin: the request gives them.
+            those 4 fields is 400. Empty or builtin: the request gives them, and argocd_endpoint is required.
         env: {type: string}
         provider: {type: string}
         labels: {type: object, additionalProperties: {type: string}, description: 'Kubernetes label keys and values; others are 422'}
         argocd_instance: {type: string}
-        argocd_endpoint: {$ref: '#/components/schemas/Endpoint'}
+        argocd_endpoint:
+          allOf: [{$ref: '#/components/schemas/Endpoint'}]
+          description: >-
+            Required when inventory is empty or builtin (422 without a server). With an inventory, leave it out:
+            the inventory gives it.
         auth:
           type: object
           required: [strategy]

@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -299,5 +300,25 @@ func TestListInventories(t *testing.T) {
 	it = h.do("GET", "/v1/inventories", nil).json(t)["items"].([]any)[0].(map[string]any)
 	if it["last_success_at"] == nil || it["last_attempt_at"] == nil || !strings.Contains(fmt.Sprint(it["error"]), "503") {
 		t.Errorf("item = %v", it)
+	}
+}
+
+// TestOnboardRequestSchemaTakesInventoryBody checks the published contract:
+// a client that validates its request against OnboardRequest must be able to
+// send an inventory onboard (no argocd_endpoint) and a builtin one.
+func TestOnboardRequestSchemaTakesInventoryBody(t *testing.T) {
+	schema := specDoc.Components.Schemas["OnboardRequest"].Value
+	for name, body := range map[string]map[string]any{
+		"inventory": {"name": "c1", "argocd_instance": "a1", "inventory": "inv1", "auth": map[string]any{"strategy": "serviceaccount-token"}},
+		"builtin":   onboardBody("c1", "a1"),
+	} {
+		b, _ := json.Marshal(body)
+		var v any
+		if err := json.Unmarshal(b, &v); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.VisitJSON(v); err != nil {
+			t.Errorf("%s body does not match OnboardRequest: %v", name, err)
+		}
 	}
 }
