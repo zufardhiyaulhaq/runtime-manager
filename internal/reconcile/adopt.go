@@ -29,12 +29,16 @@ const (
 // maxAdoptDiffs is how many differing objects an adopt names.
 const maxAdoptDiffs = 5
 
-// imported handles an IMPORTED row: the reconciler leaves it alone unless an
-// adopt Operation runs for its current generation.
+// imported handles an IMPORTED row. Unless an adopt Operation runs for its
+// current generation, the reconciler only keeps its Application (when there
+// is one) from auto-syncing.
 func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance) error {
 	op, err := m.d.Store.RunningOperation(ctx, cl.Name, i.Instance)
-	if err != nil || op == nil || op.Kind != "adopt" || op.TargetGeneration != i.Generation {
+	if err != nil {
 		return err
+	}
+	if op == nil || op.Kind != "adopt" || op.TargetGeneration != i.Generation {
+		return m.keepManual(ctx, c, inst, cl, i)
 	}
 	err = m.adopt(ctx, c, inst, cl, i, op)
 	if err == nil || workerWide(err) {
@@ -54,7 +58,8 @@ func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.A
 //
 //  1. Create or update the Application with the row's release name and no
 //     automated sync.
-//  2. Wait until ArgoCD compared it with that source (Synced or OutOfSync).
+//  2. Wait until ArgoCD compared it with that source and destination (Synced
+//     or OutOfSync), never in the pass that wrote it.
 //  3. Stop on a SharedResourceWarning.
 //  4. When OutOfSync, compare each object's normalized live state with its
 //     predicted state, without tracking metadata.
@@ -67,13 +72,15 @@ func (m *Manager) adopt(ctx context.Context, c *argocd.Client, inst adapter.Argo
 		return m.progress(ctx, op, err.Error(), "")
 	}
 	manual := withoutAutoSync(desired)
-	live, ok, err := m.ensureApp(ctx, c, inst, cl, manual)
+	live, wrote, ok, err := m.writeApp(ctx, c, inst, cl, manual)
 	if err != nil || !ok {
 		return err
 	}
 	st := live.Status
-	// Only a comparison with today's source counts. Waiting is never clean.
-	if !sameJSON(st.Sync.ComparedTo.Source, desired.Spec.Source) || (st.Sync.Status != "Synced" && st.Sync.Status != "OutOfSync") {
+	// Only a comparison of today's Application counts. A pass that wrote the
+	// Application read it before the write, so its status is about the old
+	// spec. Waiting is never clean.
+	if wrote || !currentComparison(st.Sync, desired.Spec) {
 		return m.progress(ctx, op, "waiting for ArgoCD to compare", "")
 	}
 	var shared []string
@@ -158,6 +165,54 @@ func (m *Manager) adopted(ctx context.Context, c *argocd.Client, cl store.Cluste
 		}
 		return tx.Audit(store.AuditEntry{Actor: op.Actor, Action: "adopted", ObjectKind: "instance", ObjectKey: cl.Name + "/" + i.Instance, Before: row, After: after})
 	})
+}
+
+// currentComparison reports whether ArgoCD compared the live objects with
+// spec: Synced or OutOfSync, with the same source, and the same destination
+// namespace plus the destination server or name when spec sets them. ArgoCD
+// may fill in the destination field spec leaves empty, so only the fields
+// spec sets are compared.
+func currentComparison(sync api.SyncStatus, spec api.ApplicationSpec) bool {
+	if sync.Status != "Synced" && sync.Status != "OutOfSync" {
+		return false
+	}
+	if !sameJSON(sync.ComparedTo.Source, spec.Source) {
+		return false
+	}
+	got, want := sync.ComparedTo.Destination, spec.Destination
+	return got.Namespace == want.Namespace &&
+		(want.Server == "" || got.Server == want.Server) &&
+		(want.Name == "" || got.Name == want.Name)
+}
+
+// keepManual turns auto-sync off on the Application of an IMPORTED row that
+// no adopt is working on. It is on only when an adopt's last write reached
+// ArgoCD but not the database. It writes nothing when there is no
+// Application, and never deletes.
+func (m *Manager) keepManual(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance) error {
+	live, err := c.GetApplication(ctx, cl.Name+"-"+i.Instance, inst.Namespace, onboard.ProjectName(cl.Name))
+	if errors.Is(err, argocd.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if live.Spec.SyncPolicy == nil || live.Spec.SyncPolicy.Automated == nil {
+		return nil
+	}
+	// The row's own spec, without auto-sync. When the row cannot be built
+	// (a version the catalog no longer has), only auto-sync changes.
+	manual := live
+	manual.Status = api.ApplicationStatus{}
+	if desired, _, _, err := m.d.Instances.Desired(ctx, cl, i, inst.Namespace); err == nil {
+		manual = desired
+	}
+	manual = withoutAutoSync(manual)
+	_, err = m.d.Store.IfClusterReady(ctx, cl.Name, func() error {
+		_, err := c.UpsertApplication(ctx, manual)
+		return err
+	})
+	return err
 }
 
 // withoutAutoSync returns a copy of app with no automated sync. The sync

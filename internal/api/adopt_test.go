@@ -55,7 +55,7 @@ func (h *harness) compared(app, sync string) {
 	h.t.Helper()
 	a := h.argo.Apps()[app]
 	h.argo.SetStatus(app, argoapi.ApplicationStatus{
-		Sync:   argoapi.SyncStatus{Status: sync, ComparedTo: argoapi.ComparedTo{Source: a.Spec.Source}},
+		Sync:   argoapi.SyncStatus{Status: sync, ComparedTo: argoapi.ComparedTo{Source: a.Spec.Source, Destination: a.Spec.Destination}},
 		Health: argoapi.HealthStatus{Status: "Healthy"},
 	})
 }
@@ -408,5 +408,84 @@ func TestReimportDuringRunningAdoptSupersedes(t *testing.T) {
 	}
 	if o := h.op(op.ID); o.State != store.OpSuperseded {
 		t.Errorf("operation = %+v", o)
+	}
+}
+
+// A comparison counts only for the destination the Application has now. A
+// re-import that moves the namespace, with the same values, keeps the source
+// the same: the old Synced comparison (for the old namespace) must not adopt
+// it, not in the pass that writes the Application and not after.
+func TestAdoptNamespaceChangeNeedsNewComparison(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	op := startAdopt(h, "legacy", map[string]any{"replicas": 1})
+	h.startReconciler(config.Reconcile{})
+	h.appCreated("c1-legacy")
+	// A re-import to another namespace ends the first adopt.
+	g := h.do("GET", "/v1/clusters/c1/instances/legacy", nil)
+	body := map[string]any{"addon": "a", "version": "1.0.0", "namespace": "other", "values": map[string]any{"replicas": 1}}
+	r := importInst(h, "admin-token", "legacy", body, "If-Match", etag(g))
+	if r.Code != 200 {
+		t.Fatalf("re-import: %d %s", r.Code, r.Body)
+	}
+	if o := h.op(op.ID); o.State != store.OpSuperseded {
+		t.Fatalf("first adopt = %+v", o)
+	}
+	// ArgoCD compared the old Application (namespace demo): Synced.
+	h.passes(2)
+	old := h.argo.Apps()["c1-legacy"]
+	if old.Spec.Destination.Namespace != "demo" {
+		t.Fatalf("destination = %+v", old.Spec.Destination)
+	}
+	h.compared("c1-legacy", "Synced")
+	a := adopt(h, "legacy", etag(r))
+	if a.Code != 202 {
+		t.Fatalf("adopt: %d %s", a.Code, a.Body)
+	}
+	op2 := h.op(a.json(t)["operation"].(map[string]any)["id"].(string))
+	eventually(t, 5*time.Second, "new destination", func() bool {
+		return h.argo.Apps()["c1-legacy"].Spec.Destination.Namespace == "other"
+	})
+	h.passes(3)
+	if o := h.op(op2.ID); o.State != store.OpRunning || autoSync(h.argo.Apps()["c1-legacy"]) || h.instance("legacy").ManagementMode != "IMPORTED" {
+		t.Fatalf("adopted on a comparison of the old destination: %+v", o)
+	}
+	// Only a comparison of the new destination lets it go on.
+	h.compared("c1-legacy", "Synced")
+	h.waitOp(op2.ID, store.OpSucceeded)
+}
+
+// An IMPORTED row with no running adopt keeps its Application manual: when
+// the Application has auto-sync on (an adopt whose last write took effect in
+// ArgoCD but not in the database), the reconciler turns it off again. It
+// deletes nothing.
+func TestImportedAppAutoSyncTurnedOff(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	op := startAdopt(h, "legacy", map[string]any{"replicas": 1})
+	h.startReconciler(config.Reconcile{})
+	manual := h.appCreated("c1-legacy")
+	g := h.do("GET", "/v1/clusters/c1/instances/legacy", nil)
+	adoptImport(h, "legacy", map[string]any{"replicas": 1}, "If-Match", etag(g))
+	if o := h.op(op.ID); o.State != store.OpSuperseded {
+		t.Fatalf("adopt = %+v", o)
+	}
+	h.passes(2)
+	on := h.argo.Apps()["c1-legacy"]
+	policy := *on.Spec.SyncPolicy
+	policy.Automated = &argoapi.Automated{Prune: true, SelfHeal: true}
+	on.Spec.SyncPolicy = &policy
+	h.argo.PutApp(on)
+	eventually(t, 5*time.Second, "auto-sync off", func() bool { return !autoSync(h.argo.Apps()["c1-legacy"]) })
+	got := h.argo.Apps()["c1-legacy"]
+	if got.Spec.SyncPolicy == nil || len(got.Spec.SyncPolicy.SyncOptions) != len(manual.Spec.SyncPolicy.SyncOptions) ||
+		got.Spec.Destination != manual.Spec.Destination || got.Spec.Source.Helm.ReleaseName != "legacy" {
+		t.Errorf("application = %+v", got.Spec)
+	}
+	if d := h.argo.Deletes(); len(d) != 0 {
+		t.Errorf("deletes = %v", d)
+	}
+	if h.instance("legacy").ManagementMode != "IMPORTED" {
+		t.Error("mode changed")
 	}
 }

@@ -2,12 +2,15 @@ package reconcile_test
 
 import (
 	"reflect"
+	"strconv"
 	"testing"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -43,7 +46,7 @@ func state(replicas int, tracking, instanceLabel string) string {
 	if instanceLabel != "" {
 		s += `,"labels":{"app.kubernetes.io/instance":"` + instanceLabel + `"}`
 	}
-	return s + `},"spec":{"replicas":` + string(rune('0'+replicas)) + `,"template":{"spec":{"containers":[{"name":"c","image":"img:1"}]}}}}`
+	return s + `},"spec":{"replicas":` + strconv.Itoa(replicas) + `,"template":{"spec":{"containers":[{"name":"c","image":"img:1"}]}}}}`
 }
 
 func deploy(live, predicted string) api.ResourceDiff {
@@ -144,4 +147,77 @@ func TestAdoptStaleStepDoesNotTurnAutoSyncOn(t *testing.T) {
 	if got := e.op(op.ID); got.State != store.OpSuperseded {
 		t.Errorf("operation = %+v", got)
 	}
+}
+
+// adoptEnv is a READY cluster with an IMPORTED instance legacy and a
+// RUNNING adopt for it.
+func adoptEnv(t *testing.T) (*env, *reconcile.Manager, *argocd.Client, adapter.ArgoCDInstance, store.Cluster, store.Instance, *store.Operation) {
+	t.Helper()
+	e := newEnv(t, config.Reconcile{})
+	e.addon("a", "cascade")
+	imp, _, err := e.svc.Import(bg, admin, "c1", "legacy", instances.ImportRequest{Addon: "a", Version: "1.0.0", Namespace: "demo"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := e.svc.Adopt(bg, admin, "c1", "legacy", imp.RV)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := e.store.GetInstance(bg, "c1", "legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, err := e.store.GetCluster(bg, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ai, err := e.deps.Registry.Get(bg, "a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e, reconcile.New(e.deps), e.deps.NewArgoCD(ai), ai, cl, row, op
+}
+
+// The pass that writes the Application never judges a status: ArgoCD has not
+// compared what it just got.
+func TestAdoptWritePassNeverAdopts(t *testing.T) {
+	e, m, c, ai, cl, row, op := adoptEnv(t)
+	if err := m.AdoptStep(bg, c, ai, cl, row, op); err != nil {
+		t.Fatal(err)
+	}
+	// Someone changed the Application outside the source, and ArgoCD shows
+	// a clean comparison of today's source and destination.
+	a, _ := e.app("c1-legacy")
+	a.Spec.SyncPolicy.SyncOptions = append(a.Spec.SyncPolicy.SyncOptions, "Replace=true")
+	a.Status = api.ApplicationStatus{Sync: api.SyncStatus{Status: "Synced", ComparedTo: api.ComparedTo{Source: a.Spec.Source, Destination: a.Spec.Destination}}}
+	e.argo.PutApp(a)
+	if err := m.AdoptStep(bg, c, ai, cl, row, op); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := e.app("c1-legacy")
+	if contains(got.Spec.SyncPolicy.SyncOptions, "Replace=true") {
+		t.Fatal("the step did not write the Application back")
+	}
+	if got.Spec.SyncPolicy.Automated != nil || e.op(op.ID).State != store.OpRunning {
+		t.Fatalf("adopted in the pass that wrote the Application: %+v", e.op(op.ID))
+	}
+	if msg := e.op(op.ID).Message; msg != "waiting for ArgoCD to compare" {
+		t.Errorf("message = %q", msg)
+	}
+	// The next pass writes nothing and may judge the comparison.
+	if err := m.AdoptStep(bg, c, ai, cl, row, op); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.op(op.ID); got.State != store.OpSucceeded {
+		t.Errorf("operation = %+v", got)
+	}
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }

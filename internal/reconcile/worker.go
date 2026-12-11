@@ -138,7 +138,7 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 		case "MANAGED":
 			err = m.instance(ctx, c, inst, cl, i, healthy)
 		case "IMPORTED":
-			// Left alone, unless an adopt runs for it.
+			// Adopted when an adopt runs for it; kept manual otherwise.
 			err = m.imported(ctx, c, inst, cl, i)
 		}
 		if err != nil {
@@ -231,6 +231,14 @@ func (m *Manager) apply(ctx context.Context, c *argocd.Client, inst adapter.Argo
 // pass read it (Review Focus 4). ok is false when it wrote nothing for that
 // reason, and the caller must stop.
 func (m *Manager) ensureApp(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, desired api.Application) (live api.Application, ok bool, err error) {
+	live, _, ok, err = m.writeApp(ctx, c, inst, cl, desired)
+	return live, ok, err
+}
+
+// writeApp is ensureApp. wrote also reports that it created or upserted the
+// Application in this call: live is then the object as it was before the
+// write, and its status is about the old spec.
+func (m *Manager) writeApp(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, desired api.Application) (live api.Application, wrote, ok bool, err error) {
 	project := onboard.ProjectName(cl.Name)
 	live, err = c.GetApplication(ctx, desired.Metadata.Name, inst.Namespace, project)
 	var ran bool
@@ -244,22 +252,24 @@ func (m *Manager) ensureApp(ctx context.Context, c *argocd.Client, inst adapter.
 			return err
 		})
 		if err != nil || !ran {
-			return live, false, err
+			return live, false, false, err
 		}
 		live = desired
 		live.Status = api.ApplicationStatus{}
+		wrote = true
 	case err != nil:
-		return live, false, err
+		return live, false, false, err
 	case differs(desired, live):
 		ran, err = m.d.Store.IfClusterReady(ctx, cl.Name, func() error {
 			_, err := c.UpsertApplication(ctx, desired)
 			return err
 		})
 		if err != nil || !ran {
-			return live, false, err
+			return live, false, false, err
 		}
+		wrote = true
 	}
-	return live, true, nil
+	return live, wrote, true, nil
 }
 
 // uninstall deletes the Application of a disabled instance, but only while an
