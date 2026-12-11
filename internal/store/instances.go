@@ -28,6 +28,7 @@ type Instance struct {
 	Freeform           bool           `db:"freeform" json:"freeform"`
 	Desired            bool           `db:"desired" json:"desired"`
 	ManagementMode     string         `db:"management_mode" json:"management_mode"`
+	ReleaseName        string         `db:"release_name" json:"release_name"`
 	Generation         int64          `db:"generation" json:"generation"`
 	ObservedGeneration int64          `db:"observed_generation" json:"observed_generation"`
 	State              string         `db:"state" json:"state"`
@@ -39,7 +40,7 @@ type Instance struct {
 	UpdatedAt          time.Time      `db:"updated_at" json:"updated_at"`
 }
 
-const instanceCols = `cluster, instance, addon, namespace, version, "values", freeform, desired, management_mode, generation, observed_generation, state, health, last_error, warnings, rv, created_at, updated_at`
+const instanceCols = `cluster, instance, addon, namespace, version, "values", freeform, desired, management_mode, release_name, generation, observed_generation, state, health, last_error, warnings, rv, created_at, updated_at`
 
 // GetInstanceForUpdate reads and locks an instance row.
 func (t *Tx) GetInstanceForUpdate(cluster, name string) (Instance, error) {
@@ -62,22 +63,27 @@ func (t *Tx) PutInstance(i Instance) (Instance, error) {
 		i.ManagementMode = "MANAGED"
 	}
 	if i.RV == 0 {
-		rows, err := t.tx.Query(t.ctx, `INSERT INTO instances (cluster, instance, addon, namespace, version, "values", freeform, desired, management_mode, generation, state)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		rows, err := t.tx.Query(t.ctx, `INSERT INTO instances (cluster, instance, addon, namespace, version, "values", freeform, desired, management_mode, generation, state, release_name)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 			RETURNING `+instanceCols,
-			i.Cluster, i.Instance, i.Addon, i.Namespace, i.Version, i.Values, i.Freeform, i.Desired, i.ManagementMode, i.Generation, i.State)
+			i.Cluster, i.Instance, i.Addon, i.Namespace, i.Version, i.Values, i.Freeform, i.Desired, i.ManagementMode, i.Generation, i.State, i.ReleaseName)
 		return one[Instance](rows, err) // a second create gets ErrExists
 	}
 	rows, err := t.tx.Query(t.ctx, `UPDATE instances SET addon = $3, namespace = $4, version = $5, "values" = $6, freeform = $7, desired = $8,
-			generation = $9, rv = rv + 1, updated_at = now()
+			generation = $9, release_name = $11, rv = rv + 1, updated_at = now()
 		WHERE cluster = $1 AND instance = $2 AND rv = $10
 		RETURNING `+instanceCols,
-		i.Cluster, i.Instance, i.Addon, i.Namespace, i.Version, i.Values, i.Freeform, i.Desired, i.Generation, i.RV)
+		i.Cluster, i.Instance, i.Addon, i.Namespace, i.Version, i.Values, i.Freeform, i.Desired, i.Generation, i.RV, i.ReleaseName)
 	out, err := one[Instance](rows, err)
 	if errors.Is(err, ErrNotFound) {
 		return out, ErrConflict
 	}
 	return out, err
+}
+
+// SetInstanceManagementMode changes how an instance is managed and bumps rv.
+func (t *Tx) SetInstanceManagementMode(cluster, name, mode string) error {
+	return t.Exec(`UPDATE instances SET management_mode = $3, rv = rv + 1, updated_at = now() WHERE cluster = $1 AND instance = $2`, cluster, name, mode)
 }
 
 // GetInstance reads one instance.

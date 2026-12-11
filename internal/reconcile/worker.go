@@ -277,7 +277,11 @@ func (m *Manager) progress(ctx context.Context, op *store.Operation, msg, cause 
 	if op == nil {
 		return nil
 	}
-	if m.d.Now().Sub(op.CreatedAt) > m.d.Config.OperationTimeout {
+	started := op.CreatedAt
+	if op.StartedAt != nil {
+		started = *op.StartedAt
+	}
+	if m.d.Now().Sub(started) > m.d.Config.OperationTimeout {
 		final := fmt.Sprintf("timed out after %s: %s", m.d.Config.OperationTimeout, msg)
 		if cause != "" {
 			final += ": " + cause

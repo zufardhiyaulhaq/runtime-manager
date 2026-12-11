@@ -29,8 +29,8 @@ func TestMigrate0002Idempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := store.MigrationNames()
-	if got := names[len(names)-1]; got != "0002_cluster_lifecycle.sql" {
-		t.Errorf("last migration = %q", got)
+	if len(names) < 2 || names[1] != "0002_cluster_lifecycle.sql" {
+		t.Errorf("migrations = %v", names)
 	}
 }
 

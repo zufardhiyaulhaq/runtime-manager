@@ -10,17 +10,19 @@ import (
 
 // ArgoCDInstance is a registered ArgoCD. TokenRef points into a CredentialStore.
 type ArgoCDInstance struct {
-	Name      string    `db:"name" json:"name"`
-	URL       string    `db:"url" json:"url"`
-	Namespace string    `db:"namespace" json:"namespace"`
-	TokenRef  string    `db:"token_ref" json:"-"`
-	Status    string    `db:"status" json:"status"`
-	RV        int64     `db:"rv" json:"-"`
-	CreatedAt time.Time `db:"created_at" json:"created_at"`
-	UpdatedAt time.Time `db:"updated_at" json:"updated_at"`
+	Name                   string     `db:"name" json:"name"`
+	URL                    string     `db:"url" json:"url"`
+	Namespace              string     `db:"namespace" json:"namespace"`
+	TokenRef               string     `db:"token_ref" json:"-"`
+	Status                 string     `db:"status" json:"status"`
+	DeleteBreakerTrippedAt *time.Time `db:"delete_breaker_tripped_at" json:"delete_breaker_tripped_at"`
+	DeleteBreakerMessage   string     `db:"delete_breaker_message" json:"delete_breaker_message"`
+	RV                     int64      `db:"rv" json:"-"`
+	CreatedAt              time.Time  `db:"created_at" json:"created_at"`
+	UpdatedAt              time.Time  `db:"updated_at" json:"updated_at"`
 }
 
-const argocdCols = `name, url, namespace, token_ref, status, rv, created_at, updated_at`
+const argocdCols = `name, url, namespace, token_ref, status, delete_breaker_tripped_at, delete_breaker_message, rv, created_at, updated_at`
 
 func (i *ArgoCDInstance) defaults() {
 	if i.Namespace == "" {
@@ -96,4 +98,19 @@ func (s *Store) ListArgoCDInstances(ctx context.Context, p Page) ([]ArgoCDInstan
 	}
 	items, next := trim(items, p.limit(), func(i ArgoCDInstance) string { return i.Name })
 	return items, next, nil
+}
+
+// TripDeleteBreaker records that the delete breaker of an ArgoCD instance tripped.
+func (s *Store) TripDeleteBreaker(ctx context.Context, argocd, msg string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE argocd_instances SET delete_breaker_tripped_at = COALESCE(delete_breaker_tripped_at, now()), delete_breaker_message = $2
+		WHERE name = $1`, argocd, msg)
+	return err
+}
+
+// ResetDeleteBreaker clears the delete breaker and returns the instance. An
+// unknown name is ErrNotFound.
+func (s *Store) ResetDeleteBreaker(ctx context.Context, argocd string) (ArgoCDInstance, error) {
+	rows, err := s.pool.Query(ctx, `UPDATE argocd_instances SET delete_breaker_tripped_at = NULL, delete_breaker_message = ''
+		WHERE name = $1 RETURNING `+argocdCols, argocd)
+	return one[ArgoCDInstance](rows, err)
 }

@@ -590,6 +590,8 @@ components:
             namespace: {type: string, description: Where its Applications live, default: argocd}
             status: {type: string, enum: [active, draining]}
             has_credentials: {type: boolean, readOnly: true}
+            delete_breaker_tripped_at: {type: [string, "null"], format: date-time, readOnly: true}
+            delete_breaker_message: {type: string, readOnly: true}
     Addon:
       allOf:
         - $ref: '#/components/schemas/Timestamps'
@@ -766,6 +768,7 @@ components:
             freeform: {type: boolean}
             desired: {type: boolean}
             management_mode: {type: string, enum: [MANAGED, IMPORTED]}
+            release_name: {type: string, description: 'The Helm release name of the Application, empty for the default'}
             generation: {type: integer}
             observed_generation: {type: integer}
             state: {type: string, enum: [PENDING, APPLYING, READY, UNKNOWN, DISABLED]}
@@ -808,7 +811,7 @@ components:
       type: object
       properties:
         id: {type: string, format: uuid}
-        kind: {type: string, enum: [install, update, uninstall, update-endpoint, offboard]}
+        kind: {type: string, enum: [install, update, uninstall, update-endpoint, offboard, adopt, namespace-delete]}
         cluster: {type: string}
         instance: {type: string}
         target_generation: {type: integer}
@@ -820,6 +823,9 @@ components:
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         finished_at: {type: [string, "null"], format: date-time}
+        started_at: {type: [string, "null"], format: date-time, description: 'When the Operation began to run; null while it waits for approval'}
+        gate: {type: string, description: 'The approval gate that holds the Operation, empty when none'}
+        gate_ref: {type: string, description: 'The approval system reference, empty when none'}
     AuditEntry:
       type: object
       properties:

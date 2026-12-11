@@ -133,6 +133,10 @@ GET   /v1/clusters/{c}/namespaces             PUT/DELETE /v1/clusters/{c}/namesp
 GET   /v1/operations?cluster=&state=          GET /v1/operations/{id}
 POST  /v1/operations/{id}:cancel              GET /v1/audit?object=&actor=
 POST  /v1/operations/{id}:approval-callback   signed body from the approval system
+
+# orphans and the delete breaker
+GET   /v1/orphans?cluster=&argocd_instance=   Applications in addons projects that no instance owns
+POST  /v1/argocd-instances/{i}:reset-delete-breaker   admin
 ```
 
 Write rules: `If-Match` (ETag) on every write; the version must be `available` or `default` and fit the cluster's Kubernetes version (unknown version: versions with a range are refused); every `depends_on` addon needs at least one enabled instance; `PUT` and `DELETE` on an `IMPORTED` instance return `409 adopt first`; each write adds an audit row in the same transaction. A rollback is a `PUT` with an older version.
@@ -164,9 +168,9 @@ Steps, each idempotent (a retry continues from the first step not done):
 
 **Delete catalog entries.** Refused while any instance uses the addon, version or overlay. Deprecate first, move clusters off, then delete.
 
-**Install or update.** Validate, write the row, increase `generation`, return an Operation. If an approval policy matches, the Operation waits in `WAITING_APPROVAL`. After every `depends_on` addon has a `HEALTHY` instance, the reconciler upserts the Application (chart, version, `valuesObject`, `releaseName`, `argocd` options, auto-sync with `selfHeal` and `prune`). A timeout per addon (default 15 min) fails the Operation.
+**Install or update.** Validate, write the row, increase `generation`, return an Operation. If an approval policy matches, the row is not written. The request and the row `rv` it saw wait in the Operation's params, and the Operation waits in `WAITING_APPROVAL`. On approval the owning service runs the same checks again on today's catalog. If they pass, it writes the row and moves the Operation to `RUNNING` in one transaction. If they fail, the Operation ends `FAILED` with the check's message. After every `depends_on` addon has a `HEALTHY` instance, the reconciler upserts the Application (chart, version, `valuesObject`, `releaseName`, `argocd` options, auto-sync with `selfHeal` and `prune`). A timeout per addon (default 15 min) fails the Operation.
 
-**Approval.** The gate is polled every 2 minutes; `:approval-callback` answers at once. `rejected`, or `:cancel` while `WAITING_APPROVAL`, ends the Operation and restores the previous generation. The gate covers install, update, uninstall, adopt, namespace delete, offboard and endpoint change; onboarding is never gated.
+**Approval.** The gate is polled every 2 minutes; `:approval-callback` answers at once. `rejected`, or `:cancel` while `WAITING_APPROVAL`, only ends the Operation. The row never moved, so the previous generation is still in force. The gate covers install, update, uninstall, adopt, namespace delete, offboard and endpoint change; onboarding is never gated.
 
 **Uninstall.** Refused while another enabled addon depends on it. `cascade` deletes the objects too; `orphan` keeps them (for CRDs that hold user data). The row stays as `disabled`.
 
@@ -235,7 +239,7 @@ There is no CLI. Scripts call the REST API with a bearer token.
 | Two writers | `If-Match` refuses stale writes; a newer `PUT` supersedes the running Operation |
 | Replica crash | Another replica takes the lock and continues |
 
-Delete guards: an Application is deleted only by an explicit uninstall or offboard Operation; an unknown Application in `addons-*` is reported as `orphan` and left alone; above 10 deletes per minute per instance the reconciler stops and alerts.
+Delete guards: an Application is deleted only by an explicit uninstall or offboard Operation; an unknown Application in `addons-*` is reported as `orphan` and left alone; above 10 deletes per minute per instance the reconciler stops and alerts, and an admin resets the breaker.
 
 Kubeconfigs stay in memory; stored credentials are never returned; logs mask tokens.
 

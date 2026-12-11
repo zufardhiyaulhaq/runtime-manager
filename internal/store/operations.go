@@ -33,9 +33,12 @@ type Operation struct {
 	CreatedAt        time.Time       `db:"created_at" json:"created_at"`
 	UpdatedAt        time.Time       `db:"updated_at" json:"updated_at"`
 	FinishedAt       *time.Time      `db:"finished_at" json:"finished_at"`
+	StartedAt        *time.Time      `db:"started_at" json:"started_at"`
+	Gate             string          `db:"gate" json:"gate"`
+	GateRef          string          `db:"gate_ref" json:"gate_ref"`
 }
 
-const opCols = `id::text AS id, kind, cluster, instance, target_generation, state, approval_ref, message, actor, params, created_at, updated_at, finished_at`
+const opCols = `id::text AS id, kind, cluster, instance, target_generation, state, approval_ref, message, actor, params, created_at, updated_at, finished_at, started_at, gate, gate_ref`
 
 // OperationFilter narrows ListOperations.
 type OperationFilter struct {
@@ -51,8 +54,9 @@ func (t *Tx) CreateOperation(o Operation) (Operation, error) {
 	if len(o.Params) == 0 {
 		o.Params = json.RawMessage(`{}`)
 	}
-	rows, err := t.tx.Query(t.ctx, `INSERT INTO operations (kind, cluster, instance, target_generation, state, approval_ref, actor, params)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING `+opCols, o.Kind, o.Cluster, o.Instance, o.TargetGeneration, o.State, o.ApprovalRef, o.Actor, string(o.Params))
+	rows, err := t.tx.Query(t.ctx, `INSERT INTO operations (kind, cluster, instance, target_generation, state, approval_ref, actor, params, gate, gate_ref, started_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $5 = 'RUNNING' THEN now() END) RETURNING `+opCols,
+		o.Kind, o.Cluster, o.Instance, o.TargetGeneration, o.State, o.ApprovalRef, o.Actor, string(o.Params), o.Gate, o.GateRef)
 	return one[Operation](rows, err)
 }
 
@@ -184,4 +188,50 @@ func (t *Tx) RunningClusterOperation(cluster, kind string) (*Operation, error) {
 func (t *Tx) FinishClusterOperations(cluster, kind, state, msg string) error {
 	return t.Exec(`UPDATE operations SET state = $3, message = $4, finished_at = now(), updated_at = now()
 		WHERE cluster = $1 AND instance = '' AND kind = $2 AND state = 'RUNNING'`, cluster, kind, state, msg)
+}
+
+// GetOperationForUpdate reads and locks an operation row.
+func (t *Tx) GetOperationForUpdate(id string) (Operation, error) {
+	rows, err := t.tx.Query(t.ctx, `SELECT `+opCols+` FROM operations WHERE id::text = $1 FOR UPDATE`, id)
+	return one[Operation](rows, err)
+}
+
+// StartWaitingOperation moves an operation from WAITING_APPROVAL to RUNNING
+// and sets its target generation and start time. It returns false when the
+// operation was not waiting, so only one decision wins.
+func (t *Tx) StartWaitingOperation(id string, targetGen int64) (bool, error) {
+	tag, err := t.tx.Exec(t.ctx, `UPDATE operations SET state = 'RUNNING', target_generation = $2, started_at = now(), updated_at = now()
+		WHERE id::text = $1 AND state = 'WAITING_APPROVAL'`, id, targetGen)
+	return tag.RowsAffected() == 1, err
+}
+
+// FinishWaitingOperation ends an operation that is still WAITING_APPROVAL.
+// It returns false when the operation was not waiting.
+func (t *Tx) FinishWaitingOperation(id, state, msg string) (bool, error) {
+	tag, err := t.tx.Exec(t.ctx, `UPDATE operations SET state = $2, message = $3, finished_at = now(), updated_at = now()
+		WHERE id::text = $1 AND state = 'WAITING_APPROVAL'`, id, state, msg)
+	return tag.RowsAffected() == 1, err
+}
+
+// FinishWaitingOperation ends an operation that is still WAITING_APPROVAL.
+// It returns false when the operation was not waiting.
+func (s *Store) FinishWaitingOperation(ctx context.Context, id, state, msg string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE operations SET state = $2, message = $3, finished_at = now(), updated_at = now()
+		WHERE id::text = $1 AND state = 'WAITING_APPROVAL'`, id, state, msg)
+	return tag.RowsAffected() == 1, err
+}
+
+// WaitingOperations lists the operations waiting for approval, oldest first.
+func (s *Store) WaitingOperations(ctx context.Context) ([]Operation, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+opCols+` FROM operations WHERE state = 'WAITING_APPROVAL' ORDER BY created_at, id::text`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[Operation])
+}
+
+// SetOperationGateRef stores the approval system's reference for a waiting operation.
+func (s *Store) SetOperationGateRef(ctx context.Context, id, ref string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE operations SET gate_ref = $2, updated_at = now() WHERE id::text = $1`, id, ref)
+	return err
 }
