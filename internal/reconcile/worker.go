@@ -133,10 +133,15 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 		}
 	}
 	for _, i := range list {
-		if i.ManagementMode != "MANAGED" {
-			continue
+		var err error
+		switch i.ManagementMode {
+		case "MANAGED":
+			err = m.instance(ctx, c, inst, cl, i, healthy)
+		case "IMPORTED":
+			// Left alone, unless an adopt runs for it.
+			err = m.imported(ctx, c, inst, cl, i)
 		}
-		if err := m.instance(ctx, c, inst, cl, i, healthy); err != nil {
+		if err != nil {
 			if workerWide(err) {
 				return err
 			}

@@ -22,3 +22,11 @@ func (m *Manager) Namespaces(ctx context.Context, c *argocd.Client, inst adapter
 func (m *Manager) DeleteApp(ctx context.Context, c *argocd.Client, argocdName, name, appNS, project string, cascade bool) error {
 	return m.deleteApp(ctx, c, argocdName, name, appNS, project, cascade)
 }
+
+// ResourceDiffs lists the objects that differ, as an adopt reports them.
+var ResourceDiffs = resourceDiffs
+
+// AdoptStep runs one adopt step with the given row and Operation snapshots.
+func (m *Manager) AdoptStep(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation) error {
+	return m.adopt(ctx, c, inst, cl, i, op)
+}

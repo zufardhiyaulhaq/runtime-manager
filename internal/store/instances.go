@@ -128,16 +128,26 @@ type InstanceStatus struct {
 	Warnings           []string
 }
 
+const setInstanceStatus = `UPDATE instances SET state = $3, health = $4, last_error = $5, observed_generation = GREATEST(observed_generation, $6), warnings = $7
+		WHERE cluster = $1 AND instance = $2 AND (state, health, last_error, observed_generation, warnings) IS DISTINCT FROM ($3, $4, $5, GREATEST(observed_generation, $6), $7)`
+
 // SetInstanceStatus writes status fields. It does not bump rv: status is not
 // part of the spec a client's If-Match protects, and it must not wake workers.
 func (s *Store) SetInstanceStatus(ctx context.Context, cluster, name string, st InstanceStatus) error {
 	if st.Warnings == nil {
 		st.Warnings = []string{}
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE instances SET state = $3, health = $4, last_error = $5, observed_generation = GREATEST(observed_generation, $6), warnings = $7
-		WHERE cluster = $1 AND instance = $2 AND (state, health, last_error, observed_generation, warnings) IS DISTINCT FROM ($3, $4, $5, GREATEST(observed_generation, $6), $7)`,
-		cluster, name, st.State, st.Health, st.LastError, st.ObservedGeneration, st.Warnings)
+	_, err := s.pool.Exec(ctx, setInstanceStatus, cluster, name, st.State, st.Health, st.LastError, st.ObservedGeneration, st.Warnings)
 	return err
+}
+
+// SetInstanceStatus writes status fields inside the transaction, as
+// Store.SetInstanceStatus does.
+func (t *Tx) SetInstanceStatus(cluster, name string, st InstanceStatus) error {
+	if st.Warnings == nil {
+		st.Warnings = []string{}
+	}
+	return t.Exec(setInstanceStatus, cluster, name, st.State, st.Health, st.LastError, st.ObservedGeneration, st.Warnings)
 }
 
 // SetInstancesUnknown marks the enabled instances of clusters UNKNOWN.

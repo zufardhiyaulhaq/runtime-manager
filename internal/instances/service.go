@@ -133,6 +133,12 @@ func freeformRule(pl *plan, role bool) error {
 // builds the result. It needs no caller, so an approval runs it again on
 // today's catalog. It writes nothing.
 func (s *Service) rules(ctx context.Context, clusterName, name string, req PutRequest) (*plan, error) {
+	return s.writeRules(ctx, clusterName, name, req, false)
+}
+
+// writeRules is rules. adopting skips the one rule an adopt must pass: that
+// an IMPORTED row refuses writes.
+func (s *Service) writeRules(ctx context.Context, clusterName, name string, req PutRequest, adopting bool) (*plan, error) {
 	if name == NamespacesInstance {
 		return nil, fail(http.StatusUnprocessableEntity, "instance name %s is reserved", name)
 	}
@@ -207,7 +213,7 @@ func (s *Service) rules(ctx context.Context, clusterName, name string, req PutRe
 	if !dnsLabel.MatchString(ns) {
 		return nil, fail(http.StatusUnprocessableEntity, "namespace %q must be a DNS label", ns)
 	}
-	if existing != nil && existing.ManagementMode == "IMPORTED" {
+	if existing != nil && existing.ManagementMode == "IMPORTED" && !adopting {
 		return nil, fail(http.StatusConflict, "instance %s is IMPORTED; adopt first", name)
 	}
 	// The Application of a disabled instance stays until its uninstall
@@ -671,9 +677,9 @@ func (s *Service) commitDelete(tx *store.Tx, actor string, want store.Instance, 
 // longer the row it was checked against.
 const changedWhileWaiting = "the instance changed while this Operation waited"
 
-// Apply writes an approved install, update or uninstall. It is the approval
-// Applier for those kinds: tx already holds the Operation row lock. It locks
-// the instance row, refuses the change when the row is not the one the
+// Apply writes an approved install, update, uninstall or adopt. It is the
+// approval Applier for those kinds: tx already holds the Operation row lock.
+// It locks the instance row, refuses the change when the row is not the one the
 // request saw (params.rv) or when the write rules now refuse it, then writes
 // the row as an ungated write would and starts the Operation at the new
 // generation.
@@ -681,7 +687,7 @@ func (s *Service) Apply(ctx context.Context, tx *store.Tx, op store.Operation) e
 	var prm struct {
 		Request      json.RawMessage `json:"request"`
 		RV           int64           `json:"rv"`
-		FreeformRole bool            `json:"freeform_role"` // install and update
+		FreeformRole bool            `json:"freeform_role"` // install, update and adopt
 	}
 	if err := json.Unmarshal(op.Params, &prm); err != nil {
 		return &approval.Refused{Msg: "the Operation params cannot be read: " + err.Error()}
@@ -710,6 +716,8 @@ func (s *Service) Apply(ctx context.Context, tx *store.Tx, op store.Operation) e
 		gen, err = s.applyPut(ctx, tx, op, prm.Request, prm.FreeformRole, want)
 	case "uninstall":
 		gen, err = s.applyDelete(ctx, tx, op, want)
+	case "adopt":
+		gen, err = s.applyAdopt(ctx, tx, op, prm.Request, prm.FreeformRole, want)
 	default:
 		return &approval.Refused{Msg: "instances cannot apply an Operation of kind " + op.Kind}
 	}

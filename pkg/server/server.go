@@ -141,11 +141,10 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	cops := &clusterops.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo, Log: log}
 	nss := &namespaces.Service{Store: st}
 	// With no rules the policy gates nothing, so every write runs as before.
-	// "adopt" is added here when instances.Apply can apply it.
 	appr := &approval.Service{Store: st, Policy: policy, Gates: gates, Authz: authz,
 		CallbackBase: cfg.Approval.CallbackBaseURL, Log: log,
 		Appliers: map[string]approval.Applier{
-			"install": inst.Apply, "update": inst.Apply, "uninstall": inst.Apply,
+			"install": inst.Apply, "update": inst.Apply, "uninstall": inst.Apply, "adopt": inst.Apply,
 			"offboard": cops.ApplyOffboard, "update-endpoint": cops.ApplyEndpoint,
 			"namespace-delete": nss.ApplyDelete,
 		}}

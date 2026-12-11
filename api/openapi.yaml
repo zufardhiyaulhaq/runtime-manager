@@ -506,6 +506,35 @@ paths:
         "200": {$ref: '#/components/responses/Instance'}
         "201": {$ref: '#/components/responses/Instance'}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}/instances/{n}:adopt:
+    parameters:
+      - {name: c, in: path, required: true, schema: {type: string}}
+      - {name: n, in: path, required: true, schema: {type: string}}
+    post:
+      operationId: adoptInstance
+      tags: [instances]
+      description: >-
+        Takes over an IMPORTED instance. Runs the PUT rules on the imported spec (the version must be in the catalog
+        and take installs, plus the Kubernetes range, depends_on, the schema and the free-form rule), moves the
+        generation on and starts an Operation of kind adopt. The reconciler creates the Application with auto-sync
+        off, waits until ArgoCD has compared it with the current source, and compares each live object with the
+        chart, ignoring the tracking label and annotation. Only when they match does it turn auto-sync on and make
+        the instance MANAGED. Any difference, a missing object or a SharedResourceWarning ends the Operation FAILED
+        ("adopt stopped: ..."); the instance stays IMPORTED and the Application stays with auto-sync off. Fix it by
+        a new import with the right values, then adopt again. A MANAGED instance is 409. When an approval rule
+        matches, the Operation is WAITING_APPROVAL and the instance does not change until the gate approves it.
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      responses:
+        "202":
+          description: The adopt Operation, RUNNING or WAITING_APPROVAL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [operation]
+                properties:
+                  operation: {$ref: '#/components/schemas/Operation'}
+        default: {$ref: '#/components/responses/Problem'}
   /v1/operations:
     get:
       operationId: listOperations

@@ -135,6 +135,23 @@ func (s *Server) importInstance(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, inst)
 }
 
+// adoptInstance starts the takeover of an IMPORTED instance: 202 with the
+// adopt Operation, RUNNING or WAITING_APPROVAL.
+func (s *Server) adoptInstance(w http.ResponseWriter, r *http.Request) {
+	rv, ok := requireIfMatch(w, r)
+	if !ok {
+		return
+	}
+	op, err := s.d.Instances.Adopt(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), rv)
+	if err != nil {
+		s.instErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, struct {
+		Operation *store.Operation `json:"operation"`
+	}{op})
+}
+
 func (s *Server) previewInstance(w http.ResponseWriter, r *http.Request) {
 	var req instances.PutRequest
 	if !decode(w, r, &req) {

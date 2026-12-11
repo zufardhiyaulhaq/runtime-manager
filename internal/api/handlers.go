@@ -72,6 +72,7 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"deleteInstance":       s.deleteInstance,
 		"previewInstance":      s.previewInstance,
 		"importInstance":       s.importInstance,
+		"adoptInstance":        s.adoptInstance,
 		"listNamespaces":       s.listNamespaces,
 		"getNamespace":         s.getNamespace,
 		"putNamespace":         s.putNamespace,

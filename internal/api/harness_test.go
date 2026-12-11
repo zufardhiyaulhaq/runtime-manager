@@ -261,7 +261,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	appr := &approval.Service{Store: st, Policy: policy, Gates: gates, Authz: authz,
-		Appliers: map[string]approval.Applier{"install": inst.Apply, "update": inst.Apply, "uninstall": inst.Apply,
+		Appliers: map[string]approval.Applier{"install": inst.Apply, "update": inst.Apply, "uninstall": inst.Apply, "adopt": inst.Apply,
 			"offboard": cops.ApplyOffboard, "update-endpoint": cops.ApplyEndpoint, "namespace-delete": nss.ApplyDelete},
 		Log: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
 	inst.Approval = appr
