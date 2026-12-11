@@ -31,6 +31,7 @@ type Config struct {
 	Approval         Approval         `yaml:"approval"`
 	Events           Events           `yaml:"events"`
 	Inventories      []Inventory      `yaml:"inventories"`
+	AccessProviders  []AccessProvider `yaml:"access_providers"`
 }
 
 // Reconcile tunes the reconciler.
@@ -115,6 +116,18 @@ type Inventory struct {
 	IntervalSet *time.Duration `yaml:"interval"`
 	Interval    time.Duration  `yaml:"-"`
 	Token       string         `yaml:"-"`
+}
+
+// AccessProvider is one outside cluster access provider. Type "http" is built
+// in; any other type names a provider added with server.WithAccessProvider.
+// URL and TokenEnv are for http only. A cluster picks a provider by this name
+// in access.provider; "inline" is the built-in default and is reserved.
+type AccessProvider struct {
+	Name     string `yaml:"name"`
+	Type     string `yaml:"type"`
+	URL      string `yaml:"url"`
+	TokenEnv string `yaml:"token_env"`
+	Token    string `yaml:"-"`
 }
 
 // CredentialStores holds the optional credential stores.
@@ -215,6 +228,9 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 	if err := c.resolveInventories(); err != nil {
+		return Config{}, err
+	}
+	if err := c.resolveAccessProviders(); err != nil {
 		return Config{}, err
 	}
 	if k := c.CredentialStores.K8sSecret; k != nil && len(k.Namespaces) == 0 {
@@ -399,6 +415,42 @@ func (c *Config) resolveInventories() error {
 		if v.TokenEnv != "" {
 			if v.Token, err = mustEnv(v.TokenEnv); err != nil {
 				return fmt.Errorf("config: inventory %q: %w", v.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// resolveAccessProviders checks each access provider and reads its token from
+// the environment. Whether a type other than http exists is checked by the
+// server, which knows the added providers. An error never holds the token.
+func (c *Config) resolveAccessProviders() error {
+	seen := map[string]bool{}
+	for i := range c.AccessProviders {
+		v := &c.AccessProviders[i]
+		if err := checkName("access_providers", i, v.Name, seen); err != nil {
+			return err
+		}
+		if v.Type == "" {
+			return fmt.Errorf("config: access provider %q needs a type (the built-in type is http)", v.Name)
+		}
+		if v.Type != "http" {
+			if v.URL != "" || v.TokenEnv != "" {
+				return fmt.Errorf("config: access provider %q: url and token_env are only for type http", v.Name)
+			}
+			continue
+		}
+		if v.URL == "" {
+			return fmt.Errorf("config: access provider %q needs a url", v.Name)
+		}
+		u, err := httpURL(v.URL)
+		if err != nil {
+			return fmt.Errorf("config: access provider %q: %w", v.Name, err)
+		}
+		v.URL = u
+		if v.TokenEnv != "" {
+			if v.Token, err = mustEnv(v.TokenEnv); err != nil {
+				return fmt.Errorf("config: access provider %q: %w", v.Name, err)
 			}
 		}
 	}

@@ -54,7 +54,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if _, err := byName("auth strategy", nil, o.strategies, adapter.ClusterAuthStrategy.Name); err != nil {
 		return err
 	}
-	if _, err := byName("access provider", nil, o.access, adapter.ClusterAccessProvider.Name); err != nil {
+	if _, err := buildAccess(nil, nil, o.access); err != nil {
 		return err
 	}
 	if _, err := byName("driver", nil, o.drivers, adapter.Driver.Type); err != nil {
@@ -137,7 +137,10 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		return err
 	}
 	strategies, _ := byName("auth strategy", []adapter.ClusterAuthStrategy{satoken.New(satoken.Options{}), clientcert.New(), providedtoken.New(), exec.New()}, o.strategies, adapter.ClusterAuthStrategy.Name)
-	access, _ := byName("access provider", []adapter.ClusterAccessProvider{inline.New(creds)}, o.access, adapter.ClusterAccessProvider.Name)
+	access, err := buildAccess(cfg.AccessProviders, []adapter.ClusterAccessProvider{inline.New(creds)}, o.access)
+	if err != nil {
+		return err
+	}
 	drivers, _ := byName("driver", []adapter.Driver{argocdhelm.New()}, o.drivers, adapter.Driver.Type)
 
 	var tokens []statictoken.Token

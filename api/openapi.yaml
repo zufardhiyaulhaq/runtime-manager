@@ -37,6 +37,37 @@ x-inventory-http-protocol:
           ca_data: {type: string, description: Base64 PEM}
           server_name: {type: string}
           proxy_url: {type: string}
+x-access-http-protocol:
+  description: >-
+    What a system must serve to be an access provider of type http (config access_providers[].url). A cluster
+    picks it with access.provider. runtime-manager asks it for the admin kubeconfig when a login needs one
+    (onboarding with a strategy such as serviceaccount-token, and offboarding). It sends one POST, with
+    "Authorization: Bearer <token>" when token_env is set, and a 10 s timeout. It follows no redirect. Any
+    answer other than 2xx (and 404) is a failure; an error never holds the answer body. The request holds no
+    login material: not the kubeconfig of the request, not the auth config. The answer is kept in memory only.
+  endpoints:
+    - request: POST <url>/kubeconfig
+      body:
+        type: object
+        required: [cluster]
+        properties:
+          cluster:
+            type: object
+            required: [name, endpoint]
+            properties:
+              name: {type: string}
+              env: {type: string}
+              provider: {type: string}
+              labels: {type: object, additionalProperties: {type: string}}
+              endpoint:
+                type: object
+                description: The cluster endpoint as stored (server, ca_data, server_name, proxy_url, ca_ref, client_cert_ref).
+                properties:
+                  server: {type: string, format: uri}
+              access_config:
+                type: object
+                description: The cluster's access config as stored, if any. Today it holds kubeconfig_ref when the onboard request gave one. It holds no secret value.
+      answer: '{"kubeconfig": "<base64 of the kubeconfig>"}. 404 means the system has no kubeconfig for this cluster. An empty or non-base64 value is a failure.'
 paths:
   /v1/argocd-instances:
     get:

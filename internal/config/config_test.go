@@ -332,3 +332,51 @@ func TestConfigInventoryErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigAccessProviders(t *testing.T) {
+	approvalEnv(t)
+	c, err := Load(writeFile(t, "{}\n"))
+	if err != nil || len(c.AccessProviders) != 0 {
+		t.Fatalf("access providers = %+v, err = %v", c.AccessProviders, err)
+	}
+	t.Setenv("ACC_TOKEN", "shh")
+	c, err = Load(writeFile(t, `
+access_providers:
+- {name: kms, type: http, url: https://acc.example.com/api/, token_env: ACC_TOKEN}
+- {name: other, type: http, url: http://10.0.0.1:8080}
+- {name: private, type: private-acc}
+`))
+	if err != nil || len(c.AccessProviders) != 3 {
+		t.Fatalf("access providers = %+v, err = %v", c.AccessProviders, err)
+	}
+	a, b, p := c.AccessProviders[0], c.AccessProviders[1], c.AccessProviders[2]
+	if a.URL != "https://acc.example.com/api" || a.Token != "shh" || b.Token != "" || b.URL != "http://10.0.0.1:8080" || p.Type != "private-acc" {
+		t.Errorf("access providers = %+v", c.AccessProviders)
+	}
+}
+
+func TestConfigAccessProviderErrors(t *testing.T) {
+	approvalEnv(t)
+	t.Setenv("ACC_TOKEN", "shh")
+	ok := "url: https://acc.example.com, token_env: ACC_TOKEN"
+	for name, c := range map[string]struct{ yaml, want string }{
+		"no name":         {"- {type: http, " + ok + "}", "name"},
+		"not a DNS label": {"- {name: Acc_1, type: http, " + ok + "}", "Acc_1"},
+		"reserved inline": {"- {name: inline, type: http, " + ok + "}", "reserved"},
+		"twice":           {"- {name: a, type: http, " + ok + "}\n  - {name: a, type: http, " + ok + "}", "twice"},
+		"no type":         {"- {name: a, " + ok + "}", "type"},
+		"no url":          {"- {name: a, type: http}", "url"},
+		"ftp url":         {"- {name: a, type: http, url: ftp://h.example.com}", "url"},
+		"unset token env": {"- {name: a, type: http, url: https://h.example.com, token_env: NOT_SET_TOKEN}", "NOT_SET_TOKEN"},
+		"url on private":  {"- {name: a, type: private-acc, url: https://h.example.com}", "http"},
+		"unknown key":     {"- {name: a, type: http, " + ok + ", nope: 1}", "nope"},
+	} {
+		_, err := Load(writeFile(t, "access_providers:\n  "+c.yaml+"\n"))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, c.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "shh") {
+			t.Errorf("%s: error holds the token", name)
+		}
+	}
+}

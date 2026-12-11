@@ -125,6 +125,8 @@ type harness struct {
 	// inv is inventory "inv1" (type "test"); invSvc reads it.
 	inv    *testInventory
 	invSvc *inventory.Service
+	// access is the login's access providers; a test may add one.
+	access map[string]adapter.ClusterAccessProvider
 }
 
 // gatedAddon is the addon the harness policy sends to testGateName.
@@ -229,6 +231,7 @@ func newHarness(t *testing.T) *harness {
 	beforeLogin := new(func())
 	inv := &testInventory{clusters: map[string]adapter.InventoryCluster{}}
 	invSvc := &inventory.Service{Store: st, Inventories: map[string]adapter.ClusterInventory{"inv1": inv}, Types: map[string]string{"inv1": "test"}}
+	access := map[string]adapter.ClusterAccessProvider{"inline": inline.New(creds)}
 	ob := &onboard.Service{
 		Inventory: invSvc,
 		KubeVersion: func(context.Context, []byte) (string, error) {
@@ -246,7 +249,7 @@ func newHarness(t *testing.T) *harness {
 				testMaterialStrategy: materialStrategy{},
 				"provided-token":     providedtoken.New(),
 			},
-			Access: map[string]adapter.ClusterAccessProvider{"inline": inline.New(creds)},
+			Access: access,
 			Creds:  creds,
 		},
 		NewArgoCD: newArgo,
@@ -291,7 +294,7 @@ func newHarness(t *testing.T) *harness {
 		Logger: slog.New(slog.NewTextHandler(rlogs, nil)), LeaderRetry: 100 * time.Millisecond,
 		// A test that wants the approval poller sets rdeps.Approval.
 		ApprovalInterval: 50 * time.Millisecond}
-	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops, approval: appr, gate: gate, inv: inv, invSvc: invSvc}
+	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops, approval: appr, gate: gate, inv: inv, invSvc: invSvc, access: access}
 }
 
 // startReconciler runs the reconciler against the harness until the test
