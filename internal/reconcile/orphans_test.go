@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
@@ -147,5 +148,28 @@ func TestOrphanMetric(t *testing.T) {
 	}
 	if g := testutil.ToFloat64(e.deps.Metrics.OrphanApplications.WithLabelValues("a1")); g != 0 {
 		t.Errorf("gauge with no orphans = %v, want 0", g)
+	}
+}
+
+// TestHousekeepDropsOrphansOfUnreadyClusters: only a READY cluster is
+// scanned, so the rows of a cluster that is gone or not READY would never
+// change again. Housekeep removes them and the gauge follows.
+func TestHousekeepDropsOrphansOfUnreadyClusters(t *testing.T) {
+	e := newEnv(t, config.Reconcile{OrphanScanInterval: time.Hour})
+	storetest.Exec(t, e.store, `INSERT INTO clusters (name, argocd_instance, auth_strategy, state) VALUES ('c2', 'a1', 'provided-token', 'OFFBOARDING')`)
+	for cl, n := range map[string]string{"c1": "c1-keep", "c2": "c2-old", "gone": "gone-old"} {
+		if err := e.store.ReplaceOrphans(bg, "a1", cl, []store.Orphan{{Project: "addons-" + cl, Name: n}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := reconcile.New(e.deps)
+	if err := m.Housekeep(bg); err != nil {
+		t.Fatal(err)
+	}
+	if got := orphanNames(e.orphans()); len(got) != 1 || got[0] != "c1-keep" {
+		t.Errorf("orphans after housekeep = %v, want only c1-keep", got)
+	}
+	if g := testutil.ToFloat64(e.deps.Metrics.OrphanApplications.WithLabelValues("a1")); g != 1 {
+		t.Errorf("gauge = %v, want 1", g)
 	}
 }

@@ -287,8 +287,8 @@ func newHarness(t *testing.T) *harness {
 }
 
 // startReconciler runs the reconciler against the harness until the test
-// ends. Zero fields of cfg get short test values.
-func (h *harness) startReconciler(cfg config.Reconcile) {
+// ends and returns it. Zero fields of cfg get short test values.
+func (h *harness) startReconciler(cfg config.Reconcile) *reconcile.Manager {
 	h.t.Helper()
 	if cfg.Interval == 0 {
 		cfg.Interval = 50 * time.Millisecond
@@ -308,6 +308,7 @@ func (h *harness) startReconciler(cfg config.Reconcile) {
 	go func() { defer wg.Done(); _ = m.Run(ctx) }()
 	h.t.Cleanup(func() { cancel(); wg.Wait() })
 	eventually(h.t, 5*time.Second, "reconciler leads", m.IsLeader)
+	return m
 }
 
 // eventually fails the test when cond is not true within d.

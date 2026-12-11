@@ -27,8 +27,8 @@ import (
 //  2. delete <cluster>-namespaces without cascade;
 //  3. delete the AppProject, then every cluster record with our name, by server;
 //  4. remove what the auth strategy made on the cluster, if a kubeconfig exists;
-//  5. in one transaction: instances DISABLED, cluster OFFBOARDED, Operation
-//     SUCCEEDED, audit row.
+//  5. in one transaction: instances DISABLED, cluster OFFBOARDED, its orphan
+//     rows removed, Operation SUCCEEDED, audit row.
 //
 // Timeouts follow progress: the Operation fails and the cluster stays
 // OFFBOARDING.
@@ -145,6 +145,10 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		}
 		out, err := tx.SetClusterState(cl.Name, store.ClusterOffboarded)
 		if err != nil {
+			return err
+		}
+		// An OFFBOARDED cluster is never scanned again, so its orphan rows go now.
+		if err := tx.DeleteClusterOrphans(cl.Name); err != nil {
 			return err
 		}
 		// Every running offboard of the cluster: a DELETE may have started

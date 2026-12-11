@@ -100,3 +100,18 @@ func (s *Store) CountOrphans(ctx context.Context) (map[string]int, error) {
 	}
 	return out, rows.Err()
 }
+
+// DeleteClusterOrphans removes every orphan row of a cluster. Offboard calls
+// it in the transaction that makes the cluster OFFBOARDED.
+func (t *Tx) DeleteClusterOrphans(cluster string) error {
+	return t.Exec(`DELETE FROM orphans WHERE cluster = $1`, cluster)
+}
+
+// DeleteOrphansOfUnreadyClusters removes the orphan rows of clusters that are
+// gone or not READY. Only a READY cluster is scanned, so nothing would ever
+// update these rows again.
+func (s *Store) DeleteOrphansOfUnreadyClusters(ctx context.Context) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM orphans o
+		WHERE NOT EXISTS (SELECT 1 FROM clusters c WHERE c.name = o.cluster AND c.state = 'READY')`)
+	return tag.RowsAffected(), err
+}

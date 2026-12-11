@@ -298,10 +298,14 @@ func (m *Manager) runWorker(ctx context.Context, name string, wake <-chan struct
 	}
 }
 
-// Housekeep deletes Operations finished more than 90 days ago and refreshes
-// the operations and orphan gauges.
+// Housekeep deletes Operations finished more than 90 days ago and the orphan
+// rows of clusters that are gone or not READY, and refreshes the operations
+// and orphan gauges.
 func (m *Manager) Housekeep(ctx context.Context) error {
 	if _, err := m.d.Store.PurgeOperations(ctx, m.d.Now().Add(-90*24*time.Hour)); err != nil {
+		return err
+	}
+	if _, err := m.d.Store.DeleteOrphansOfUnreadyClusters(ctx); err != nil {
 		return err
 	}
 	if m.d.Metrics == nil {

@@ -2,9 +2,17 @@ package api_test
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/metrics"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	argoapi "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 func TestListOrphansAPI(t *testing.T) {
@@ -75,5 +83,37 @@ func TestBadCursorIs400(t *testing.T) {
 		if r := h.do("GET", path, nil); r.Code != 400 {
 			t.Errorf("GET %s = %d %s, want 400", path, r.Code, r.Body)
 		}
+	}
+}
+
+// TestOffboardClearsOrphans: the orphan rows of a cluster go in the same
+// transaction that makes it OFFBOARDED, and the gauge of its ArgoCD instance
+// drops to 0 at the next housekeeping.
+func TestOffboardClearsOrphans(t *testing.T) {
+	h := newHarness(t)
+	h.rdeps.Metrics = metrics.New(prometheus.NewRegistry())
+	h.ready()
+	h.argo.PutApp(argoapi.Application{Metadata: argoapi.ObjectMeta{Name: "c1-stray"}, Spec: argoapi.ApplicationSpec{Project: "addons-c1"}})
+	m := h.startReconciler(config.Reconcile{})
+	orphansOf := func(cluster string) int {
+		items, _, err := h.store.ListOrphans(context.Background(), store.OrphanFilter{Cluster: cluster}, store.Page{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(items)
+	}
+	eventually(t, 5*time.Second, "orphan row", func() bool { return orphansOf("c1") == 1 })
+	id := h.offboardOp(h.offboard("c1", "orphan"))
+	eventually(t, 5*time.Second, "offboard waits on the stray app", func() bool { return strings.Contains(h.op(id).Message, "c1-stray") })
+	h.argo.RemoveApp("c1-stray")
+	h.waitOp(id, store.OpSucceeded)
+	if n := orphansOf("c1"); n != 0 {
+		t.Errorf("orphan rows of an OFFBOARDED cluster = %d, want 0", n)
+	}
+	if err := m.Housekeep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if g := testutil.ToFloat64(h.rdeps.Metrics.OrphanApplications.WithLabelValues("a1")); g != 0 {
+		t.Errorf("gauge = %v, want 0", g)
 	}
 }
