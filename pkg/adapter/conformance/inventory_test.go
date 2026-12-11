@@ -3,6 +3,7 @@ package conformance
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
@@ -14,7 +15,9 @@ type memInventory struct {
 	name     string
 	clusters []adapter.InventoryCluster
 	// broken behaviour
-	plainNotFound, ignoreCtx, dropLast, mangle, noName bool
+	plainNotFound, ignoreCtx, dropLast, mangle, noName, dupFirst bool
+	// shared returns the inventory's own slice, not a copy.
+	shared bool
 }
 
 func (m *memInventory) Name() string {
@@ -46,7 +49,13 @@ func (m *memInventory) List(ctx context.Context) ([]adapter.InventoryCluster, er
 	if err := ctx.Err(); err != nil && !m.ignoreCtx {
 		return nil, err
 	}
+	if m.shared {
+		return m.clusters, nil
+	}
 	out := append([]adapter.InventoryCluster(nil), m.clusters...)
+	if m.dupFirst && len(out) > 1 {
+		out[len(out)-1] = out[0]
+	}
 	if m.dropLast && len(out) > 0 {
 		out = out[:len(out)-1]
 	}
@@ -83,5 +92,27 @@ func TestInventoryChecksFailOnBrokenAdapters(t *testing.T) {
 	}
 	if checkInventoryCancelled(mk(func(m *memInventory) { m.ignoreCtx = true }), seed[0].Name) == nil {
 		t.Error("an inventory that ignores its context passed")
+	}
+}
+
+// The list check must not reorder the slice the adapter returned: it may be
+// the adapter's own state.
+func TestInventoryListCheckDoesNotSortTheAdapterSlice(t *testing.T) {
+	seed := inventorySeed()
+	rev := []adapter.InventoryCluster{seed[1], seed[0]}
+	m := &memInventory{name: "mem", clusters: rev, shared: true}
+	if err := checkInventoryList(m, seed); err != nil {
+		t.Fatal(err)
+	}
+	if m.clusters[0].Name != seed[1].Name {
+		t.Errorf("the check sorted the adapter's slice: %s first", m.clusters[0].Name)
+	}
+}
+
+func TestInventoryListCheckFailsOnDuplicateNames(t *testing.T) {
+	seed := inventorySeed()
+	err := checkInventoryList(&memInventory{name: "mem", clusters: seed, dupFirst: true}, seed)
+	if err == nil || !strings.Contains(err.Error(), "more than once") {
+		t.Errorf("err = %v, want a duplicate name error", err)
 	}
 }

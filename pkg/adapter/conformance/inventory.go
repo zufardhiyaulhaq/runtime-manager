@@ -82,6 +82,15 @@ func checkInventoryList(inv adapter.ClusterInventory, seed []adapter.InventoryCl
 	if err != nil {
 		return fmt.Errorf("List gave an error: %w", err)
 	}
+	// Sort a copy: the returned slice may be the adapter's own state.
+	got = append([]adapter.InventoryCluster(nil), got...)
+	seen := map[string]bool{}
+	for _, c := range got {
+		if seen[c.Name] {
+			return fmt.Errorf("List gave cluster %q more than once", c.Name)
+		}
+		seen[c.Name] = true
+	}
 	if len(got) != len(seed) {
 		return fmt.Errorf("List gave %d clusters, want %d", len(got), len(seed))
 	}
