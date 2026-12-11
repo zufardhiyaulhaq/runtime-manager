@@ -62,9 +62,12 @@ type Deps struct {
 	CatalogMinGap    time.Duration
 }
 
-// CatalogSyncer syncs one catalog source.
+// CatalogSyncer syncs one catalog source. full is true for the first sync of
+// the source in a leader term: the source is read in full, not only the
+// changes since the last revision, so a change of its config or of the
+// parse rules is applied at once.
 type CatalogSyncer interface {
-	Sync(ctx context.Context, name string) error
+	Sync(ctx context.Context, name string, full bool) error
 }
 
 // InventoryResyncer re-reads one inventory and applies what changed.
@@ -364,8 +367,9 @@ func (m *Manager) resyncInventory(ctx context.Context, name string, every time.D
 	}
 }
 
-// syncCatalog syncs one catalog source at the start, then on each tick of
-// its interval and on each trigger, until ctx ends. Syncs of one source start
+// syncCatalog syncs one catalog source at the start (a full read, see
+// CatalogSyncer), then on each tick of its interval and on each trigger,
+// until ctx ends. Syncs of one source start
 // at least CatalogMinGap apart: the triggers and ticks that come within the
 // gap merge into one sync at its end. A failed sync is in the source's sync
 // status; the next trigger or tick tries again.
@@ -387,9 +391,10 @@ func (m *Manager) syncCatalog(ctx context.Context, name string, every time.Durat
 		if pending && wait == nil {
 			d := m.d.CatalogMinGap - time.Since(last)
 			if last.IsZero() || d <= 0 {
+				full := last.IsZero() // the first sync of this leader term
 				pending = false
 				last = time.Now()
-				if err := m.d.Catalog.Sync(ctx, name); err != nil && ctx.Err() == nil {
+				if err := m.d.Catalog.Sync(ctx, name, full); err != nil && ctx.Err() == nil {
 					m.d.Logger.Warn("reconciler: catalog sync failed", "source", name, "err", err)
 				}
 				continue

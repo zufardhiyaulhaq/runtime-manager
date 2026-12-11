@@ -126,7 +126,7 @@ func TestListCatalogSources(t *testing.T) {
 		"addons/bad/versions/1.yaml":  "status: default\n",
 		"addons/also/overlays/o.yaml": "selector: env=prod\n",
 	})
-	if err := h.catSync.Sync(context.Background(), "git1"); err != nil {
+	if err := h.catSync.Sync(context.Background(), "git1", false); err != nil {
 		t.Fatal(err)
 	}
 	it = h.as("viewer-token", "GET", "/v1/catalog-sources", nil).json(t)["items"].([]any)[0].(map[string]any)

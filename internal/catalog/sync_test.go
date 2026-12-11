@@ -81,7 +81,7 @@ func newSyncEnv(t *testing.T) *syncEnv {
 func (e *syncEnv) sync() {
 	e.t.Helper()
 	e.now = e.now.Add(time.Minute)
-	if err := e.sy.Sync(bg, "git1"); err != nil {
+	if err := e.sy.Sync(bg, "git1", false); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -497,7 +497,7 @@ func TestSyncFailedEventOnlyOnChange(t *testing.T) {
 	}
 
 	e.src.fail(errors.New("fetch: git.example.com answered 503"))
-	if err := e.sy.Sync(bg, "git1"); err == nil {
+	if err := e.sy.Sync(bg, "git1", false); err == nil {
 		t.Fatal("want the fetch error")
 	}
 	if n := failed(); n != 2 {
@@ -507,7 +507,7 @@ func TestSyncFailedEventOnlyOnChange(t *testing.T) {
 	if st := e.status(); st.Errors["bad"] == "" || !strings.Contains(st.Error, "503") {
 		t.Errorf("status = %+v", st)
 	}
-	_ = e.sy.Sync(bg, "git1")
+	_ = e.sy.Sync(bg, "git1", false)
 	if n := failed(); n != 2 {
 		t.Errorf("sync_failed = %d after the same fetch error, want 2", n)
 	}
@@ -520,7 +520,7 @@ func TestSyncFailedEventOnlyOnChange(t *testing.T) {
 	}
 
 	e.src.fail(errors.New("fetch: git.example.com answered 502"))
-	_ = e.sy.Sync(bg, "git1")
+	_ = e.sy.Sync(bg, "git1", false)
 	if n := failed(); n != 3 {
 		t.Errorf("sync_failed = %d after a new fetch error, want 3", n)
 	}
@@ -544,7 +544,7 @@ func TestFetchErrorChangesNothing(t *testing.T) {
 
 	e.src.fail(errors.New("fetch: git.example.com answered 503"))
 	e.now = e.now.Add(time.Minute)
-	if err := e.sy.Sync(bg, "git1"); err == nil {
+	if err := e.sy.Sync(bg, "git1", false); err == nil {
 		t.Fatal("want an error")
 	}
 	if got := e.addon("web"); got.RV != a.RV {
@@ -579,7 +579,7 @@ func TestFetchErrorChangesNothing(t *testing.T) {
 
 func TestSyncUnknownSource(t *testing.T) {
 	e := newSyncEnv(t)
-	if err := e.sy.Sync(bg, "nope"); !errors.Is(err, catalog.ErrUnknownSource) {
+	if err := e.sy.Sync(bg, "nope", false); !errors.Is(err, catalog.ErrUnknownSource) {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -621,7 +621,7 @@ func TestNoAddonsFolderChangesNothing(t *testing.T) {
 	} {
 		e.src.set("r2", files)
 		e.now = e.now.Add(time.Minute)
-		err := e.sy.Sync(bg, "git1")
+		err := e.sy.Sync(bg, "git1", false)
 		if err == nil || !strings.Contains(err.Error(), "no addons/") {
 			t.Fatalf("err = %v, want a failed fetch", err)
 		}
@@ -669,5 +669,55 @@ func TestApplyAuditsAfterCancel(t *testing.T) {
 	}
 	if n := e.events("catalog.synced"); n != 1 {
 		t.Errorf("catalog.synced = %d, want 1", n)
+	}
+}
+
+// The first sync of a leader term reads the source in full. A change to
+// the source config (a new path, or a url of a mirror with the same
+// commits) or to the parse rules after an upgrade gives other content at
+// the same revision; asking only for changes since that revision would
+// skip it until the next commit.
+func TestFirstSyncOfTermReadsInFull(t *testing.T) {
+	e := newSyncEnv(t)
+	e.src.set("r1", folder("web", "", map[string]string{"1.0.0": "default"}))
+	e.sync()
+	audits := func() int { return e.count(`SELECT count(*) FROM audit_log WHERE actor = 'catalog:git1'`) }
+	if n := audits(); n != 1 {
+		t.Fatalf("audit rows = %d", n)
+	}
+
+	// A new leader term, with git1 now pointing at other content at the
+	// same revision r1.
+	moved := &fakeSource{}
+	moved.set("r1", folder("web", "category: moved\n", map[string]string{"1.0.0": "default"}))
+	sy := &catalog.Syncer{Store: e.st, Sources: map[string]adapter.CatalogSource{"git1": moved}, Types: map[string]string{"git1": "git"}}
+	if err := sy.Sync(bg, "git1", true); err != nil {
+		t.Fatal(err)
+	}
+	if a := e.addon("web"); a.Category != "moved" {
+		t.Errorf("web = %+v; the first sync of a term must apply the new content", a)
+	}
+	if n := audits(); n != 2 {
+		t.Errorf("audit rows = %d, want 2", n)
+	}
+	// The next sync of the term asks only for changes since r1: nothing.
+	if err := sy.Sync(bg, "git1", false); err != nil {
+		t.Fatal(err)
+	}
+	moved.mu.Lock()
+	sinces := append([]string(nil), moved.sinces...)
+	moved.mu.Unlock()
+	if !reflect.DeepEqual(sinces, []string{"", "r1"}) {
+		t.Errorf("sinces = %q, want a full read and then since r1", sinces)
+	}
+	if n := audits(); n != 2 {
+		t.Errorf("audit rows = %d after an unchanged sync, want 2", n)
+	}
+	// A full read of unchanged content writes nothing.
+	if err := sy.Sync(bg, "git1", true); err != nil {
+		t.Fatal(err)
+	}
+	if n := audits(); n != 2 {
+		t.Errorf("audit rows = %d after a full read of the same content, want 2", n)
 	}
 }

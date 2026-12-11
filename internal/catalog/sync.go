@@ -61,12 +61,16 @@ func (s *Syncer) Has(name string) bool {
 // A failed fetch changes no catalog row: the status gets the error and keeps
 // the revision, the time of the last success and the addon errors of the
 // last good sync. A snapshot with no addons/<addon>/ folder at all counts as
-// a failed fetch. When the last sync had no error of any kind, the source is
-// asked only for what changed since its revision; otherwise it is read in
-// full, so a skipped addon is tried again. A good sync sets the errors to
+// a failed fetch. The source is read in full when full is true (the leader
+// passes it for the first sync of each source in a leader term) or when the
+// last sync had an error of any kind. A full read applies a change of the
+// source config (a new path, or a mirror url with the same commits) or of
+// the parse rules after an upgrade, and tries a skipped addon again; rows
+// that did not change are not written. Otherwise the source is asked only
+// for what changed since its revision. A good sync sets the errors to
 // this sync's addon errors. A catalog.sync_failed event is written only when
 // the error or the addon errors change and something fails.
-func (s *Syncer) Sync(ctx context.Context, name string) error {
+func (s *Syncer) Sync(ctx context.Context, name string, full bool) error {
 	src, ok := s.Sources[name]
 	if !ok {
 		return fmt.Errorf("catalog source %q: %w", name, ErrUnknownSource)
@@ -77,7 +81,7 @@ func (s *Syncer) Sync(ctx context.Context, name string) error {
 		return err
 	}
 	since := prev.Revision
-	if prev.Error != "" || len(prev.Errors) > 0 {
+	if full || prev.Error != "" || len(prev.Errors) > 0 {
 		since = ""
 	}
 	snap, changed, err := src.Fetch(ctx, since)

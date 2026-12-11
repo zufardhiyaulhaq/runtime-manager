@@ -227,7 +227,7 @@ An addon that a source owns can only change in git. The API answers `PATCH` or `
 
 ### When it syncs
 
-The leader syncs each source when it starts to lead, then every `interval`. To sync sooner, point a git webhook at:
+The leader syncs each source when it starts to lead, then every `interval`. The first sync after it starts to lead reads the whole source, so a change of the source config (a new `path`, or a `url` of a mirror with the same commits) or of the file rules after an upgrade is applied at once, not only at the next commit. Rows that did not change are not written. Later syncs ask only for what changed since the last revision. To sync sooner, point a git webhook at:
 
 ```
 POST https://<runtime-manager>/v1/catalog-sources/<source>:sync
