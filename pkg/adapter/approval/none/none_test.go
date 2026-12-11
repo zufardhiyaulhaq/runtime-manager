@@ -4,12 +4,12 @@ import (
 	"testing"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/approval/approvaltest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/approval/none"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/conformance"
 )
 
 func TestNoneGate(t *testing.T) {
-	approvaltest.Run(t, func(t *testing.T) (adapter.ApprovalGate, approvaltest.Controller) {
+	conformance.ApprovalGate(t, func(t *testing.T) (adapter.ApprovalGate, conformance.GateController) {
 		return none.New(), nil
 	})
 }

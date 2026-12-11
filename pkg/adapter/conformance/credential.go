@@ -1,6 +1,4 @@
-// Package credtest is a conformance suite for adapter.CredentialStore. A
-// private store can run it in its own tests.
-package credtest
+package conformance
 
 import (
 	"context"
@@ -10,9 +8,10 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
-// Run checks that s behaves as a CredentialStore. ref builds a ref in s's
-// scheme from a short name; each name must give a different ref.
-func Run(t *testing.T, s adapter.CredentialStore, ref func(name string) string) {
+// CredentialStore checks that s behaves as an adapter.CredentialStore. ref
+// builds a ref in s's scheme from a short name; each name must give a
+// different ref.
+func CredentialStore(t *testing.T, s adapter.CredentialStore, ref func(name string) string) {
 	t.Helper()
 	ctx := context.Background()
 	r := ref("conformance")

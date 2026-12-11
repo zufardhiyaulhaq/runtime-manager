@@ -1,5 +1,4 @@
-// Package approvaltest is a shared test suite for ApprovalGate adapters.
-package approvaltest
+package conformance
 
 import (
 	"context"
@@ -9,16 +8,16 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
-// Controller lets the suite move a ticket in the gate's approval system.
-type Controller interface {
+// GateController lets the suite move a ticket in the gate's approval system.
+type GateController interface {
 	Decide(ref string, d adapter.ApprovalDecision)
 }
 
-// Run checks a gate. newGate returns the gate and a Controller for its
-// approval system. A nil Controller means the gate decides by itself (the
+// ApprovalGate checks an adapter.ApprovalGate. newGate returns the gate and a
+// GateController for its approval system. A nil GateController means the gate decides by itself (the
 // none gate): the suite then checks only that Request and Status work and
 // stop on a cancelled context.
-func Run(t *testing.T, newGate func(t *testing.T) (adapter.ApprovalGate, Controller)) {
+func ApprovalGate(t *testing.T, newGate func(t *testing.T) (adapter.ApprovalGate, GateController)) {
 	t.Helper()
 	req := adapter.ApprovalRequest{OperationID: "op1", Kind: "install", Cluster: "c1", Instance: "i1", Actor: "alice", ApprovalRef: "ref-1", Summary: "install x on c1", CallbackURL: "https://rm.example.com/cb"}
 

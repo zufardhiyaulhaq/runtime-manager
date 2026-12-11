@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/conformance"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/credtest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/db"
 )
 
@@ -101,5 +101,5 @@ func TestDBStoreConformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	credtest.Run(t, c, func(n string) string { return "db://conformance/" + n })
+	conformance.CredentialStore(t, c, func(n string) string { return "db://conformance/" + n })
 }

@@ -17,6 +17,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/conformance"
 )
 
 var ctx = context.Background()
@@ -303,4 +304,13 @@ func TestValidateConfigIsStrict(t *testing.T) {
 			t.Errorf("%s: error holds the value: %v", bad, err)
 		}
 	}
+}
+
+func TestSATokenConformance(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	tokenFiller(cs, 1)
+	conformance.ClusterAuthStrategy(t, strategy(cs, time.Second), conformance.StrategyFixture{
+		Input:     adapter.LoginInput{Cluster: adapter.ClusterInfo{Name: "c1"}, Kubeconfig: []byte("kubeconfig")},
+		BadConfig: json.RawMessage(`{"token":"abc"}`),
+	})
 }

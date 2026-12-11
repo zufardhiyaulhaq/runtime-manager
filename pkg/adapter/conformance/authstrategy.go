@@ -1,0 +1,118 @@
+package conformance
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
+)
+
+// StrategyFixture gives a ClusterAuthStrategy what the suite needs. Input is a
+// login that works. When the strategy needs a bootstrap kubeconfig, Input must
+// carry it. BadConfig is an auth config the strategy must refuse; the suite
+// uses it only when the strategy is an adapter.ConfigValidator.
+type StrategyFixture struct {
+	Input     adapter.LoginInput
+	BadConfig json.RawMessage
+}
+
+// loginTimeout is how long a Login may take on a cancelled context.
+var loginTimeout = 5 * time.Second
+
+// ClusterAuthStrategy checks an adapter.ClusterAuthStrategy.
+func ClusterAuthStrategy(t *testing.T, s adapter.ClusterAuthStrategy, f StrategyFixture) {
+	t.Helper()
+	t.Run("name", func(t *testing.T) { report(t, checkStrategyName(s)) })
+	t.Run("bad config", func(t *testing.T) { report(t, checkStrategyBadConfig(s, f)) })
+	t.Run("login", func(t *testing.T) { report(t, checkStrategyLogin(s, f)) })
+	t.Run("login twice", func(t *testing.T) { report(t, checkStrategyLoginTwice(s, f)) })
+	t.Run("no bootstrap", func(t *testing.T) { report(t, checkStrategyNoBootstrap(s, f)) })
+	t.Run("cancelled context", func(t *testing.T) { report(t, checkStrategyCancelled(s, f)) })
+}
+
+func checkStrategyName(s adapter.ClusterAuthStrategy) error {
+	if s.Name() == "" {
+		return errors.New("Name() is empty")
+	}
+	return nil
+}
+
+// checkStrategyBadConfig runs only for a ConfigValidator with a BadConfig.
+func checkStrategyBadConfig(s adapter.ClusterAuthStrategy, f StrategyFixture) error {
+	v, ok := s.(adapter.ConfigValidator)
+	if !ok || len(f.BadConfig) == 0 {
+		return nil
+	}
+	if err := v.ValidateConfig(f.BadConfig); err == nil {
+		return errors.New("ValidateConfig accepted the bad config")
+	}
+	return nil
+}
+
+// checkStrategyLogin: Login must give a config that carries some login
+// material. ClusterConfig has no server field, so the cluster address is not
+// checked here; the core sets it.
+func checkStrategyLogin(s adapter.ClusterAuthStrategy, f StrategyFixture) error {
+	return loginOnce(s, f.Input)
+}
+
+func loginOnce(s adapter.ClusterAuthStrategy, in adapter.LoginInput) error {
+	cfg, err := s.Login(context.Background(), in)
+	if err != nil {
+		return fmt.Errorf("Login failed: %w", err)
+	}
+	if reflect.DeepEqual(cfg, argocd.ClusterConfig{}) {
+		return errors.New("Login returned an empty config")
+	}
+	return nil
+}
+
+// checkStrategyLoginTwice: Login must be safe to repeat.
+func checkStrategyLoginTwice(s adapter.ClusterAuthStrategy, f StrategyFixture) error {
+	if err := loginOnce(s, f.Input); err != nil {
+		return fmt.Errorf("first login: %w", err)
+	}
+	if err := loginOnce(s, f.Input); err != nil {
+		return fmt.Errorf("second login: %w", err)
+	}
+	return nil
+}
+
+// checkStrategyNoBootstrap: a strategy that does not need a bootstrap
+// kubeconfig must log in without one.
+func checkStrategyNoBootstrap(s adapter.ClusterAuthStrategy, f StrategyFixture) error {
+	if s.NeedsBootstrap() {
+		return nil
+	}
+	in := f.Input
+	in.Kubeconfig = nil
+	if err := loginOnce(s, in); err != nil {
+		return fmt.Errorf("NeedsBootstrap is false but login without a kubeconfig failed: %w", err)
+	}
+	return nil
+}
+
+// checkStrategyCancelled: Login must return soon when the context is already
+// cancelled. A strategy that does no I/O may still succeed; an error is fine
+// too. What is wrong is to hang.
+func checkStrategyCancelled(s adapter.ClusterAuthStrategy, f StrategyFixture) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = s.Login(ctx, f.Input)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-time.After(loginTimeout):
+		return fmt.Errorf("Login did not return within %s on a cancelled context", loginTimeout)
+	}
+}

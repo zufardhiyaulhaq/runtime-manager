@@ -18,6 +18,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/clientcert"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/conformance"
 )
 
 // pair makes a self-signed cert and its key, both PEM.
@@ -185,4 +186,12 @@ func TestMaterialWithRefNamesTheFix(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `PATCH argocd-endpoint with "client_cert_ref": "" and the material`) {
 		t.Fatalf("err = %v, want it to name the PATCH fix", err)
 	}
+}
+
+func TestClientCertConformance(t *testing.T) {
+	cert, key := pair(t)
+	conformance.ClusterAuthStrategy(t, clientcert.New(), conformance.StrategyFixture{
+		Input:     input("", material(t, b64(cert), b64(key)), nil),
+		BadConfig: json.RawMessage(`{"cert_data":"x"}`),
+	})
 }

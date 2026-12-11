@@ -1,6 +1,8 @@
 package statictoken
 
 import (
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/conformance"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 )
@@ -21,4 +23,20 @@ func TestStaticTokenMatch(t *testing.T) {
 	if _, ok, _ := a.Authenticate(r); ok {
 		t.Error("no header matched")
 	}
+}
+
+func TestStaticTokenConformance(t *testing.T) {
+	a := New([]Token{{Name: "ci", Token: "s3cret"}})
+	req := func(h string) func() *http.Request {
+		return func() *http.Request {
+			r := httptest.NewRequest("GET", "/", nil)
+			if h != "" {
+				r.Header.Set("Authorization", h)
+			}
+			return r
+		}
+	}
+	conformance.Authenticator(t, a, conformance.AuthFixture{
+		Valid: req("Bearer s3cret"), Anonymous: req(""), Invalid: req("Bearer wrong"), Subject: "token:ci",
+	})
 }

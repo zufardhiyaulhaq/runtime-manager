@@ -9,6 +9,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/providedtoken"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/conformance"
 )
 
 type store map[string][]byte
@@ -109,4 +110,11 @@ func TestValidateConfigIsStrict(t *testing.T) {
 			t.Errorf("%s: error holds the value: %v", bad, err)
 		}
 	}
+}
+
+func TestProvidedTokenConformance(t *testing.T) {
+	conformance.ClusterAuthStrategy(t, providedtoken.New(), conformance.StrategyFixture{
+		Input:     input("", `{"token":"abc"}`, nil),
+		BadConfig: json.RawMessage(`{"token":"abc"}`),
+	})
 }

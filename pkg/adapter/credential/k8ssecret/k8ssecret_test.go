@@ -8,7 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/credtest"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/conformance"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/k8ssecret"
 )
 
@@ -17,7 +17,7 @@ func TestK8sSecretConformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	credtest.Run(t, s, func(n string) string { return "k8s-secret://rm-e2e/" + n + "/key" })
+	conformance.CredentialStore(t, s, func(n string) string { return "k8s-secret://rm-e2e/" + n + "/key" })
 }
 
 func TestK8sSecretBadRef(t *testing.T) {

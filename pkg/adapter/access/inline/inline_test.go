@@ -3,9 +3,11 @@ package inline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/conformance"
 )
 
 type memStore map[string][]byte
@@ -37,3 +39,39 @@ func TestInlinePrefersRequest(t *testing.T) {
 		t.Fatal("neither: want error")
 	}
 }
+
+// byName lets the suite find a cluster by name: it sets the access config
+// that points at the kubeconfig the factory stored.
+type byName struct{ adapter.ClusterAccessProvider }
+
+func (b byName) AdminKubeconfig(ctx context.Context, c adapter.ClusterInfo) ([]byte, error) {
+	c.AccessConfig, _ = json.Marshal(map[string]string{"kubeconfig_ref": "mem://" + c.Name})
+	return b.ClusterAccessProvider.AdminKubeconfig(ctx, c)
+}
+
+func TestInlineConformance(t *testing.T) {
+	conformance.ClusterAccessProvider(t, func(_ *testing.T, kubeconfigs map[string][]byte) adapter.ClusterAccessProvider {
+		store := ctxStore{}
+		for name, kc := range kubeconfigs {
+			store["mem://"+name] = kc
+		}
+		return byName{New(store)}
+	})
+}
+
+// ctxStore is a memStore that stops on a cancelled context.
+type ctxStore map[string][]byte
+
+func (m ctxStore) Scheme() string { return "mem" }
+func (m ctxStore) Get(ctx context.Context, ref string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	v, ok := m[ref]
+	if !ok {
+		return nil, errors.New("not found")
+	}
+	return v, nil
+}
+func (m ctxStore) Put(_ context.Context, ref string, v []byte) error { m[ref] = v; return nil }
+func (m ctxStore) Delete(_ context.Context, ref string) error        { delete(m, ref); return nil }

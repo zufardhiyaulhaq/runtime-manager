@@ -8,6 +8,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/exec"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/conformance"
 )
 
 func login(t *testing.T, authConfig, material string) (map[string]any, error) {
@@ -123,4 +124,14 @@ func TestValidateConfigIsStrict(t *testing.T) {
 			t.Errorf("%s: error holds the value: %v", bad, err)
 		}
 	}
+}
+
+func TestExecConformance(t *testing.T) {
+	conformance.ClusterAuthStrategy(t, exec.New(), conformance.StrategyFixture{
+		Input: adapter.LoginInput{Cluster: adapter.ClusterInfo{
+			Name:       "c1",
+			AuthConfig: json.RawMessage(`{"exec_provider_config":{"command":"argocd-k8s-auth","args":["gcp"]}}`),
+		}},
+		BadConfig: json.RawMessage(`{"command":"x"}`),
+	})
 }

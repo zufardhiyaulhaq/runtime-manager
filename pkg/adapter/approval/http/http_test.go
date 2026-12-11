@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/approval/approvaltest"
 	apphttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/approval/http"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/conformance"
 )
 
 // fakeBoard is an approval service for the tests.
@@ -60,7 +60,7 @@ func newBoard(t *testing.T) (*fakeBoard, *httptest.Server) {
 }
 
 func TestHTTPGate(t *testing.T) {
-	approvaltest.Run(t, func(t *testing.T) (adapter.ApprovalGate, approvaltest.Controller) {
+	conformance.ApprovalGate(t, func(t *testing.T) (adapter.ApprovalGate, conformance.GateController) {
 		f, srv := newBoard(t)
 		return apphttp.New(apphttp.Options{Name: "board", URL: srv.URL + "/api"}), f
 	})
