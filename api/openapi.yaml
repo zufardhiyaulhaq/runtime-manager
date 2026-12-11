@@ -48,6 +48,20 @@ paths:
       responses:
         "204": {description: Deleted}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/argocd-instances/{i}:reset-delete-breaker:
+    parameters: [{name: i, in: path, required: true, schema: {type: string}}]
+    post:
+      operationId: resetDeleteBreaker
+      tags: [argocd]
+      description: >-
+        Clears the delete breaker of the ArgoCD instance. The breaker trips when the reconciler would send more
+        than reconcile.max_cascade_deletes_per_minute cascade Application deletes in one minute; while it is
+        tripped no cascade delete is sent, and each Operation that waits on one says so. Upserts and non-cascade
+        deletes go on. After the reset the reconciler counts from zero again. Resetting an instance that is not
+        tripped changes nothing and still answers 200. Answers the ArgoCD instance.
+      responses:
+        "200": {$ref: '#/components/responses/ArgoCDInstance'}
+        default: {$ref: '#/components/responses/Problem'}
   /v1/argocd-instances/{i}/credentials:
     parameters: [{name: i, in: path, required: true, schema: {type: string}}]
     put:

@@ -8,6 +8,11 @@ type M struct {
 	ReconcileDuration *prometheus.HistogramVec
 	Operations        *prometheus.GaugeVec
 	ArgoCDErrors      *prometheus.CounterVec
+	// DeleteBreakerTripped is 1 while the delete breaker of an ArgoCD
+	// instance is tripped, read from its row on each pass.
+	DeleteBreakerTripped *prometheus.GaugeVec
+	// ApplicationDeletes counts the Application deletes ArgoCD accepted.
+	ApplicationDeletes *prometheus.CounterVec
 }
 
 // New registers the collectors on reg.
@@ -23,7 +28,13 @@ func New(reg prometheus.Registerer) *M {
 		ArgoCDErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "runtime_manager_argocd_errors_total", Help: "Failed ArgoCD API calls.",
 		}, []string{"argocd"}),
+		DeleteBreakerTripped: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "runtime_manager_delete_breaker_tripped", Help: "1 while the delete breaker of the ArgoCD instance is tripped.",
+		}, []string{"argocd"}),
+		ApplicationDeletes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "runtime_manager_application_deletes_total", Help: "Application deletes sent to ArgoCD, by cascade.",
+		}, []string{"argocd", "cascade"}),
 	}
-	reg.MustRegister(m.ReconcileDuration, m.Operations, m.ArgoCDErrors)
+	reg.MustRegister(m.ReconcileDuration, m.Operations, m.ArgoCDErrors, m.DeleteBreakerTripped, m.ApplicationDeletes)
 	return m
 }

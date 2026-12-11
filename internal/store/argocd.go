@@ -109,8 +109,18 @@ func (s *Store) TripDeleteBreaker(ctx context.Context, argocd, msg string) error
 
 // ResetDeleteBreaker clears the delete breaker and returns the instance. An
 // unknown name is ErrNotFound.
-func (s *Store) ResetDeleteBreaker(ctx context.Context, argocd string) (ArgoCDInstance, error) {
-	rows, err := s.pool.Query(ctx, `UPDATE argocd_instances SET delete_breaker_tripped_at = NULL, delete_breaker_message = ''
+func (s *Store) ResetDeleteBreaker(ctx context.Context, argocd string) (out ArgoCDInstance, err error) {
+	err = s.InTx(ctx, func(tx *Tx) error {
+		out, err = tx.ResetDeleteBreaker(argocd)
+		return err
+	})
+	return out, err
+}
+
+// ResetDeleteBreaker clears the delete breaker inside the transaction, so the
+// caller can write its audit row with it. An unknown name is ErrNotFound.
+func (t *Tx) ResetDeleteBreaker(argocd string) (ArgoCDInstance, error) {
+	rows, err := t.tx.Query(t.ctx, `UPDATE argocd_instances SET delete_breaker_tripped_at = NULL, delete_breaker_message = ''
 		WHERE name = $1 RETURNING `+argocdCols, argocd)
 	return one[ArgoCDInstance](rows, err)
 }

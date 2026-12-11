@@ -148,6 +148,30 @@ func (s *Server) deleteArgoCDInstance(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// resetDeleteBreaker clears the delete breaker of an ArgoCD instance. The
+// leader sees the row change on its next pass and empties its window.
+func (s *Server) resetDeleteBreaker(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("i")
+	cur, err := s.d.Store.GetArgoCDInstance(r.Context(), name)
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	var out store.ArgoCDInstance
+	err = s.d.Store.InTx(r.Context(), func(tx *store.Tx) (err error) {
+		if out, err = tx.ResetDeleteBreaker(name); err != nil {
+			return err
+		}
+		return audit(tx, r, "reset-delete-breaker", "argocd_instance", name, cur, out)
+	})
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	SetETag(w, out.RV)
+	writeJSON(w, http.StatusOK, view(out))
+}
+
 // putArgoCDCredentials checks the token against ArgoCD, then stores it.
 func (s *Server) putArgoCDCredentials(w http.ResponseWriter, r *http.Request) {
 	var in struct {

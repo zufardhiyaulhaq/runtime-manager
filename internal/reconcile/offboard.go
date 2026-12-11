@@ -66,12 +66,15 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		}
 	}
 	if len(present) > 0 {
-		sent, err := m.deleteApps(ctx, c, inst, cl, present, uninstall)
+		sent, tripped, err := m.deleteApps(ctx, c, inst, cl, present, uninstall)
 		if err != nil && workerWide(err) {
 			return err
 		}
 		msg := fmt.Sprintf("deleting %d Applications", len(present))
-		if sent == 0 && err == nil {
+		switch {
+		case tripped:
+			msg = breakerMessage(inst.Name)
+		case sent == 0 && err == nil:
 			// uninstall mode, and each one waits for another: a cycle.
 			msg = fmt.Sprintf("waiting: %d Applications each wait for a dependent to go; check depends_on for a cycle, or offboard with mode=orphan", len(present))
 		}
@@ -101,7 +104,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 
 	// Step 2. The namespace objects carry Delete=false, so they stay either way.
 	if live[nsApp] {
-		err := c.DeleteApplication(ctx, nsApp, inst.Namespace, project, false)
+		err := m.deleteApp(ctx, c, inst.Name, nsApp, inst.Namespace, project, false)
 		if err != nil && !errors.Is(err, argocd.ErrNotFound) {
 			if workerWide(err) {
 				return err
@@ -159,8 +162,10 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 // mode an Application waits while an Application of an addon that depends on
 // its addon is still present; cascade follows the addon's uninstall_policy.
 // In orphan mode every Application goes at once, without cascade. It tries
-// every delete and returns how many it sent and the first error.
-func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, present []store.Instance, uninstall bool) (sent int, err error) {
+// every delete and returns how many it sent, whether the delete breaker held
+// back a cascade delete, and the first other error. Non-cascade deletes still
+// go while the breaker is tripped.
+func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, present []store.Instance, uninstall bool) (sent int, tripped bool, err error) {
 	project := onboard.ProjectName(cl.Name)
 	addons := map[string]store.Addon{}
 	if uninstall {
@@ -170,7 +175,7 @@ func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter
 			}
 			ad, err := m.d.Store.GetAddon(ctx, i.Addon)
 			if err != nil {
-				return 0, err
+				return 0, false, err
 			}
 			addons[i.Addon] = ad
 		}
@@ -184,19 +189,23 @@ func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter
 			}
 			cascade = addons[i.Addon].UninstallPolicy == "cascade"
 		}
+		err := m.deleteApp(ctx, c, inst.Name, cl.Name+"-"+i.Instance, inst.Namespace, project, cascade)
+		if errors.Is(err, ErrBreakerTripped) {
+			tripped = true
+			continue
+		}
 		sent++
-		err := c.DeleteApplication(ctx, cl.Name+"-"+i.Instance, inst.Namespace, project, cascade)
 		if err == nil || errors.Is(err, argocd.ErrNotFound) {
 			continue
 		}
 		if workerWide(err) {
-			return sent, err
+			return sent, tripped, err
 		}
 		if first == nil {
 			first = err
 		}
 	}
-	return sent, first
+	return sent, tripped, first
 }
 
 // dependentPresent reports whether another present instance belongs to an

@@ -17,3 +17,8 @@ func (m *Manager) Refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 func (m *Manager) Namespaces(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster) error {
 	return m.namespaces(ctx, c, inst, cl)
 }
+
+// DeleteApp sends one Application delete through the breaker.
+func (m *Manager) DeleteApp(ctx context.Context, c *argocd.Client, argocdName, name, appNS, project string, cascade bool) error {
+	return m.deleteApp(ctx, c, argocdName, name, appNS, project, cascade)
+}

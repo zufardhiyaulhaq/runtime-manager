@@ -25,6 +25,10 @@ func (m *Manager) pass(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	// Sets the breaker gauge from the row, and notices a reset.
+	if _, err := m.syncBreaker(ctx, name); err != nil {
+		return err
+	}
 	c := m.d.NewArgoCD(inst)
 	clusters, err := m.d.Store.ClustersOf(ctx, name)
 	if err != nil {
@@ -269,7 +273,11 @@ func (m *Manager) uninstall(ctx context.Context, c *argocd.Client, inst adapter.
 	if err != nil {
 		return err
 	}
-	if err := c.DeleteApplication(ctx, appName, inst.Namespace, project, ad.UninstallPolicy != "orphan"); err != nil && !errors.Is(err, argocd.ErrNotFound) {
+	err = m.deleteApp(ctx, c, inst.Name, appName, inst.Namespace, project, ad.UninstallPolicy != "orphan")
+	if errors.Is(err, ErrBreakerTripped) {
+		return m.progress(ctx, op, breakerMessage(inst.Name), "")
+	}
+	if err != nil && !errors.Is(err, argocd.ErrNotFound) {
 		return err
 	}
 	return m.progress(ctx, op, "deleting the Application", "")

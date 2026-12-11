@@ -48,6 +48,11 @@ type Deps struct {
 type Manager struct {
 	d      Deps
 	leader atomic.Bool
+
+	// mu guards breakers: the delete breaker window of each ArgoCD
+	// instance, kept in leader memory (see deleteApp).
+	mu       sync.Mutex
+	breakers map[string]*breaker
 }
 
 // New returns a Manager.
@@ -67,7 +72,10 @@ func New(d Deps) *Manager {
 	if d.ApprovalInterval <= 0 {
 		d.ApprovalInterval = 2 * time.Minute
 	}
-	return &Manager{d: d}
+	if d.Config.MaxCascadeDeletesPerMinute <= 0 {
+		d.Config.MaxCascadeDeletesPerMinute = 10
+	}
+	return &Manager{d: d, breakers: map[string]*breaker{}}
 }
 
 // IsLeader reports whether this replica runs the workers now.

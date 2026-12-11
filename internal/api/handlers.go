@@ -40,6 +40,7 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"updateArgoCDInstance": s.updateArgoCDInstance,
 		"deleteArgoCDInstance": s.deleteArgoCDInstance,
 		"putArgoCDCredentials": s.putArgoCDCredentials,
+		"resetDeleteBreaker":   s.resetDeleteBreaker,
 		"listAddons":           s.listAddons,
 		"createAddon":          s.createAddon,
 		"getAddon":             s.getAddon,
