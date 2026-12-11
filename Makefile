@@ -20,7 +20,7 @@ check: generate vet test
 
 e2e:
 	test/e2e/setup.sh
-	go test -count=1 -v -tags e2e -timeout 30m ./test/e2e/...
+	go test -count=1 -v -tags e2e -timeout 45m ./test/e2e/...
 
 e2e-down:
 	test/e2e/teardown.sh

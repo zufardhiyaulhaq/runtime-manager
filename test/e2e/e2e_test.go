@@ -10,10 +10,13 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -22,10 +25,13 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,7 +52,14 @@ const (
 	secretNS = "rm-e2e"
 	// badServer is an address nothing answers on.
 	badServer = "https://10.255.255.1:6443"
+	// gateName is the approval gate of the podinfo-gated addon.
+	gateName = "e2e-gate"
+	// pollInterval is approval.poll_interval in the server config.
+	pollInterval = 5 * time.Second
 )
+
+// gateSecret signs the approval callbacks of gateName.
+var gateSecret = []byte("e2e-gate-secret")
 
 var bg = context.Background()
 
@@ -286,7 +299,138 @@ func (a *argo) app(name string) map[string]any {
 	return nil
 }
 
-func startServer(t *testing.T, env map[string]string) *client {
+// gateRequest is one request the fake approval service got.
+type gateRequest struct {
+	Ref  string
+	Body map[string]any
+}
+
+// gate is a fake approval service for the http gate. It gives each request
+// a new ref and answers "pending" for it until the test sets a decision.
+type gate struct {
+	mu       sync.Mutex
+	requests []gateRequest
+	states   map[string][2]string // ref -> state, message
+}
+
+func newGate() *gate { return &gate{states: map[string][2]string{}} }
+
+func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/gate":
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		ref := "e2e-" + strconv.Itoa(len(g.requests)+1)
+		g.requests = append(g.requests, gateRequest{Ref: ref, Body: body})
+		g.states[ref] = [2]string{"pending", ""}
+		_ = json.NewEncoder(w).Encode(map[string]string{"ref": ref})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/gate/"):
+		st, ok := g.states[strings.TrimPrefix(r.URL.Path, "/gate/")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"state": st[0], "message": st[1]})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// requestsFor lists the requests the gate got for an Operation.
+func (g *gate) requestsFor(opID string) []gateRequest {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []gateRequest
+	for _, r := range g.requests {
+		if r.Body["operation_id"] == opID {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// decide sets the answer the gate gives for ref on the next poll.
+func (g *gate) decide(ref, state, message string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.states[ref] = [2]string{state, message}
+}
+
+// callback sends a signed approval callback, with no bearer token, as an
+// approval service does. The signature is computed here from the README
+// rule, not with the server's own helper.
+func (c *client) callback(id string, secret []byte, body map[string]any) (int, string) {
+	c.t.Helper()
+	b, _ := json.Marshal(body)
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	m := hmac.New(sha256.New, secret)
+	m.Write([]byte(ts + "."))
+	m.Write(b)
+	req, _ := http.NewRequest("POST", c.url+"/v1/operations/"+id+":approval-callback", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Approval-Timestamp", ts)
+	req.Header.Set("X-Approval-Signature", "sha256="+hex.EncodeToString(m.Sum(nil)))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(raw)
+}
+
+// waitGateRef waits until a waiting Operation has the ref its gate gave.
+func (c *client) waitGateRef(id string) string {
+	c.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	var op map[string]any
+	for time.Now().Before(deadline) {
+		_, op, _ = c.call("GET", "/v1/operations/"+id, nil)
+		if op["state"] != "WAITING_APPROVAL" {
+			c.t.Fatalf("operation %s left WAITING_APPROVAL before a decision: %v", id, op)
+		}
+		if ref, _ := op["gate_ref"].(string); ref != "" {
+			return ref
+		}
+		time.Sleep(time.Second)
+	}
+	c.t.Fatalf("operation %s has no gate_ref after 30s: %v", id, op)
+	return ""
+}
+
+// logApp prints what ArgoCD says about an Application and the objects it
+// manages, to show why an adopt did what it did.
+func (a *argo) logApp(name, project string) {
+	a.t.Helper()
+	app := a.app(name)
+	if app == nil {
+		a.t.Logf("Application %s: not found", name)
+		return
+	}
+	st, _ := app["status"].(map[string]any)
+	spec, _ := app["spec"].(map[string]any)
+	md, _ := app["metadata"].(map[string]any)
+	a.t.Logf("Application %s: finalizers %v; syncPolicy %v; sync %v; health %v; conditions %v", name, md["finalizers"], spec["syncPolicy"], st["sync"], st["health"], st["conditions"])
+	code, raw := a.do("GET", "/api/v1/applications/"+name+"/managed-resources?"+url.Values{"appNamespace": {"argocd"}, "project": {project}}.Encode())
+	if code != 200 {
+		a.t.Logf("managed-resources of %s = %d: %s", name, code, raw)
+		return
+	}
+	var out struct {
+		Items []map[string]any `json:"items"`
+	}
+	_ = json.Unmarshal(raw, &out)
+	for _, it := range out.Items {
+		a.t.Logf("managed-resources %s/%s/%s modified=%v\n  normalizedLiveState: %v\n  predictedLiveState: %v", it["kind"], it["namespace"], it["name"], it["modified"], it["normalizedLiveState"], it["predictedLiveState"])
+	}
+}
+
+func startServer(t *testing.T, env map[string]string, gateURL string) *client {
 	t.Helper()
 	conn, err := pgx.Connect(bg, env["E2E_DATABASE_URL"])
 	if err != nil {
@@ -299,12 +443,22 @@ func startServer(t *testing.T, env map[string]string) *client {
 	t.Setenv("DATABASE_URL", env["E2E_DATABASE_URL"])
 	t.Setenv("RUNTIME_MANAGER_DB_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	t.Setenv("E2E_ADMIN_TOKEN", "e2e-admin")
+	t.Setenv("E2E_GATE_SECRET", string(gateSecret))
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
 	// credential_refresh is short so TestE2ERenewCA sees the refresh quickly.
+	// The test calls the approval callback itself, so callback_base_url is
+	// empty.
 	yaml := fmt.Sprintf(`reconcile:
   interval: 2s
   operation_timeout: 5m
   credential_refresh: 3s
+  orphan_scan_interval: 10s
+approval:
+  poll_interval: %s
+  gates:
+  - {name: %s, type: http, url: %q, secret_env: E2E_GATE_SECRET}
+  rules:
+  - {kinds: [install, update], addons: [podinfo-gated], gate: %s}
 credential_stores:
   k8s_secret:
     kubeconfig_path: %q
@@ -314,7 +468,7 @@ auth:
   - {name: e2e, token_env: E2E_ADMIN_TOKEN, groups: [admins]}
   roles:
     admin: [admins]
-`, env["E2E_ARGOCD_KUBECONFIG"], secretNS)
+`, pollInterval, gateName, gateURL, gateName, env["E2E_ARGOCD_KUBECONFIG"], secretNS)
 	if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +554,10 @@ func splitPEM(b []byte) (cert, key []byte) {
 // the step before it left. A failed step skips the rest of the chain.
 func TestE2E(t *testing.T) {
 	env := loadEnv(t)
-	c := startServer(t, env)
+	gw := newGate()
+	gateSrv := httptest.NewServer(gw)
+	t.Cleanup(gateSrv.Close)
+	c := startServer(t, env, gateSrv.URL+"/gate")
 	k1 := kubeClient(t, env["E2E_TARGET1_KUBECONFIG"])
 	k2 := kubeClient(t, env["E2E_TARGET2_KUBECONFIG"])
 	kArgo := kubeClient(t, env["E2E_ARGOCD_KUBECONFIG"])
@@ -726,6 +883,304 @@ func TestE2E(t *testing.T) {
 				t.Fatalf("GET %s returns the inline key", p)
 			}
 		}
+	})
+	// M3: approval, cancel, reject, adopt and orphans. The gated addon is
+	// podinfo-gated on target 1; installs and updates of it wait for gateName.
+	gatedPath := clusterPath(t1) + "/instances/podinfo-gated"
+	gatedApp := t1 + "-podinfo-gated"
+	appSpec := func(name string) map[string]any {
+		a := ad.app(name)
+		if a == nil {
+			ad.t.Fatalf("Application %s is not in ArgoCD", name)
+		}
+		spec, _ := a["spec"].(map[string]any)
+		return spec
+	}
+	appRevision := func(name string) string {
+		src, _ := appSpec(name)["source"].(map[string]any)
+		return fmt.Sprint(src["targetRevision"])
+	}
+	autoSync := func(name string) bool {
+		sp, _ := appSpec(name)["syncPolicy"].(map[string]any)
+		return sp["automated"] != nil
+	}
+	// waiting checks the answer of a gated write: 202 with a WAITING_APPROVAL
+	// Operation of kind, then waits for its gate ref. It returns both ids.
+	waiting := func(m map[string]any, kind string) (id, gateRef string) {
+		op, _ := m["operation"].(map[string]any)
+		if op["state"] != "WAITING_APPROVAL" || op["kind"] != kind || op["gate"] != gateName {
+			c.t.Fatalf("gated %s = %v, want a WAITING_APPROVAL %s Operation on %s", kind, m, kind, gateName)
+		}
+		id = opID(m)
+		return id, c.waitGateRef(id)
+	}
+	oneRequest := func(id, kind string) {
+		reqs := gw.requestsFor(id)
+		if len(reqs) != 1 {
+			c.t.Fatalf("the gate got %d requests for operation %s, want 1: %v", len(reqs), id, reqs)
+		}
+		if b := reqs[0].Body; b["kind"] != kind || b["cluster"] != t1 || b["instance"] != "podinfo-gated" {
+			c.t.Fatalf("gate request = %v", b)
+		}
+	}
+	gatedDeployment := func() (name string, replicas int32) {
+		l, err := k1.AppsV1().Deployments("podinfo-gated").List(bg, metav1.ListOptions{})
+		if err != nil || len(l.Items) != 1 {
+			return "", -1
+		}
+		d := l.Items[0]
+		if d.Spec.Replicas != nil {
+			replicas = *d.Spec.Replicas
+		}
+		return d.Name, replicas
+	}
+	ok = ok && t.Run("TestE2EGatedInstall", func(t *testing.T) {
+		use(t)
+		c.must(201, "POST", "/v1/addons", map[string]any{"name": "podinfo-gated", "category": "demo", "target_namespace": "podinfo-gated"})
+		c.must(201, "POST", "/v1/addons/podinfo-gated/versions", map[string]any{"version": env["E2E_CHART_OLD"], "artifact": art(env["E2E_CHART_OLD"]), "status": "default", "values_schema": schema})
+		c.must(201, "POST", "/v1/addons/podinfo-gated/versions", map[string]any{"version": env["E2E_CHART_NEW"], "artifact": art(env["E2E_CHART_NEW"]), "values_schema": schema})
+
+		m, _ := c.must(202, "PUT", gatedPath, map[string]any{"addon": "podinfo-gated", "version": env["E2E_CHART_OLD"]})
+		id, gref := waiting(m, "install")
+		// An unapproved change never reaches ArgoCD, also after the poller
+		// asked the gate a few times.
+		until := time.Now().Add(20 * time.Second)
+		for time.Now().Before(until) {
+			if ad.app(gatedApp) != nil {
+				t.Fatalf("Application %s exists while the install waits for approval", gatedApp)
+			}
+			time.Sleep(2 * time.Second)
+		}
+		if op, _ := c.must(200, "GET", "/v1/operations/"+id, nil); op["state"] != "WAITING_APPROVAL" {
+			t.Fatalf("operation after 20s = %v", op)
+		}
+		oneRequest(id, "install")
+		// A callback signed with another secret is refused and decides nothing.
+		if code, body := c.callback(id, []byte("not-the-secret"), map[string]any{"ref": gref, "state": "approved"}); code != http.StatusUnauthorized {
+			t.Fatalf("callback with a bad signature = %d %s, want 401", code, body)
+		}
+		if op, _ := c.must(200, "GET", "/v1/operations/"+id, nil); op["state"] != "WAITING_APPROVAL" {
+			t.Fatalf("operation after a bad callback = %v", op)
+		}
+		if code, body := c.callback(id, gateSecret, map[string]any{"ref": gref, "state": "approved", "message": "ok by e2e"}); code != http.StatusNoContent {
+			t.Fatalf("signed callback = %d %s, want 204", code, body)
+		}
+		c.succeeds(id, 6*time.Minute, "gated install")
+		waitFor(t, 3*time.Minute, "the podinfo-gated Deployment on "+t1, func() bool { n, _ := gatedDeployment(); return n != "" })
+		if rev := appRevision(gatedApp); rev != env["E2E_CHART_OLD"] {
+			t.Fatalf("%s targetRevision = %s, want %s", gatedApp, rev, env["E2E_CHART_OLD"])
+		}
+	})
+	ok = ok && t.Run("TestE2EGatedCancel", func(t *testing.T) {
+		use(t)
+		before, h := c.must(200, "GET", gatedPath, nil)
+		m, _ := c.must(202, "PUT", gatedPath, map[string]any{"addon": "podinfo-gated", "version": env["E2E_CHART_NEW"]}, "If-Match", h.Get("ETag"))
+		id, _ := waiting(m, "update")
+		oneRequest(id, "update")
+		op, _ := c.must(200, "POST", "/v1/operations/"+id+":cancel", nil)
+		if op["state"] != "CANCELLED" {
+			t.Fatalf("cancel = %v", op)
+		}
+		// 2 polls later nothing has moved.
+		time.Sleep(2 * pollInterval)
+		if op, _ := c.must(200, "GET", "/v1/operations/"+id, nil); op["state"] != "CANCELLED" {
+			t.Fatalf("operation after cancel = %v", op)
+		}
+		after, h2 := c.must(200, "GET", gatedPath, nil)
+		if after["version"] != env["E2E_CHART_OLD"] || after["generation"] != before["generation"] || h2.Get("ETag") != h.Get("ETag") {
+			t.Fatalf("instance after cancel = %v (ETag %s), before %v (ETag %s)", after, h2.Get("ETag"), before, h.Get("ETag"))
+		}
+		if rev := appRevision(gatedApp); rev != env["E2E_CHART_OLD"] {
+			t.Fatalf("%s targetRevision after cancel = %s, want %s", gatedApp, rev, env["E2E_CHART_OLD"])
+		}
+	})
+	ok = ok && t.Run("TestE2EGatedReject", func(t *testing.T) {
+		use(t)
+		before, h := c.must(200, "GET", gatedPath, nil)
+		_, replicasBefore := gatedDeployment()
+		m, _ := c.must(202, "PUT", gatedPath, map[string]any{"addon": "podinfo-gated", "version": env["E2E_CHART_OLD"], "values": map[string]any{"replicaCount": 3}}, "If-Match", h.Get("ETag"))
+		id, gref := waiting(m, "update")
+		oneRequest(id, "update")
+		gw.decide(gref, "rejected", "outside the change window")
+		op := c.waitOp(id, 2*time.Minute)
+		if op["state"] != "FAILED" || !strings.HasPrefix(fmt.Sprint(op["message"]), "rejected by "+gateName) {
+			t.Fatalf("rejected operation = %v, want FAILED \"rejected by %s: ...\"", op, gateName)
+		}
+		t.Logf("rejected operation message: %v", op["message"])
+		after, h2 := c.must(200, "GET", gatedPath, nil)
+		if fmt.Sprint(after["values"]) != fmt.Sprint(before["values"]) || after["generation"] != before["generation"] || h2.Get("ETag") != h.Get("ETag") {
+			t.Fatalf("instance after reject = %v (ETag %s), before %v (ETag %s)", after, h2.Get("ETag"), before, h.Get("ETag"))
+		}
+		if _, n := gatedDeployment(); n != replicasBefore {
+			t.Fatalf("podinfo-gated has %d replicas after the reject, want %d", n, replicasBefore)
+		}
+	})
+	ok = ok && t.Run("TestE2EAdopt", func(t *testing.T) {
+		use(t)
+		const legacyApp, legacyNS, release, instName = "legacy-podinfo", "legacy", "legacy", "podinfo-legacy"
+		adoptApp := t2 + "-" + instName
+		inst := clusterPath(t2) + "/instances/" + instName
+		deploy := func() (uid string, replicas int32, ann map[string]string) {
+			d, err := k2.AppsV1().Deployments(legacyNS).Get(bg, "legacy-podinfo", metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("Deployment %s/legacy-podinfo on %s: %v", legacyNS, t2, err)
+			}
+			if d.Spec.Replicas != nil {
+				replicas = *d.Spec.Replicas
+			}
+			return string(d.UID), replicas, d.Annotations
+		}
+
+		// Another tool installed podinfo: an Application in project default,
+		// made with the ArgoCD admin session, then deleted without cascade so
+		// the objects stay on the cluster with nothing that owns them.
+		legacy := map[string]any{
+			"metadata": map[string]any{"name": legacyApp, "namespace": "argocd"},
+			"spec": map[string]any{
+				"project":     "default",
+				"destination": map[string]any{"name": t2, "namespace": legacyNS},
+				"source": map[string]any{"repoURL": env["E2E_CHART_REPO"], "chart": env["E2E_CHART_NAME"], "targetRevision": env["E2E_CHART_OLD"],
+					"helm": map[string]any{"releaseName": release, "valuesObject": map[string]any{"replicaCount": 1}}},
+				"syncPolicy": map[string]any{"automated": map[string]any{"prune": true, "selfHeal": true}, "syncOptions": []string{"CreateNamespace=true"}},
+			},
+		}
+		if code, raw := ad.send("POST", "/api/v1/applications", legacy); code != 200 {
+			t.Fatalf("create %s = %d: %s", legacyApp, code, raw)
+		}
+		waitFor(t, 5*time.Minute, legacyApp+" Synced and Healthy", func() bool {
+			st, _ := ad.app(legacyApp)["status"].(map[string]any)
+			sync, _ := st["sync"].(map[string]any)
+			health, _ := st["health"].(map[string]any)
+			return sync["status"] == "Synced" && health["status"] == "Healthy"
+		})
+		uid, replicas, ann := deploy()
+		t.Logf("legacy Deployment uid %s, replicas %d, tracking-id %q", uid, replicas, ann["argocd.argoproj.io/tracking-id"])
+		if replicas != 1 {
+			t.Fatalf("legacy Deployment has %d replicas, want 1", replicas)
+		}
+		if code, raw := ad.do("DELETE", "/api/v1/applications/"+legacyApp+"?cascade=false"); code != 200 {
+			t.Fatalf("delete %s without cascade = %d: %s", legacyApp, code, raw)
+		}
+		waitFor(t, 2*time.Minute, legacyApp+" gone from ArgoCD", func() bool { return ad.app(legacyApp) == nil })
+		if u, _, _ := deploy(); u != uid {
+			t.Fatalf("the Deployment changed when %s was deleted: uid %s, was %s", legacyApp, u, uid)
+		}
+
+		imp := func(n int, want int, hdr ...string) http.Header {
+			t.Helper()
+			_, h := c.must(want, "POST", inst+":import", map[string]any{"addon": "podinfo", "version": env["E2E_CHART_OLD"], "namespace": legacyNS,
+				"release_name": release, "values": map[string]any{"replicaCount": n}}, hdr...)
+			return h
+		}
+		// adopt sends :adopt with body (nil for none) and waits for the end.
+		adopt := func(body any, d time.Duration) map[string]any {
+			t.Helper()
+			m, _ := c.must(202, "POST", inst+":adopt", body, "If-Match", c.etag(inst))
+			return c.waitOp(opID(m), d)
+		}
+		withPrev := map[string]any{"previous_applications": []string{legacyApp}}
+		// stoppedBy checks an adopt that stopped: FAILED with a message that
+		// has want, the Deployment untouched, auto-sync off, the row IMPORTED.
+		stoppedBy := func(op map[string]any, want, what string) {
+			t.Helper()
+			msg := fmt.Sprint(op["message"])
+			t.Logf("%s: %s", what, msg)
+			if op["state"] != "FAILED" || !strings.HasPrefix(msg, "adopt stopped: ") || !strings.Contains(msg, want) {
+				ad.logApp(adoptApp, "addons-"+t2)
+				t.Fatalf("%s = %v, want FAILED \"adopt stopped: ...%s...\"", what, op, want)
+			}
+			if u, r, _ := deploy(); u != uid || r != 1 {
+				t.Fatalf("after %s the Deployment is uid %s with %d replicas, want uid %s with 1", what, u, r, uid)
+			}
+			if autoSync(adoptApp) {
+				t.Fatalf("%s has auto-sync on after %s", adoptApp, what)
+			}
+			if row, _ := c.must(200, "GET", inst, nil); row["management_mode"] != "IMPORTED" {
+				t.Fatalf("row after %s = %v", what, row)
+			}
+		}
+
+		c.must(201, "POST", inst+":import", map[string]any{"addon": "podinfo", "version": env["E2E_CHART_OLD"], "namespace": legacyNS,
+			"release_name": release, "values": map[string]any{"replicaCount": 2}})
+		if row, _ := c.must(200, "GET", inst, nil); row["management_mode"] != "IMPORTED" || row["release_name"] != release {
+			t.Fatalf("imported row = %v", row)
+		}
+		// The objects still carry the tracking-id of legacy-podinfo, so ArgoCD
+		// reports a SharedResourceWarning. With no list, that stops the adopt.
+		stoppedBy(adopt(nil, 6*time.Minute), "Deployment/legacy-podinfo is part of applications argocd/"+adoptApp+" and "+legacyApp, "adopt with no previous_applications")
+		// With legacy-podinfo listed the warning is accounted for, and the
+		// values that do not match what runs stop it.
+		stoppedBy(adopt(withPrev, 6*time.Minute), "Deployment/legacy/legacy-podinfo: spec.replicas", "adopt with other values")
+
+		// Fix the values to match and adopt again: a clean adopt.
+		imp(1, 200, "If-Match", c.etag(inst))
+		op := adopt(withPrev, 6*time.Minute)
+		if op["state"] != "SUCCEEDED" || op["message"] != "adopted" {
+			ad.logApp(adoptApp, "addons-"+t2)
+			t.Fatalf("adopt with the running values = %v, want SUCCEEDED \"adopted\"", op)
+		}
+		if row, _ := c.must(200, "GET", inst, nil); row["management_mode"] != "MANAGED" {
+			t.Fatalf("row after the adopt = %v", row)
+		}
+		if !autoSync(adoptApp) {
+			t.Fatalf("%s has auto-sync off after the adopt", adoptApp)
+		}
+		// The rename changes only ArgoCD's tracking metadata: ArgoCD syncs
+		// the same Deployment, it does not create a new one.
+		waitFor(t, 3*time.Minute, adoptApp+" READY", func() bool {
+			row, _ := c.must(200, "GET", inst, nil)
+			return row["state"] == "READY"
+		})
+		// The first auto-sync rewrites the tracking-id on the same object.
+		waitFor(t, 3*time.Minute, "the Deployment tracking-id to name "+adoptApp, func() bool {
+			_, _, ann := deploy()
+			return strings.HasPrefix(ann["argocd.argoproj.io/tracking-id"], adoptApp+":")
+		})
+		u, r, ann := deploy()
+		t.Logf("adopted Deployment uid %s, replicas %d, tracking-id %q", u, r, ann["argocd.argoproj.io/tracking-id"])
+		if u != uid || r != 1 {
+			ad.logApp(adoptApp, "addons-"+t2)
+			t.Fatalf("after the adopt the Deployment is uid %s with %d replicas, want uid %s with 1", u, r, uid)
+		}
+	})
+	ok = ok && t.Run("TestE2EOrphanReported", func(t *testing.T) {
+		use(t)
+		stray := t1 + "-stray"
+		app := map[string]any{
+			"metadata": map[string]any{"name": stray, "namespace": "argocd"},
+			"spec": map[string]any{
+				"project":     "addons-" + t1,
+				"destination": map[string]any{"name": t1, "namespace": "rm-e2e-stray"},
+				"source":      map[string]any{"repoURL": env["E2E_CHART_REPO"], "chart": env["E2E_CHART_NAME"], "targetRevision": env["E2E_CHART_OLD"]},
+			},
+		}
+		if code, raw := ad.send("POST", "/api/v1/applications", app); code != 200 {
+			t.Fatalf("create %s = %d: %s", stray, code, raw)
+		}
+		listed := func() map[string]any {
+			m, _ := c.must(200, "GET", "/v1/orphans?cluster="+t1, nil)
+			items, _ := m["items"].([]any)
+			for _, it := range items {
+				if o, _ := it.(map[string]any); o["name"] == stray {
+					return o
+				}
+			}
+			return nil
+		}
+		waitFor(t, time.Minute, stray+" in /v1/orphans", func() bool { return listed() != nil })
+		if o := listed(); o["argocd_instance"] != "a1" || o["cluster"] != t1 || o["project"] != "addons-"+t1 {
+			t.Fatalf("orphan = %v", o)
+		}
+		// Only a report: nothing deletes it.
+		time.Sleep(15 * time.Second)
+		if ad.app(stray) == nil {
+			t.Fatalf("Application %s was deleted; an orphan is only reported", stray)
+		}
+		if code, raw := ad.do("DELETE", "/api/v1/applications/"+stray); code != 200 {
+			t.Fatalf("delete %s = %d: %s", stray, code, raw)
+		}
+		waitFor(t, 2*time.Minute, stray+" gone from ArgoCD", func() bool { return ad.app(stray) == nil })
+		waitFor(t, time.Minute, stray+" gone from /v1/orphans", func() bool { return listed() == nil })
 	})
 	ok = ok && t.Run("TestE2EDrainAndOffboard", func(t *testing.T) {
 		use(t)
