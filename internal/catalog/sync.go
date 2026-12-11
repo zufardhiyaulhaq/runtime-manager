@@ -60,7 +60,8 @@ func (s *Syncer) Has(name string) bool {
 //
 // A failed fetch changes no catalog row: the status gets the error and keeps
 // the revision, the time of the last success and the addon errors of the
-// last good sync. When the last sync had no error of any kind, the source is
+// last good sync. A snapshot with no addons/<addon>/ folder at all counts as
+// a failed fetch. When the last sync had no error of any kind, the source is
 // asked only for what changed since its revision; otherwise it is read in
 // full, so a skipped addon is tried again. A good sync sets the errors to
 // this sync's addon errors. A catalog.sync_failed event is written only when
@@ -93,6 +94,15 @@ func (s *Syncer) Sync(ctx context.Context, name string) error {
 		return s.finish(ctx, prev, store.SyncStatus{Revision: snap.Revision, Errors: prev.Errors, LastAttemptAt: &now, LastSuccessAt: &now})
 	}
 	parsed, bad := Parse(snap)
+	if len(parsed) == 0 && len(bad) == 0 {
+		// Files but no addon folder: most likely a wrong path, or a commit
+		// that moved the folder. Applying it would mark every version
+		// missing and delete every overlay, so it counts as a failed fetch
+		// and nothing changes.
+		msg := "no addons/<addon>/ folder under the source path"
+		failed := fmt.Errorf("catalog source %s: %s", name, msg)
+		return errors.Join(failed, s.finish(ctx, prev, store.SyncStatus{Error: msg, Errors: prev.Errors, LastAttemptAt: &now}))
+	}
 	for n, e := range bad {
 		parsed[n] = AddonFiles{Err: e}
 	}

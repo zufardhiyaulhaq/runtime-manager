@@ -597,3 +597,43 @@ func TestStatusesListEveryConfiguredSource(t *testing.T) {
 		t.Errorf("names = %v", names)
 	}
 }
+
+// A snapshot with files but no addons/<addon>/ folder (a wrong path, or a
+// commit that moved the folder) is a failed fetch: nothing is retired.
+func TestNoAddonsFolderChangesNothing(t *testing.T) {
+	e := newSyncEnv(t)
+	bad := merge(folder("web", "", map[string]string{"1.0.0": "default"}, "prod"), map[string]string{"addons/bad/addon.yaml": "foo: 1\n"})
+	e.src.set("r1", bad)
+	e.sync()
+	good := e.status()
+	a, v := e.addon("web"), e.version("web", "1.0.0")
+	prod, _ := e.st.GetOverlay(bg, "web", "prod")
+
+	for _, files := range []map[string]string{
+		{"README.md": "# the catalog moved\n"},
+		{"catalog/addons/web/addon.yaml": "target_namespace: web\n", "addons/notes.txt": "not a folder"},
+	} {
+		e.src.set("r2", files)
+		e.now = e.now.Add(time.Minute)
+		err := e.sy.Sync(bg, "git1")
+		if err == nil || !strings.Contains(err.Error(), "no addons/") {
+			t.Fatalf("err = %v, want a failed fetch", err)
+		}
+		if got := e.addon("web"); got.RV != a.RV {
+			t.Error("addon changed")
+		}
+		if got := e.version("web", "1.0.0"); got.RV != v.RV || got.Status != "default" {
+			t.Errorf("version = %+v; it must not become missing", got)
+		}
+		if o, err := e.st.GetOverlay(bg, "web", "prod"); err != nil || o.RV != prod.RV {
+			t.Errorf("overlay prod: %+v, %v; it must not be deleted", o, err)
+		}
+		st := e.status()
+		if !strings.Contains(st.Error, "no addons/") || st.Revision != "r1" || !st.LastSuccessAt.Equal(*good.LastSuccessAt) || st.Errors["bad"] == "" {
+			t.Errorf("status = %+v; want the error, the last good revision and the kept addon errors", st)
+		}
+	}
+	if n := e.count(`SELECT count(*) FROM audit_log WHERE actor = 'catalog:git1'`); n != 1 {
+		t.Errorf("audit rows = %d, want 1 (the first sync only)", n)
+	}
+}

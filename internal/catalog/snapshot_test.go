@@ -1,6 +1,7 @@
 package catalog_test
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -80,6 +81,17 @@ func TestParseKeepsDateStrings(t *testing.T) {
 	}
 }
 
+// aliasBomb is a "billion laughs" alias tree: 10 levels of 10 aliases each
+// would expand to 10^10 values.
+var aliasBomb = func() string {
+	b := "values:\n  l0: &l0 [x, x, x, x, x, x, x, x, x, x]\n"
+	for i := 1; i <= 10; i++ {
+		p := fmt.Sprintf("*l%d", i-1)
+		b += fmt.Sprintf("  l%d: &l%d [%s, %s, %s, %s, %s, %s, %s, %s, %s, %s]\n", i, i, p, p, p, p, p, p, p, p, p, p)
+	}
+	return b
+}()
+
 // Every rule of D8 fails only the addon whose folder breaks it.
 func TestParseErrorsAreLocal(t *testing.T) {
 	const okVersion = "artifact: {repo_url: \"https://charts.example.com\", chart: bad, target_revision: 1.0.0}\n"
@@ -113,6 +125,9 @@ func TestParseErrorsAreLocal(t *testing.T) {
 		"bad overlay name":   {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\n", "addons/bad/overlays/Prod.yaml": "selector: env=prod\n"}, "overlay name"},
 		"wrong field type":   {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\nallow_freeform_values: maybe\n"}, "allow_freeform_values"},
 		"uninstall policy":   {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\nuninstall_policy: [x]\n"}, "uninstall_policy"},
+		"alias cycle":        {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\n", "addons/bad/overlays/o.yaml": "values: {a: &x [*x]}\n"}, "YAML anchors and aliases are not allowed"},
+		"alias bomb":         {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\n", "addons/bad/overlays/o.yaml": aliasBomb}, "YAML anchors and aliases are not allowed"},
+		"anchor only":        {map[string]string{"addons/bad/addon.yaml": "target_namespace: &ns bad\n"}, "YAML anchors and aliases are not allowed"},
 		"no version in name": {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\n", "addons/bad/versions/.yaml": okVersion}, "unknown file"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -214,7 +214,7 @@ A version may use status `available`, `default`, `deprecated` or `blocked`. `mis
 
 Each addon is applied on its own, all or nothing:
 
-- **A broken addon folder** keeps its last good state, and its error shows in `errors` of the source status. A broken folder has any of: bad YAML, an unknown field, an unknown file (for example `notes.txt` or `x.yml`), a name that does not match the path, status `missing`, 2 default versions, no `addon.yaml`, or a value the API would refuse with `422`. The other addons still apply.
+- **A broken addon folder** keeps its last good state, and its error shows in `errors` of the source status. A broken folder has any of: bad YAML, a YAML anchor or alias (`&x`, `*x`), an unknown field, an unknown file (for example `notes.txt` or `x.yml`), a name that does not match the path, status `missing`, 2 default versions, no `addon.yaml`, or a value the API would refuse with `422`. The other addons still apply.
 - **An addon that the API or another source owns** is skipped, and its error says `owned by <owner>`.
 - **Present files** are written when they differ from the database. A file that did not change is not written again, so its ETag stays.
 - **A version that is gone from git** becomes `missing`. Its row stays, so running instances keep working and render as before. A `missing` version takes no new installs. When the file comes back, the version gets its status from the file again.
@@ -235,7 +235,7 @@ POST https://<runtime-manager>/v1/catalog-sources/<source>:sync
 
 It needs no token and ignores the body: the content always comes from git. It answers `202`, or `404` for an unknown source. The leader runs at most one sync of a source every 10 seconds; calls in between merge into one sync at the end of the 10 seconds.
 
-A failed fetch changes no catalog row. An empty or missing catalog folder (or branch) is a failed fetch too, so a wrong `path` cannot mark the whole catalog `missing`: the last good state stays. `GET /v1/catalog-sources` shows each source with `type`, `revision` (the last one applied), `last_attempt_at`, `last_success_at`, `error` (empty after a good sync) and `errors` (per addon). A failed fetch keeps `errors` from the last good sync. A `catalog.sync_failed` event is written when the error or the addon errors change and something fails, not on every attempt.
+A failed fetch changes no catalog row. An empty or missing catalog folder (or branch) is a failed fetch too, and so is a folder that has files but no `addons/<addon>/` folder (error `no addons/<addon>/ folder under the source path`). So a wrong `path`, or a commit that moves the folder, cannot mark the whole catalog `missing` or delete its overlays: the last good state stays. `GET /v1/catalog-sources` shows each source with `type`, `revision` (the last one applied), `last_attempt_at`, `last_success_at`, `error` (empty after a good sync) and `errors` (per addon). A failed fetch keeps `errors` from the last good sync. A `catalog.sync_failed` event is written when the error or the addon errors change and something fails, not on every attempt.
 
 ## Events
 

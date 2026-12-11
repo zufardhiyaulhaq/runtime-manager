@@ -99,7 +99,7 @@ func Parse(snap adapter.CatalogSnapshot) (parsed map[string]AddonFiles, errs map
 	}
 	parsed, errs = map[string]AddonFiles{}, map[string]error{}
 	for name, fo := range folders {
-		af, problems := parseFolder(name, fo.files)
+		af, problems := parseFolderSafe(name, fo.files)
 		if len(problems) > 0 {
 			errs[name] = errors.New(strings.Join(problems, "; "))
 			continue
@@ -107,6 +107,17 @@ func Parse(snap adapter.CatalogSnapshot) (parsed map[string]AddonFiles, errs map
 		parsed[name] = af
 	}
 	return parsed, errs
+}
+
+// parseFolderSafe runs parseFolder and turns a panic into an error of this
+// addon only, so a hostile file can never stop the process.
+func parseFolderSafe(addon string, files map[string][]byte) (af AddonFiles, problems []string) {
+	defer func() {
+		if r := recover(); r != nil {
+			af, problems = AddonFiles{}, []string{fmt.Sprintf("addons/%s: the files could not be read: %v", addon, r)}
+		}
+	}()
+	return parseFolder(addon, files)
 }
 
 // parseFolder parses one addon folder. files maps the path inside the folder
@@ -252,17 +263,23 @@ func decodeYAML(data []byte, v any) error {
 	return jd.Decode(v)
 }
 
+// errAlias refuses YAML anchors and aliases. An API body is JSON and has
+// none. An alias can point to itself or grow very large when expanded, so
+// it is never followed.
+var errAlias = errors.New("YAML anchors and aliases are not allowed")
+
 // jsonValue turns a YAML node into the value encoding/json would give for
 // the same document.
 func jsonValue(n *yaml.Node) (any, error) {
+	if n.Anchor != "" || n.Kind == yaml.AliasNode {
+		return nil, fmt.Errorf("line %d: %w", n.Line, errAlias)
+	}
 	switch n.Kind {
 	case yaml.DocumentNode:
 		if len(n.Content) == 0 {
 			return nil, nil
 		}
 		return jsonValue(n.Content[0])
-	case yaml.AliasNode:
-		return jsonValue(n.Alias)
 	case yaml.MappingNode:
 		m := make(map[string]any, len(n.Content)/2)
 		for i := 0; i+1 < len(n.Content); i += 2 {
