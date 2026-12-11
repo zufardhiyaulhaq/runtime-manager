@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,19 +66,25 @@ func TestResetDeleteBreaker(t *testing.T) {
 	}
 }
 
+// cascadeAddons creates addons with one default version each.
+func (h *harness) cascadeAddons(names ...string) {
+	h.t.Helper()
+	for _, n := range names {
+		if r := h.do("POST", "/v1/addons", map[string]any{"name": n, "target_namespace": n}); r.Code != 201 {
+			h.t.Fatalf("addon %s: %d %s", n, r.Code, r.Body)
+		}
+		art := map[string]any{"repo_url": "https://charts.example.com", "chart": n, "target_revision": "1.0.0"}
+		if r := h.do("POST", "/v1/addons/"+n+"/versions", map[string]any{"version": "1.0.0", "artifact": art, "status": "default"}); r.Code != 201 {
+			h.t.Fatalf("version %s: %d %s", n, r.Code, r.Body)
+		}
+	}
+}
+
 func TestBreakerTripsMidOffboardThenResumes(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
 	names := []string{"d1", "d2", "d3", "d4", "d5"}
-	for _, n := range names {
-		if r := h.do("POST", "/v1/addons", map[string]any{"name": n, "target_namespace": n}); r.Code != 201 {
-			t.Fatalf("addon %s: %d %s", n, r.Code, r.Body)
-		}
-		art := map[string]any{"repo_url": "https://charts.example.com", "chart": n, "target_revision": "1.0.0"}
-		if r := h.do("POST", "/v1/addons/"+n+"/versions", map[string]any{"version": "1.0.0", "artifact": art, "status": "default"}); r.Code != 201 {
-			t.Fatalf("version %s: %d %s", n, r.Code, r.Body)
-		}
-	}
+	h.cascadeAddons(names...)
 	h.startReconciler(config.Reconcile{MaxCascadeDeletesPerMinute: 3})
 	for _, n := range names {
 		h.install(n, true)
@@ -113,4 +120,60 @@ func TestBreakerTripsMidOffboardThenResumes(t *testing.T) {
 			t.Errorf("%s deleted %d times", name, n)
 		}
 	}
+}
+
+// TestSlowDeleteNotCountedAgain: on ArgoCD a cascade delete keeps the
+// Application, with a deletionTimestamp, until its finalizer is done. Such an
+// Application gets no second delete, so a breaker reset does not count it
+// again and the breaker does not trip a second time.
+func TestSlowDeleteNotCountedAgain(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	names := []string{"d1", "d2", "d3", "d4", "d5"}
+	h.cascadeAddons(names...)
+	h.argo.SlowCascadeDelete()
+	h.startReconciler(config.Reconcile{MaxCascadeDeletesPerMinute: 3})
+	for _, n := range names {
+		h.install(n, true)
+	}
+	id := h.offboardOp(h.offboard("c1", "uninstall"))
+	eventually(t, 5*time.Second, "breaker message", func() bool { return h.op(id).Message == breakerMsg })
+	time.Sleep(300 * time.Millisecond) // more passes send nothing
+	if d := h.argo.Deletes(); len(d) != 3 {
+		t.Fatalf("deletes before the reset = %+v, want 3", d)
+	}
+	deleting := 0
+	for _, a := range h.argo.Apps() {
+		if a.Metadata.DeletionTimestamp != nil {
+			deleting++
+		}
+	}
+	if deleting != 3 {
+		t.Fatalf("applications being deleted = %d, want 3", deleting)
+	}
+	if r := h.do("POST", "/v1/argocd-instances/a1:reset-delete-breaker", nil); r.Code != 200 {
+		t.Fatalf("reset: %d %s", r.Code, r.Body)
+	}
+	eventually(t, 5*time.Second, "5 deletes", func() bool { return len(h.argo.Deletes()) >= 5 })
+	time.Sleep(400 * time.Millisecond) // more passes send nothing
+	if a, _ := h.store.GetArgoCDInstance(context.Background(), "a1"); a.DeleteBreakerTrippedAt != nil {
+		t.Errorf("breaker tripped again: %s", a.DeleteBreakerMessage)
+	}
+	if o := h.op(id); o.State != store.OpRunning || o.Message == breakerMsg {
+		t.Errorf("offboard = %s %q, want RUNNING and not tripped", o.State, o.Message)
+	} else if !strings.Contains(o.Message, "waiting for ArgoCD to finish deleting") {
+		t.Errorf("offboard message = %q, want a wait for the deletes", o.Message)
+	}
+	seen := map[string]int{}
+	for _, d := range h.argo.Deletes() {
+		seen[d.Name]++
+	}
+	for _, n := range names {
+		if seen["c1-"+n] != 1 {
+			t.Errorf("c1-%s deleted %d times, want once", n, seen["c1-"+n])
+		}
+	}
+	h.argo.FinishDeletes()
+	h.waitOp(id, store.OpSucceeded)
+	h.checkOffboarded("c1")
 }

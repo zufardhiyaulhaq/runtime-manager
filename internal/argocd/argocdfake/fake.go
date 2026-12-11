@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
@@ -48,6 +49,9 @@ type Server struct {
 	forbidMissing    bool
 	goneBeforeDelete map[string]bool
 	holdCreate       *hold
+	// slowDelete makes a cascade delete keep the application with a
+	// deletionTimestamp, like ArgoCD while its finalizer runs.
+	slowDelete bool
 }
 
 // hold is a held cluster create: in is closed when it arrived, out releases
@@ -248,6 +252,32 @@ func (s *Server) RemoveApp(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.apps, name)
+}
+
+// SlowCascadeDelete makes every cascade delete that follows keep the
+// application with a deletionTimestamp, as ArgoCD does while its finalizer
+// deletes the objects. A delete is still recorded in Deletes(). The test ends
+// the delete with FinishDeletes or RemoveApp.
+func (s *Server) SlowCascadeDelete() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.slowDelete = true
+}
+
+// FinishDeletes removes every application that has a deletionTimestamp, as
+// ArgoCD does when the finalizer is done. It returns their names.
+func (s *Server) FinishDeletes() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for name, a := range s.apps {
+		if a.Metadata.DeletionTimestamp != nil {
+			delete(s.apps, name)
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (s *Server) Apps() map[string]api.Application {
@@ -543,8 +573,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == http.MethodDelete {
-			delete(s.apps, name)
-			s.deletes = append(s.deletes, Delete{Name: name, Cascade: r.URL.Query().Get("cascade") != "false"})
+			cascade := r.URL.Query().Get("cascade") != "false"
+			s.deletes = append(s.deletes, Delete{Name: name, Cascade: cascade})
+			if s.slowDelete && cascade {
+				if a.Metadata.DeletionTimestamp == nil {
+					now := time.Now().UTC().Truncate(time.Second)
+					a.Metadata.DeletionTimestamp = &now
+					s.apps[name] = a
+				}
+			} else {
+				delete(s.apps, name)
+			}
 			writeJSON(w, 200, map[string]any{})
 			return
 		}

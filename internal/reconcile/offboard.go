@@ -24,6 +24,7 @@ import (
 // the first step that is not done:
 //  1. delete the instance Applications (orphan: all at once, without cascade;
 //     uninstall: dependents first, each with its addon's uninstall_policy);
+//     an Application that ArgoCD is still deleting gets no second delete;
 //  2. delete <cluster>-namespaces without cascade;
 //  3. delete the AppProject, then every cluster record with our name, by server;
 //  4. remove what the auth strategy made on the cluster, if a kubeconfig exists;
@@ -47,9 +48,15 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		return err
 	}
 	live := map[string]bool{}
+	// deleting holds the Applications that ArgoCD is still deleting: they
+	// get no second delete.
+	deleting := map[string]bool{}
 	for _, a := range apps {
 		if a.Spec.Project == project { // in case a proxy dropped the filter
 			live[a.Metadata.Name] = true
+			if beingDeleted(a) {
+				deleting[a.Metadata.Name] = true
+			}
 		}
 	}
 	list, err := m.d.Store.ClusterInstances(ctx, cl.Name)
@@ -66,14 +73,23 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		}
 	}
 	if len(present) > 0 {
-		sent, tripped, err := m.deleteApps(ctx, c, inst, cl, present, uninstall)
+		sent, tripped, err := m.deleteApps(ctx, c, inst, cl, present, deleting, uninstall)
 		if err != nil && workerWide(err) {
 			return err
 		}
 		msg := fmt.Sprintf("deleting %d Applications", len(present))
+		var wait []string
+		for _, i := range present {
+			if deleting[cl.Name+"-"+i.Instance] {
+				wait = append(wait, cl.Name+"-"+i.Instance)
+			}
+		}
 		switch {
 		case tripped:
 			msg = breakerMessage(inst.Name)
+		case sent == 0 && len(wait) > 0:
+			sort.Strings(wait)
+			msg = "waiting for ArgoCD to finish deleting " + strings.Join(wait, ", ")
 		case sent == 0 && err == nil:
 			// uninstall mode, and each one waits for another: a cycle.
 			msg = fmt.Sprintf("waiting: %d Applications each wait for a dependent to go; check depends_on for a cycle, or offboard with mode=orphan", len(present))
@@ -103,6 +119,9 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	}
 
 	// Step 2. The namespace objects carry Delete=false, so they stay either way.
+	if deleting[nsApp] {
+		return m.progress(ctx, op, "waiting for ArgoCD to finish deleting "+nsApp, "")
+	}
 	if live[nsApp] {
 		err := m.deleteApp(ctx, c, inst.Name, nsApp, inst.Namespace, project, false)
 		if err != nil && !errors.Is(err, argocd.ErrNotFound) {
@@ -165,11 +184,12 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 // deleteApps deletes the Applications of the present instances. In uninstall
 // mode an Application waits while an Application of an addon that depends on
 // its addon is still present; cascade follows the addon's uninstall_policy.
-// In orphan mode every Application goes at once, without cascade. It tries
-// every delete and returns how many it sent, whether the delete breaker held
-// back a cascade delete, and the first other error. Non-cascade deletes still
-// go while the breaker is tripped.
-func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, present []store.Instance, uninstall bool) (sent int, tripped bool, err error) {
+// In orphan mode every Application goes at once, without cascade. An
+// Application in deleting (ArgoCD is still deleting it) gets no delete. It
+// tries every other delete and returns how many it sent, whether the delete
+// breaker held back a cascade delete, and the first other error. Non-cascade
+// deletes still go while the breaker is tripped.
+func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, present []store.Instance, deleting map[string]bool, uninstall bool) (sent int, tripped bool, err error) {
 	project := onboard.ProjectName(cl.Name)
 	addons := map[string]store.Addon{}
 	if uninstall {
@@ -186,6 +206,9 @@ func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter
 	}
 	var first error
 	for _, i := range present {
+		if deleting[cl.Name+"-"+i.Instance] {
+			continue
+		}
 		cascade := false
 		if uninstall {
 			if dependentPresent(i, present, addons) {

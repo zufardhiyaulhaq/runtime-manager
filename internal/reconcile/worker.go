@@ -278,7 +278,7 @@ func (m *Manager) uninstall(ctx context.Context, c *argocd.Client, inst adapter.
 	if op == nil || op.Kind != "uninstall" {
 		return m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, store.InstanceStatus{State: store.StateDisabled, Warnings: []string{}})
 	}
-	_, err := c.GetApplication(ctx, appName, inst.Namespace, project)
+	app, err := c.GetApplication(ctx, appName, inst.Namespace, project)
 	if errors.Is(err, argocd.ErrNotFound) {
 		if err := m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, store.InstanceStatus{State: store.StateDisabled, ObservedGeneration: i.Generation, Warnings: []string{}}); err != nil {
 			return err
@@ -287,6 +287,11 @@ func (m *Manager) uninstall(ctx context.Context, c *argocd.Client, inst adapter.
 	}
 	if err != nil {
 		return err
+	}
+	if beingDeleted(app) {
+		// ArgoCD took the delete and its finalizer still runs. A second
+		// delete would add nothing, and the breaker would count it again.
+		return m.progress(ctx, op, "waiting for ArgoCD to finish deleting "+appName, "")
 	}
 	ad, err := m.d.Store.GetAddon(ctx, i.Addon)
 	if err != nil {

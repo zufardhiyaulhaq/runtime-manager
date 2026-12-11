@@ -8,6 +8,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // ErrBreakerTripped is a cascade delete that the delete breaker did not send.
@@ -153,6 +154,13 @@ func (m *Manager) deleteApp(ctx context.Context, c *argocd.Client, argocdName, n
 	}
 	m.countDelete(argocdName, true, err)
 	return err
+}
+
+// beingDeleted reports an Application that ArgoCD is still deleting: a delete
+// was accepted and its finalizer has not finished. The reconciler sends it no
+// second delete, so the breaker never counts it twice.
+func beingDeleted(a api.Application) bool {
+	return a.Metadata.DeletionTimestamp != nil
 }
 
 // countDelete counts a delete that ArgoCD accepted.

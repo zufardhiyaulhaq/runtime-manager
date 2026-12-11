@@ -226,3 +226,31 @@ func TestBreakerCountsAnApplicationOnce(t *testing.T) {
 		t.Error("row not tripped")
 	}
 }
+
+// TestUninstallSlowDeleteSentOnce: while the Application has a
+// deletionTimestamp the uninstall waits and sends no second delete, even
+// after the breaker window.
+func TestUninstallSlowDeleteSentOnce(t *testing.T) {
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
+	e := newEnv(t, config.Reconcile{MaxCascadeDeletesPerMinute: 3, OperationTimeout: time.Hour})
+	e.deps.Now = func() time.Time { return time.Unix(0, now.Load()) }
+	e.addon("a", "cascade")
+	e.put("a", nil)
+	e.argo.SlowCascadeDelete()
+	e.start()
+	waitFor(t, 5*time.Second, "application", func() bool { return len(e.argo.Apps()) == 1 })
+	ops := e.uninstallAll("a")
+	waitFor(t, 5*time.Second, "first delete", func() bool { return len(e.argo.Deletes()) == 1 })
+	time.Sleep(300 * time.Millisecond)
+	now.Add(int64(2 * time.Minute)) // past the breaker window
+	time.Sleep(300 * time.Millisecond)
+	if d := e.argo.Deletes(); len(d) != 1 {
+		t.Errorf("deletes = %+v, want 1", d)
+	}
+	if o := e.op(ops["a"].ID); o.Message != "waiting for ArgoCD to finish deleting c1-a" {
+		t.Errorf("message = %q", o.Message)
+	}
+	e.argo.FinishDeletes()
+	waitFor(t, 5*time.Second, "SUCCEEDED", func() bool { return e.op(ops["a"].ID).State == store.OpSucceeded })
+}

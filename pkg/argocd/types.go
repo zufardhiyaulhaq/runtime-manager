@@ -2,7 +2,10 @@
 // They are hand-written JSON mirrors; the argo-cd Go module is not imported.
 package argocd
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Cluster is an ArgoCD cluster record.
 type Cluster struct {
@@ -66,6 +69,10 @@ type ObjectMeta struct {
 	Labels          map[string]string `json:"labels,omitempty"`
 	Annotations     map[string]string `json:"annotations,omitempty"`
 	ResourceVersion string            `json:"resourceVersion,omitempty"`
+	// DeletionTimestamp is set while the object is being deleted. A cascade
+	// delete keeps an Application, with this set, until its finalizer has
+	// deleted the Application's objects.
+	DeletionTimestamp *time.Time `json:"deletionTimestamp,omitempty"`
 }
 
 // AppProject is an ArgoCD project.
