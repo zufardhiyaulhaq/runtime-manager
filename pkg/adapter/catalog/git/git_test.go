@@ -2,9 +2,15 @@ package git
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/pem"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/cgi"
 	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -407,5 +413,145 @@ func TestGitTokenNotInError(t *testing.T) {
 			t.Errorf("%d: basic auth = %q / %d passwords, want the token as the password", code, users, len(passwords))
 		}
 		mu.Unlock()
+	}
+}
+
+// pkt encodes one git pkt-line.
+func pkt(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+
+// TestGitServerTextNotInError checks that text a server sends in a 200
+// answer (an ERR line, a sideband error, lines that are not git) never
+// reaches the error: it may echo the token, its base64 form or a session.
+func TestGitServerTextNotInError(t *testing.T) {
+	const token = "s3cr3t-t0ken-value"
+	const session = "SESSIONSECRET"
+	const hash = "0123456789abcdef0123456789abcdef01234567"
+	advert := func(caps string) string {
+		return pkt("# service=git-upload-pack\n") + "0000" + pkt(hash+" refs/heads/main\x00"+caps+"\n") + "0000"
+	}
+	for name, c := range map[string]struct {
+		refs func(echo string) string // the body of GET info/refs
+		pack func(echo string) string // the body of POST git-upload-pack
+	}{
+		"ERR line": {refs: func(e string) string { return pkt("ERR denied, " + e + "\n") }},
+		"ERR line after the service line": {refs: func(e string) string {
+			return pkt("# service=git-upload-pack\n") + "0000" + pkt("ERR denied, "+e+"\n")
+		}},
+		"garbage pkt-line": {refs: func(e string) string {
+			return pkt("# service=git-upload-pack\n") + "0000" + pkt("garbage line "+e+"\n")
+		}},
+		"not git at all": {refs: func(e string) string { return "<html>" + e + "</html>" }},
+		"sideband error": {
+			refs: func(string) string { return advert("side-band-64k shallow") },
+			pack: func(e string) string {
+				return pkt("shallow "+hash+"\n") + "0000" + pkt("NAK\n") + pkt("\x03error "+e+"\n")
+			},
+		},
+		"garbage pack answer": {
+			refs: func(string) string { return advert("side-band-64k shallow") },
+			pack: func(e string) string { return "garbage " + e },
+		},
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			echo := "header was " + r.Header.Get("Authorization") + " session=" + session + " token=" + token
+			if r.Method == http.MethodGet {
+				w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+				_, _ = io.WriteString(w, c.refs(echo))
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+			if c.pack == nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = io.WriteString(w, c.pack(echo))
+		}))
+		ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+		s := mustNew(t, Options{URL: srv.URL + "/org/catalog.git", Token: token, CABundle: ca})
+		_, _, err := s.Fetch(context.Background(), "")
+		srv.Close()
+		if err == nil {
+			t.Errorf("%s: no error", name)
+			continue
+		}
+		t.Logf("%s: %v", name, err)
+		for _, secret := range []string{token, session, base64.StdEncoding.EncodeToString([]byte(token)),
+			base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token)), "header was"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("%s: the error holds %q: %v", name, secret, err)
+			}
+		}
+	}
+}
+
+// countingServer serves a repository over https with git http-backend and
+// counts the requests by kind.
+type countingServer struct {
+	mu          sync.Mutex
+	lists, pack int
+}
+
+func newGitHTTPServer(t *testing.T, root string) (*httptest.Server, *countingServer, []byte) {
+	t.Helper()
+	execPath, err := exec.Command("git", "--exec-path").Output()
+	if err != nil {
+		t.Skipf("git is not installed: %v", err)
+	}
+	backend := &cgi.Handler{
+		Path: filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend"),
+		Env:  []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"},
+	}
+	cs := &countingServer{}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cs.mu.Lock()
+		if strings.HasSuffix(r.URL.Path, "/info/refs") {
+			cs.lists++
+		} else if strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
+			cs.pack++
+		}
+		cs.mu.Unlock()
+		backend.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, cs, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+}
+
+func (c *countingServer) counts() (int, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lists, c.pack
+}
+
+// TestGitKeepsNoState checks that a Fetch keeps nothing: each changed Fetch
+// downloads again into new storage, and a Fetch with the current revision
+// only lists the refs.
+func TestGitKeepsNoState(t *testing.T) {
+	r := newTestRepo(t)
+	rev := r.commit("main", map[string]entry{"a.yaml": file("1")}, true)
+	srv, cs, ca := newGitHTTPServer(t, filepath.Dir(r.dir))
+	s := mustNew(t, Options{URL: srv.URL + "/" + filepath.Base(r.dir), CABundle: ca})
+
+	for i := 1; i <= 2; i++ {
+		snap, changed, err := s.Fetch(context.Background(), "")
+		if err != nil || !changed || snap.Revision != rev || !sameMap(paths(snap.Files), map[string]string{"a.yaml": "1"}) {
+			t.Fatalf("fetch %d: %+v, %v, %v", i, snap, changed, err)
+		}
+		if _, pack := cs.counts(); pack != i {
+			t.Errorf("after fetch %d: %d pack downloads, want %d (nothing may be kept between fetches)", i, pack, i)
+		}
+	}
+	lists, pack := cs.counts()
+	snap, changed, err := s.Fetch(context.Background(), rev)
+	if err != nil || changed || snap.Files != nil || snap.Revision != rev {
+		t.Fatalf("unchanged fetch: %+v, %v, %v", snap, changed, err)
+	}
+	if l, p := cs.counts(); l != lists+1 || p != pack {
+		t.Errorf("unchanged fetch made %d ref lists and %d pack downloads, want 1 and 0", l-lists, p-pack)
+	}
+	// A force push is read like any other change.
+	rev2 := r.commit("main", map[string]entry{"b.yaml": file("2")}, false)
+	snap, changed, err = s.Fetch(context.Background(), rev)
+	if err != nil || !changed || snap.Revision != rev2 || !sameMap(paths(snap.Files), map[string]string{"b.yaml": "2"}) {
+		t.Errorf("fetch after a force push: %+v, %v, %v", snap, changed, err)
 	}
 }

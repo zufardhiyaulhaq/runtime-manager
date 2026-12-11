@@ -1,11 +1,14 @@
 // Package git is the built-in catalog source. It reads the files under one
 // folder of one branch of a git repository.
 //
-// The repository is kept in memory, never on disk. The first Fetch gets only
+// Nothing is kept between fetches and nothing is written to disk. Each Fetch
+// first lists the refs of the remote. When the head of the branch equals
+// since, it stops there and downloads nothing. Otherwise it downloads only
 // the head commit of the branch (a single-branch, depth-1 fetch, like a
-// shallow clone without a checkout). A later Fetch gets the new head the same
-// way, so a force-pushed branch works too. Each Fetch returns every regular
-// file under the folder. Symlinks and submodules are skipped, not followed.
+// shallow clone without a checkout) into new in-memory storage, reads the
+// files and drops the storage. A force-pushed branch works like any other
+// change. Each Fetch returns every regular file under the folder. Symlinks
+// and submodules are skipped, not followed.
 //
 // URLs are https:// or file:// only. An https token is sent as the basic-auth
 // password; it is never put in the URL, and a URL with a user or password in
@@ -20,19 +23,23 @@ package git
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	gogit "github.com/go-git/go-git/v5"
 	gitconfig "github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/pktline"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/go-git/go-git/v5/storage/memory"
@@ -43,8 +50,10 @@ import (
 // Timeout is the limit of one Fetch, the network part and the read together.
 const Timeout = time.Minute
 
-// The limits of one snapshot. Over a limit, Fetch fails: a very large
-// repository must not use up the memory. Tests change them.
+// The limits of one snapshot: the files Fetch returns. Over a limit, Fetch
+// fails. They do not limit the download: the fetch gets the whole tree of
+// the head commit, not only the path, into memory before the files are
+// counted, and that memory is freed when Fetch returns. Tests change them.
 var (
 	maxFiles       = 10000
 	maxBytes int64 = 32 << 20
@@ -72,16 +81,16 @@ type Options struct {
 	CABundle []byte
 }
 
-// Source reads catalog files from one branch of a git repository.
+// Source reads catalog files from one branch of a git repository. It keeps
+// no state between fetches, so Fetch is safe to call from more than one
+// goroutine at a time.
 type Source struct {
 	o         Options
 	https     bool
 	url       string // safe to show: it has no user or password
+	branchRef plumbing.ReferenceName
 	remoteRef plumbing.ReferenceName
 	auth      transport.AuthMethod
-
-	mu   sync.Mutex
-	repo *gogit.Repository
 }
 
 // New checks the options and makes a source. It does not reach the
@@ -125,6 +134,7 @@ func New(o Options) (*Source, error) {
 		o:         o,
 		https:     u.Scheme == "https",
 		url:       u.String(),
+		branchRef: plumbing.NewBranchReferenceName(o.Branch),
 		remoteRef: plumbing.NewRemoteReferenceName("origin", o.Branch),
 	}
 	if o.Token != "" {
@@ -151,27 +161,48 @@ func CleanPath(p string) (string, error) {
 // Name is the configured name.
 func (s *Source) Name() string { return s.o.Name }
 
-// Fetch gets the head of the branch. When it equals since, it returns
-// changed == false and no files. Otherwise it returns every regular file
+// Fetch lists the refs of the remote. When the head of the branch equals
+// since, it returns changed == false and no files, and downloads nothing.
+// Otherwise it downloads the head commit and returns every regular file
 // under the path.
 func (s *Source) Fetch(ctx context.Context, since string) (adapter.CatalogSnapshot, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return adapter.CatalogSnapshot{}, false, s.errorf("fetch: %w", err)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 
-	repo := s.repo
-	if repo == nil {
-		var err error
-		if repo, err = s.newRepo(); err != nil {
-			return adapter.CatalogSnapshot{}, false, err
+	// 1. List the refs, into storage that is thrown away.
+	remote := gogit.NewRemote(memory.NewStorage(), &gitconfig.RemoteConfig{Name: "origin", URLs: []string{s.o.URL}})
+	refs, err := remote.ListContext(ctx, &gogit.ListOptions{Auth: s.auth, CABundle: s.o.CABundle})
+	if err != nil {
+		return adapter.CatalogSnapshot{}, false, s.remoteError(ctx, "list refs", err)
+	}
+	var head plumbing.Hash
+	for _, r := range refs {
+		if r.Name() == s.branchRef && r.Type() == plumbing.HashReference {
+			head = r.Hash()
 		}
 	}
-	spec := gitconfig.RefSpec(fmt.Sprintf("+%s:%s", plumbing.NewBranchReferenceName(s.o.Branch), s.remoteRef))
-	err := repo.FetchContext(ctx, &gogit.FetchOptions{
+	if head.IsZero() {
+		return adapter.CatalogSnapshot{}, false, s.errorf("branch %q not found", s.o.Branch)
+	}
+	if head.String() == since {
+		return adapter.CatalogSnapshot{Revision: since}, false, nil
+	}
+
+	// 2. Download the head commit into new storage. The files come from the
+	// ref this fetch got, not from the list, so a push between the 2 calls
+	// does no harm.
+	repo, err := gogit.Init(memory.NewStorage(), nil)
+	if err != nil {
+		return adapter.CatalogSnapshot{}, false, s.errorf("init: %v", err)
+	}
+	if _, err := repo.CreateRemote(&gitconfig.RemoteConfig{Name: "origin", URLs: []string{s.o.URL}}); err != nil {
+		return adapter.CatalogSnapshot{}, false, s.errorf("init: %v", err)
+	}
+	spec := gitconfig.RefSpec(fmt.Sprintf("+%s:%s", s.branchRef, s.remoteRef))
+	err = repo.FetchContext(ctx, &gogit.FetchOptions{
 		RemoteName: "origin",
 		RefSpecs:   []gitconfig.RefSpec{spec},
 		Depth:      1,
@@ -180,12 +211,9 @@ func (s *Source) Fetch(ctx context.Context, since string) (adapter.CatalogSnapsh
 		Auth:       s.auth,
 		CABundle:   s.o.CABundle,
 	})
-	if err != nil && !errors.Is(err, gogit.NoErrAlreadyUpToDate) {
-		return adapter.CatalogSnapshot{}, false, s.fetchError(ctx, err)
+	if err != nil {
+		return adapter.CatalogSnapshot{}, false, s.remoteError(ctx, "fetch", err)
 	}
-	// Keep the repository only after a good fetch, so a failed first fetch
-	// leaves nothing half done.
-	s.repo = repo
 	ref, err := repo.Storer.Reference(s.remoteRef)
 	if err != nil {
 		return adapter.CatalogSnapshot{}, false, s.errorf("branch %q not found", s.o.Branch)
@@ -199,18 +227,6 @@ func (s *Source) Fetch(ctx context.Context, since string) (adapter.CatalogSnapsh
 		return adapter.CatalogSnapshot{}, false, err
 	}
 	return adapter.CatalogSnapshot{Revision: rev, Files: files}, true, nil
-}
-
-// newRepo makes an empty in-memory repository with the remote "origin".
-func (s *Source) newRepo() (*gogit.Repository, error) {
-	repo, err := gogit.Init(memory.NewStorage(), nil)
-	if err != nil {
-		return nil, s.errorf("init: %v", err)
-	}
-	if _, err := repo.CreateRemote(&gitconfig.RemoteConfig{Name: "origin", URLs: []string{s.o.URL}}); err != nil {
-		return nil, s.errorf("init: %v", err)
-	}
-	return repo, nil
 }
 
 // read returns the regular files under the path of commit h.
@@ -317,12 +333,14 @@ func (s *Source) errorf(format string, a ...any) error {
 	return fmt.Errorf("catalog git %q: %w", s.o.Name, fmt.Errorf(format, a...))
 }
 
-// fetchError turns a go-git fetch error into one that holds no token and no
-// body of an answer: go-git puts the body of a 401, 403 or 404 in its error,
-// and a server may echo the token there.
-func (s *Source) fetchError(ctx context.Context, err error) error {
+// remoteError turns a go-git error from the list or fetch step into one
+// with fixed text. It never holds text the server sent: go-git puts the body
+// of a 401, 403 or 404, an ERR line, a sideband error message and lines it
+// could not parse into its errors, and a server may echo the token, its
+// base64 form or a session there. step is "list refs" or "fetch".
+func (s *Source) remoteError(ctx context.Context, step string, err error) error {
 	if cerr := ctx.Err(); cerr != nil {
-		return s.errorf("fetch %s: %w", s.url, cerr)
+		return s.errorf("%s %s: %w", step, s.url, cerr)
 	}
 	code := func(c int) string {
 		if s.https {
@@ -330,9 +348,26 @@ func (s *Source) fetchError(ctx context.Context, err error) error {
 		}
 		return ""
 	}
-	var msg string
-	var unexpected *plumbing.UnexpectedError
-	var status *githttp.Err
+	// plumbing.UnexpectedError has no Unwrap; look inside it by hand.
+	for i := 0; i < 8; i++ {
+		var unexpected *plumbing.UnexpectedError
+		if !errors.As(err, &unexpected) {
+			break
+		}
+		err = unexpected.Err
+	}
+	var (
+		msg        string
+		status     *githttp.Err
+		errLine    *pktline.ErrorLine
+		badData    *packp.ErrUnexpectedData
+		opErr      *net.OpError
+		dnsErr     *net.DNSError
+		unknownCA  x509.UnknownAuthorityError
+		badCert    x509.CertificateInvalidError
+		badHost    x509.HostnameError
+		verifyCert *tls.CertificateVerificationError
+	)
 	switch {
 	case errors.Is(err, transport.ErrAuthenticationRequired):
 		msg = "authentication required" + code(401)
@@ -346,16 +381,30 @@ func (s *Source) fetchError(ctx context.Context, err error) error {
 		msg = fmt.Sprintf("branch %q not found", s.o.Branch)
 	case errors.As(err, &status):
 		msg = fmt.Sprintf("the server answered %d", status.StatusCode())
-	case errors.As(err, &unexpected) && errors.As(unexpected.Err, &status):
-		msg = fmt.Sprintf("the server answered %d", status.StatusCode())
+	case errors.As(err, &errLine):
+		msg = "the server sent an error"
+	case errors.As(err, &badData):
+		msg = "the server answer is not a git answer"
+	case errors.As(err, &unknownCA), errors.As(err, &badCert), errors.As(err, &badHost), errors.As(err, &verifyCert):
+		msg = "the TLS certificate of the server is not trusted"
+	case errors.As(err, &dnsErr):
+		msg = "cannot find the host"
+	case errors.As(err, &opErr):
+		msg = fmt.Sprintf("cannot reach the server (%s)", opErr.Op)
 	default:
-		msg = err.Error()
-		if s.o.Token != "" {
-			msg = strings.ReplaceAll(msg, s.o.Token, "<redacted>")
-		}
-		if len(msg) > 300 {
-			msg = msg[:300] + "..."
-		}
+		msg = fmt.Sprintf("failed (%T)", innermost(err))
 	}
-	return s.errorf("fetch %s: %s", s.url, msg)
+	return s.errorf("%s %s: %s", step, s.url, msg)
+}
+
+// innermost is the last error in the Unwrap chain of err.
+func innermost(err error) error {
+	for i := 0; i < 32; i++ {
+		next := errors.Unwrap(err)
+		if next == nil {
+			break
+		}
+		err = next
+	}
+	return err
 }
