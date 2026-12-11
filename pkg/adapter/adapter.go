@@ -301,3 +301,30 @@ type ClusterInventory interface {
 	Get(ctx context.Context, name string) (InventoryCluster, error)
 	List(ctx context.Context) ([]InventoryCluster, error)
 }
+
+// CatalogFile is one file of a catalog source. Path is relative to the
+// source's root and uses "/" between parts. Data is the file content.
+type CatalogFile struct {
+	Path string
+	Data []byte
+}
+
+// CatalogSnapshot is the content of a catalog source at one revision.
+type CatalogSnapshot struct {
+	Revision string
+	Files    []CatalogFile
+}
+
+// CatalogSource reads catalog files from an outside system. It returns raw
+// files only. The core parses, checks and applies them.
+//
+// Fetch returns the current revision and every file under the source's
+// root. When the current revision equals since, Fetch returns changed ==
+// false, the snapshot holds only the revision and Files is nil. A source
+// with no content (for example a missing branch or an empty repository) is
+// an error, not an empty snapshot. Fetch must stop when ctx ends. An error
+// must not hold a secret or the body of an answer.
+type CatalogSource interface {
+	Name() string
+	Fetch(ctx context.Context, since string) (snap CatalogSnapshot, changed bool, err error)
+}

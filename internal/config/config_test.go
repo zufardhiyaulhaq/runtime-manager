@@ -380,3 +380,67 @@ func TestConfigAccessProviderErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigCatalogSources(t *testing.T) {
+	approvalEnv(t)
+	c, err := Load(writeFile(t, "{}\n"))
+	if err != nil || len(c.CatalogSources) != 0 {
+		t.Fatalf("catalog sources = %+v, err = %v", c.CatalogSources, err)
+	}
+	t.Setenv("CAT_TOKEN", "shh")
+	c, err = Load(writeFile(t, `
+catalog_sources:
+- {name: shared, type: git, url: https://git.example.com/org/catalog.git, token_env: CAT_TOKEN}
+- {name: local, type: git, url: "file:///srv/catalog", branch: release, path: /catalog/addons/, interval: 1m}
+- {name: private, type: private-cat, interval: 10m}
+`))
+	if err != nil || len(c.CatalogSources) != 3 {
+		t.Fatalf("catalog sources = %+v, err = %v", c.CatalogSources, err)
+	}
+	a, b, p := c.CatalogSources[0], c.CatalogSources[1], c.CatalogSources[2]
+	if a.Type != "git" || a.URL != "https://git.example.com/org/catalog.git" || a.Branch != "main" || a.Path != "" || a.Token != "shh" || a.Interval != 5*time.Minute {
+		t.Errorf("shared = %+v", a)
+	}
+	if b.URL != "file:///srv/catalog" || b.Branch != "release" || b.Path != "catalog/addons" || b.Token != "" || b.Interval != time.Minute {
+		t.Errorf("local = %+v", b)
+	}
+	if p.Type != "private-cat" || p.Interval != 10*time.Minute || p.Branch != "" || p.Token != "" {
+		t.Errorf("private = %+v", p)
+	}
+}
+
+func TestConfigCatalogSourceErrors(t *testing.T) {
+	approvalEnv(t)
+	t.Setenv("CAT_TOKEN", "shh")
+	ok := "url: https://git.example.com/c.git, token_env: CAT_TOKEN"
+	for name, c := range map[string]struct{ yaml, want string }{
+		"no name":           {"- {type: git, " + ok + "}", "name"},
+		"not a DNS label":   {"- {name: Cat_1, type: git, " + ok + "}", "Cat_1"},
+		"reserved api":      {"- {name: api, type: git, " + ok + "}", "reserved"},
+		"reserved builtin":  {"- {name: builtin, type: git, " + ok + "}", "reserved"},
+		"twice":             {"- {name: c, type: git, " + ok + "}\n  - {name: c, type: git, " + ok + "}", "twice"},
+		"no type":           {"- {name: c, " + ok + "}", "type"},
+		"no url":            {"- {name: c, type: git}", "url"},
+		"ssh url":           {"- {name: c, type: git, url: \"ssh://git@git.example.com/c.git\"}", "https"},
+		"scp url":           {"- {name: c, type: git, url: \"git@git.example.com:org/c.git\"}", "https"},
+		"http url":          {"- {name: c, type: git, url: \"http://git.example.com/c.git\"}", "https"},
+		"password in url":   {"- {name: c, type: git, url: \"https://u:shh@git.example.com/c.git\"}", "token_env"},
+		"query in url":      {"- {name: c, type: git, url: \"https://git.example.com/c.git?t=shh\"}", "query"},
+		"unset token env":   {"- {name: c, type: git, url: https://git.example.com/c.git, token_env: NOT_SET_TOKEN}", "NOT_SET_TOKEN"},
+		"token on file":     {"- {name: c, type: git, url: \"file:///srv/c\", token_env: CAT_TOKEN}", "https"},
+		"zero interval":     {"- {name: c, type: git, " + ok + ", interval: 0s}", "interval"},
+		"dot dot path":      {"- {name: c, type: git, " + ok + ", path: a/../b}", "path"},
+		"url on private":    {"- {name: c, type: private-cat, url: https://git.example.com/c.git}", "git"},
+		"branch on private": {"- {name: c, type: private-cat, branch: x}", "git"},
+		"path on private":   {"- {name: c, type: private-cat, path: x}", "git"},
+		"unknown key":       {"- {name: c, type: git, " + ok + ", nope: 1}", "nope"},
+	} {
+		_, err := Load(writeFile(t, "catalog_sources:\n  "+c.yaml+"\n"))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, c.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "shh") {
+			t.Errorf("%s: error holds the token", name)
+		}
+	}
+}

@@ -24,6 +24,7 @@ type options struct {
 	gates       []adapter.ApprovalGate
 	sinks       []adapter.EventSink
 	inventories []adapter.ClusterInventory
+	catalogs    []adapter.CatalogSource
 	apiL, opsL  net.Listener
 	logger      *slog.Logger
 }
@@ -78,6 +79,14 @@ func WithEventSink(s adapter.EventSink) Option {
 // gives the inventory name. The name "http" is taken by the built-in type.
 func WithClusterInventory(i adapter.ClusterInventory) Option {
 	return func(o *options) { o.inventories = append(o.inventories, i) }
+}
+
+// WithCatalogSource adds a CatalogSource (by Name). It is used only when a
+// catalog_sources entry in the config names it as its type; the entry gives
+// the source name and the interval. The name "git" is taken by the built-in
+// type.
+func WithCatalogSource(s adapter.CatalogSource) Option {
+	return func(o *options) { o.catalogs = append(o.catalogs, s) }
 }
 
 // WithListeners serves on the given listeners instead of the config addresses.

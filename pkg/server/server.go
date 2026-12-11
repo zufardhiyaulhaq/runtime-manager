@@ -69,6 +69,9 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if _, err := buildInventories(nil, o.inventories); err != nil {
 		return err
 	}
+	if _, err := buildCatalogSources(nil, o.catalogs); err != nil {
+		return err
+	}
 	log := o.logger
 	if log == nil {
 		log = slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -94,6 +97,12 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if err != nil {
 		return err
 	}
+	// The catalog sources are for the leader's catalog sync (added later).
+	catalogs, err := buildCatalogSources(cfg.CatalogSources, o.catalogs)
+	if err != nil {
+		return err
+	}
+	_ = catalogs
 	invTypes := map[string]string{}
 	invIntervals := map[string]time.Duration{}
 	for _, c := range cfg.Inventories {
