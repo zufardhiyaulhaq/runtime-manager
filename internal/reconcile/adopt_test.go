@@ -106,7 +106,7 @@ func TestAdoptStaleStepDoesNotTurnAutoSyncOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	op, err := e.svc.Adopt(bg, admin, "c1", "legacy", imp.RV)
+	op, err := e.svc.Adopt(bg, admin, "c1", "legacy", imp.RV, instances.AdoptRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func adoptEnv(t *testing.T) (*env, *reconcile.Manager, *argocd.Client, adapter.A
 	if err != nil {
 		t.Fatal(err)
 	}
-	op, err := e.svc.Adopt(bg, admin, "c1", "legacy", imp.RV)
+	op, err := e.svc.Adopt(bg, admin, "c1", "legacy", imp.RV, instances.AdoptRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,4 +220,46 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// A SharedResourceWarning is accounted for only when every live object is
+// tracked by our Application or by one the operator says they removed.
+func TestSharedAccounted(t *testing.T) {
+	own := []string{"c1-legacy", "argocd_c1-legacy"}
+	tracked := func(app string) api.ResourceDiff {
+		return deploy(state(1, app+":apps/Deployment:demo/legacy", ""), state(1, "c1-legacy:apps/Deployment:demo/legacy", ""))
+	}
+	svc := func(app string) api.ResourceDiff {
+		s := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"legacy","namespace":"demo","annotations":{"argocd.argoproj.io/tracking-id":"` + app + `:/Service:demo/legacy"}}}`
+		return api.ResourceDiff{Kind: "Service", Namespace: "demo", Name: "legacy", LiveState: s, NormalizedLiveState: s, PredictedLiveState: s}
+	}
+	normalizedOnly := tracked("old")
+	normalizedOnly.LiveState = ""
+	for _, tc := range []struct {
+		name  string
+		items []api.ResourceDiff
+		prev  []string
+		want  bool
+	}{
+		{"every object by a previous app", []api.ResourceDiff{tracked("old"), svc("old")}, []string{"old"}, true},
+		{"our app and a previous app", []api.ResourceDiff{tracked("c1-legacy"), svc("old")}, []string{"old"}, true},
+		{"2 previous apps", []api.ResourceDiff{tracked("old"), svc("older")}, []string{"old", "older"}, true},
+		{"namespaced app part", []api.ResourceDiff{tracked("apps_old")}, []string{"apps_old"}, true},
+		{"our app in namespaced form", []api.ResourceDiff{tracked("argocd_c1-legacy"), svc("old")}, []string{"old"}, true},
+		{"no live object is skipped", []api.ResourceDiff{tracked("old"), deploy("null", state(1, "", ""))}, []string{"old"}, true},
+		{"normalized state when liveState is absent", []api.ResourceDiff{normalizedOnly}, []string{"old"}, true},
+		{"an undeclared app", []api.ResourceDiff{tracked("old"), svc("other")}, []string{"old"}, false},
+		{"name only matches with the namespace", []api.ResourceDiff{tracked("apps_old")}, []string{"old"}, false},
+		{"no tracking-id", []api.ResourceDiff{tracked("old"), deploy(state(1, "", "old"), state(1, "", ""))}, []string{"old"}, false},
+		{"unreadable live state", []api.ResourceDiff{deploy("{", state(1, "", ""))}, []string{"old"}, false},
+		{"no live object at all", []api.ResourceDiff{deploy("null", state(1, "", ""))}, []string{"old"}, false},
+		{"no items", nil, []string{"old"}, false},
+		{"no previous list", []api.ResourceDiff{tracked("old")}, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := reconcile.SharedAccounted(tc.items, own, tc.prev); got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
 }

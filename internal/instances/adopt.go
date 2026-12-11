@@ -5,11 +5,46 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
+
+// maxPreviousApplications is the most Applications an adopt may name as removed.
+const maxPreviousApplications = 10
+
+// AdoptRequest is the optional body of :adopt.
+type AdoptRequest struct {
+	// PreviousApplications are the Applications the operator removed (with
+	// cascade=false) before the adopt, as the app part of the
+	// argocd.argoproj.io/tracking-id annotation names them: "<name>" for an
+	// Application in ArgoCD's own namespace, "<namespace>_<name>" for one in
+	// another namespace. The live objects still carry that tracking-id, so
+	// ArgoCD reports a SharedResourceWarning. An object tracked by one of
+	// these does not stop the adopt; any other owner still does.
+	PreviousApplications []string `json:"previous_applications"`
+}
+
+// check validates the list: each entry non-empty, at most
+// maxPreviousApplications, no entry twice.
+func (r AdoptRequest) check() error {
+	if len(r.PreviousApplications) > maxPreviousApplications {
+		return fail(http.StatusUnprocessableEntity, "previous_applications lists %d Applications; at most %d are allowed", len(r.PreviousApplications), maxPreviousApplications)
+	}
+	seen := map[string]bool{}
+	for i, a := range r.PreviousApplications {
+		if strings.TrimSpace(a) == "" {
+			return fail(http.StatusUnprocessableEntity, "previous_applications[%d] must not be empty", i)
+		}
+		if seen[a] {
+			return fail(http.StatusUnprocessableEntity, "previous_applications names %q more than once", a)
+		}
+		seen[a] = true
+	}
+	return nil
+}
 
 // Adopt starts the takeover of an IMPORTED instance. It runs the PUT rules
 // on the imported spec (all but the IMPORTED refusal) and, in one
@@ -19,7 +54,13 @@ import (
 //
 // A gated adopt changes no row: the Operation is WAITING_APPROVAL, and the
 // generation moves on only when the gate approves it (Apply).
-func (s *Service) Adopt(ctx context.Context, p adapter.Principal, cluster, name string, ifMatch int64) (*store.Operation, error) {
+//
+// The previous Applications of ar are stored in the Operation's params
+// ("previous_applications"), gated or not, for the reconciler to read.
+func (s *Service) Adopt(ctx context.Context, p adapter.Principal, cluster, name string, ifMatch int64, ar AdoptRequest) (*store.Operation, error) {
+	if err := ar.check(); err != nil {
+		return nil, err
+	}
 	cur, err := s.Store.GetInstance(ctx, cluster, name)
 	if err != nil {
 		return nil, err
@@ -45,7 +86,17 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, cluster, name 
 	if gate := s.gateFor(false, "adopt", pl.cluster, pl.addon); gate != "" {
 		summary := fmt.Sprintf("adopt %s %s (instance %s) on cluster %s", pl.addon.Name, pl.version.Version, name, cluster)
 		params := map[string]any{"request": req, "freeform_role": s.Authorizer.Allow(p, adapter.ActionFreeform)}
+		if prev := ar.PreviousApplications; len(prev) > 0 {
+			summary += ", after removing " + strings.Join(prev, ", ")
+			params["previous_applications"] = prev
+		}
 		return s.requestGated(ctx, p, "adopt", gate, cluster, name, pl.existing, params, "", summary)
+	}
+	var params json.RawMessage
+	if len(ar.PreviousApplications) > 0 {
+		if params, err = json.Marshal(map[string]any{"previous_applications": ar.PreviousApplications}); err != nil {
+			return nil, err
+		}
 	}
 	var op store.Operation
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
@@ -53,7 +104,7 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, cluster, name 
 		if err != nil {
 			return err
 		}
-		op, err = tx.CreateOperation(store.Operation{Kind: "adopt", Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, Actor: p.Subject})
+		op, err = tx.CreateOperation(store.Operation{Kind: "adopt", Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, Actor: p.Subject, Params: params})
 		return err
 	})
 	if err != nil {

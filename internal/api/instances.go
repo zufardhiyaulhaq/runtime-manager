@@ -136,13 +136,17 @@ func (s *Server) importInstance(w http.ResponseWriter, r *http.Request) {
 }
 
 // adoptInstance starts the takeover of an IMPORTED instance: 202 with the
-// adopt Operation, RUNNING or WAITING_APPROVAL.
+// adopt Operation, RUNNING or WAITING_APPROVAL. The body is optional.
 func (s *Server) adoptInstance(w http.ResponseWriter, r *http.Request) {
 	rv, ok := requireIfMatch(w, r)
 	if !ok {
 		return
 	}
-	op, err := s.d.Instances.Adopt(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), rv)
+	var req instances.AdoptRequest
+	if !decodeOptional(w, r, &req) {
+		return
+	}
+	op, err := s.d.Instances.Adopt(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), rv, req)
 	if err != nil {
 		s.instErr(w, r, err)
 		return

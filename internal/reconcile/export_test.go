@@ -30,3 +30,7 @@ var ResourceDiffs = resourceDiffs
 func (m *Manager) AdoptStep(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation) error {
 	return m.adopt(ctx, c, inst, cl, i, op)
 }
+
+// SharedAccounted reports whether the previous Applications account for a
+// SharedResourceWarning, as an adopt decides it.
+var SharedAccounted = sharedAccounted

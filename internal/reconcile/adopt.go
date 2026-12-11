@@ -60,7 +60,9 @@ func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.A
 //     automated sync.
 //  2. Wait until ArgoCD compared it with that source and destination (Synced
 //     or OutOfSync), never in the pass that wrote it.
-//  3. Stop on a SharedResourceWarning.
+//  3. Stop on a SharedResourceWarning, unless the Operation lists previous
+//     Applications and every live object is tracked by one of them or by
+//     ours (an Application removed with cascade=false leaves its tracking-id).
 //  4. When OutOfSync, compare each object's normalized live state with its
 //     predicted state, without tracking metadata.
 //  5. Clean: turn auto-sync on and make the row MANAGED. Any difference: the
@@ -89,18 +91,43 @@ func (m *Manager) adopt(ctx context.Context, c *argocd.Client, inst adapter.Argo
 			shared = append(shared, cond.Message)
 		}
 	}
-	if len(shared) > 0 {
-		return m.d.Store.FinishOperation(ctx, op.ID, store.OpFailed, "adopt stopped: "+strings.Join(shared, "; "))
-	}
-	if st.Sync.Status == "OutOfSync" {
-		items, err := c.ManagedResources(ctx, desired.Metadata.Name, inst.Namespace, onboard.ProjectName(cl.Name))
-		if err != nil {
-			return err
+	// items is read at most once a pass, only when a step needs it.
+	var items []api.ResourceDiff
+	listObjects := func() (bool, error) {
+		var err error
+		if items, err = c.ManagedResources(ctx, desired.Metadata.Name, inst.Namespace, onboard.ProjectName(cl.Name)); err != nil {
+			return false, err
 		}
 		if len(items) == 0 {
-			// OutOfSync with nothing listed: ArgoCD has not given the
-			// objects yet.
-			return m.progress(ctx, op, "waiting for ArgoCD to list the objects", "")
+			// Nothing listed: ArgoCD has not given the objects yet.
+			return false, m.progress(ctx, op, "waiting for ArgoCD to list the objects", "")
+		}
+		return true, nil
+	}
+	if len(shared) > 0 {
+		stop := func() error {
+			return m.d.Store.FinishOperation(ctx, op.ID, store.OpFailed, "adopt stopped: "+strings.Join(shared, "; "))
+		}
+		prev := previousApplications(op)
+		if len(prev) == 0 {
+			return stop()
+		}
+		// The objects may still carry the tracking-id of an Application
+		// the operator removed. Read each live object's owner, never the
+		// warning text.
+		if ok, err := listObjects(); !ok {
+			return err
+		}
+		own := []string{desired.Metadata.Name, inst.Namespace + "_" + desired.Metadata.Name}
+		if !sharedAccounted(items, own, prev) {
+			return stop()
+		}
+	}
+	if st.Sync.Status == "OutOfSync" {
+		if items == nil {
+			if ok, err := listObjects(); !ok {
+				return err
+			}
 		}
 		if diffs := resourceDiffs(items); len(diffs) > 0 {
 			msg := "adopt stopped: " + strings.Join(diffs[:min(len(diffs), maxAdoptDiffs)], "; ")
@@ -165,6 +192,71 @@ func (m *Manager) adopted(ctx context.Context, c *argocd.Client, cl store.Cluste
 		}
 		return tx.Audit(store.AuditEntry{Actor: op.Actor, Action: "adopted", ObjectKind: "instance", ObjectKey: cl.Name + "/" + i.Instance, Before: row, After: after})
 	})
+}
+
+// previousApplications reads the Applications an adopt Operation says the
+// operator removed (params "previous_applications"). Params it cannot read
+// give none, which keeps the safe default: a SharedResourceWarning stops.
+func previousApplications(op *store.Operation) []string {
+	var p struct {
+		Prev []string `json:"previous_applications"`
+	}
+	if len(op.Params) == 0 || json.Unmarshal(op.Params, &p) != nil {
+		return nil
+	}
+	return p.Prev
+}
+
+// trackingApp returns the app part of an object's tracking-id annotation:
+// the text before the first ":" ("<name>", or "<namespace>_<name>" for an
+// Application outside ArgoCD's own namespace). ok is false when the state
+// cannot be read or has no tracking-id.
+func trackingApp(state string) (app string, ok bool) {
+	var obj struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+	}
+	if json.Unmarshal([]byte(state), &obj) != nil {
+		return "", false
+	}
+	id := obj.Metadata.Annotations[trackingAnnotation]
+	app, _, found := strings.Cut(id, ":")
+	if !found || app == "" {
+		return "", false
+	}
+	return app, true
+}
+
+// sharedAccounted reports whether the previous Applications explain a
+// SharedResourceWarning: every live object is tracked by our own Application
+// (any name in own) or by one in prev. An object with no live state is
+// skipped. A live object with no readable tracking-id, an owner outside the
+// lists, no list, or no live object at all is not accounted for.
+func sharedAccounted(items []api.ResourceDiff, own, prev []string) bool {
+	if len(prev) == 0 {
+		return false
+	}
+	known := map[string]bool{}
+	for _, a := range append(append([]string(nil), own...), prev...) {
+		known[a] = true
+	}
+	live := 0
+	for _, it := range items {
+		state := it.LiveState
+		if state == "" {
+			state = it.NormalizedLiveState
+		}
+		if state == "" || state == "null" {
+			continue
+		}
+		live++
+		app, ok := trackingApp(state)
+		if !ok || !known[app] {
+			return false
+		}
+	}
+	return live > 0
 }
 
 // currentComparison reports whether ArgoCD compared the live objects with
