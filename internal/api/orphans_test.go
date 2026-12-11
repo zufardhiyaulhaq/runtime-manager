@@ -63,3 +63,17 @@ func TestListOrphansAPI(t *testing.T) {
 		t.Errorf("limit=0: %d", r.Code)
 	}
 }
+
+func TestBadCursorIs400(t *testing.T) {
+	h := newHarness(t)
+	for _, path := range []string{
+		"/v1/orphans?cursor=!!!",
+		"/v1/orphans?cursor=YWJj", // valid base64, wrong shape ("abc")
+		"/v1/audit?cursor=!!!",
+		"/v1/operations?cursor=!!!",
+	} {
+		if r := h.do("GET", path, nil); r.Code != 400 {
+			t.Errorf("GET %s = %d %s, want 400", path, r.Code, r.Body)
+		}
+	}
+}

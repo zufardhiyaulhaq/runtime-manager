@@ -2,8 +2,12 @@ package store
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 )
+
+// ErrBadCursor is a list cursor that this service did not make.
+var ErrBadCursor = errors.New("invalid cursor")
 
 // Page selects one page of a list. The cursor is opaque to callers.
 type Page struct {
@@ -33,7 +37,7 @@ func (p Page) after() (string, error) {
 	}
 	b, err := base64.RawURLEncoding.DecodeString(p.Cursor)
 	if err != nil {
-		return "", fmt.Errorf("bad cursor: %w", err)
+		return "", fmt.Errorf("%w: %v", ErrBadCursor, err)
 	}
 	return string(b), nil
 }

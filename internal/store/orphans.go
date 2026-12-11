@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -65,7 +64,7 @@ func (s *Store) ListOrphans(ctx context.Context, f OrphanFilter, p Page) ([]Orph
 	if after != "" {
 		parts := strings.SplitN(after, "|", 3)
 		if len(parts) != 3 {
-			return nil, "", fmt.Errorf("bad cursor")
+			return nil, "", ErrBadCursor
 		}
 		q += ` AND (argocd_instance, project, name) > ($3, $4, $5)`
 		args = append(args, parts[0], parts[1], parts[2])

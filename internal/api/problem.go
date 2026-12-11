@@ -29,6 +29,8 @@ func (s *Server) storeErr(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		WriteProblem(w, http.StatusNotFound, "", err.Error())
+	case errors.Is(err, store.ErrBadCursor):
+		WriteProblem(w, http.StatusBadRequest, "", "invalid cursor")
 	case errors.Is(err, store.ErrExists):
 		WriteProblem(w, http.StatusConflict, "Already exists", err.Error())
 	case errors.Is(err, store.ErrConflict):
