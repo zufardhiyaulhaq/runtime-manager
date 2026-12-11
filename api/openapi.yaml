@@ -525,7 +525,9 @@ paths:
         matches, the Operation is WAITING_APPROVAL and the instance does not change until the gate approves it.
         An Application deleted with cascade=false leaves its tracking-id on the objects, so ArgoCD reports a
         SharedResourceWarning; name it in previous_applications and a warning is accounted for when every live
-        object is tracked by the new Application or by one in the list. The list is kept in the Operation params.
+        object is tracked by the new Application or by one in the list. An Application in the list that can still
+        be read stops the adopt ("Application <name> still exists; delete it first"); a 404 or 403 counts as
+        removed. The list is kept in the Operation params.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       requestBody:
         required: false

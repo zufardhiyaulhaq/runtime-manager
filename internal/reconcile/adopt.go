@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"sort"
 	"strconv"
@@ -61,8 +62,9 @@ func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.A
 //  2. Wait until ArgoCD compared it with that source and destination (Synced
 //     or OutOfSync), never in the pass that wrote it.
 //  3. Stop on a SharedResourceWarning, unless the Operation lists previous
-//     Applications and every live object is tracked by one of them or by
-//     ours (an Application removed with cascade=false leaves its tracking-id).
+//     Applications, none of them can still be read, and every live object is
+//     tracked by one of them or by ours (an Application removed with
+//     cascade=false leaves its tracking-id).
 //  4. When OutOfSync, compare each object's normalized live state with its
 //     predicted state, without tracking metadata.
 //  5. Clean: turn auto-sync on and make the row MANAGED. Any difference: the
@@ -111,6 +113,17 @@ func (m *Manager) adopt(ctx context.Context, c *argocd.Client, inst adapter.Argo
 		prev := previousApplications(op)
 		if len(prev) == 0 {
 			return stop()
+		}
+		// The list says these Applications were removed. One that is still
+		// there would fight with ours over the objects.
+		for _, name := range prev {
+			found, err := previousExists(ctx, c, name)
+			if err != nil {
+				return err
+			}
+			if found {
+				return m.d.Store.FinishOperation(ctx, op.ID, store.OpFailed, "adopt stopped: Application "+name+" still exists; delete it first")
+			}
 		}
 		// The objects may still carry the tracking-id of an Application
 		// the operator removed. Read each live object's owner, never the
@@ -205,6 +218,27 @@ func previousApplications(op *store.Operation) []string {
 		return nil
 	}
 	return p.Prev
+}
+
+// previousExists reads a previous Application with our client. The name has
+// the tracking-id form: "<name>", or "<namespace>_<name>" for an Application
+// outside ArgoCD's own namespace (a Kubernetes name has no "_"). A 404 or a
+// 403 (our token may not read it) is "not found"; any other error is
+// returned, so the next pass tries again.
+func previousExists(ctx context.Context, c *argocd.Client, name string) (bool, error) {
+	appNS, app, ok := strings.Cut(name, "_")
+	if !ok {
+		appNS, app = "", name
+	}
+	_, err := c.GetApplication(ctx, app, appNS, "")
+	var ae *argocd.Error
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, argocd.ErrNotFound), errors.As(err, &ae) && ae.Status == http.StatusForbidden:
+		return false, nil
+	}
+	return false, err
 }
 
 // trackingApp returns the app part of an object's tracking-id annotation:

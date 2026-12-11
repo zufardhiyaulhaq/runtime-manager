@@ -203,3 +203,56 @@ func TestGatedAdoptKeepsPreviousApps(t *testing.T) {
 	h.compared("c1-legacy", "Synced")
 	h.waitOp(op.ID, store.OpSucceeded)
 }
+
+// sharedPrev sets up the warning and the objects of a clean adopt whose
+// objects still carry the tracking-id owner.
+func sharedPrev(h *harness, owner string) {
+	h.t.Helper()
+	h.appCreated("c1-legacy")
+	h.argo.SetConditions("c1-legacy", []argoapi.Condition{{Type: "SharedResourceWarning", Message: sharedMsg}})
+	h.argo.SetManagedResources("c1-legacy", deployDiff(
+		deployState("1", owner+":apps/Deployment:demo/legacy", ""),
+		deployState("1", "c1-legacy:apps/Deployment:demo/legacy", "")))
+	h.compared("c1-legacy", "OutOfSync")
+}
+
+// A previous Application that still exists is not removed: it would fight
+// over the objects with ours. The adopt stops and names it.
+func TestAdoptPreviousAppStillExistsStops(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.argo.PutApp(argoapi.Application{Metadata: argoapi.ObjectMeta{Name: "old-app"}, Spec: argoapi.ApplicationSpec{Project: "default"}})
+	op := startAdoptPrev(h, map[string]any{"replicas": 1}, "old-app")
+	h.startReconciler(config.Reconcile{})
+	sharedPrev(h, "old-app")
+	h.stopped(op, "c1-legacy", "adopt stopped: Application old-app still exists; delete it first")
+}
+
+// The "<namespace>_<name>" form reads the Application in that namespace.
+func TestAdoptPreviousAppInNamespaceStillExistsStops(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.argo.PutApp(argoapi.Application{Metadata: argoapi.ObjectMeta{Name: "old-app", Namespace: "team"}, Spec: argoapi.ApplicationSpec{Project: "default"}})
+	op := startAdoptPrev(h, map[string]any{"replicas": 1}, "team_old-app")
+	h.startReconciler(config.Reconcile{})
+	sharedPrev(h, "team_old-app")
+	h.stopped(op, "c1-legacy", "adopt stopped: Application team_old-app still exists; delete it first")
+	if q := h.argo.LastQuery("/api/v1/applications/old-app"); q.Get("appNamespace") != "team" {
+		t.Errorf("appNamespace = %q, want team", q.Get("appNamespace"))
+	}
+}
+
+// A 403 on the read (our token may not see that Application) goes on as
+// before: the tracking-ids decide.
+func TestAdoptPreviousAppForbiddenGoesOn(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	op := startAdoptPrev(h, map[string]any{"replicas": 1}, "old-app")
+	h.argo.FailNext("/api/v1/applications/old-app", 403)
+	h.startReconciler(config.Reconcile{})
+	sharedPrev(h, "old-app")
+	h.waitOp(op.ID, store.OpSucceeded)
+	if h.argo.Calls("GET /api/v1/applications/old-app") == 0 {
+		t.Error("the previous Application was never read")
+	}
+}
