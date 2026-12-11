@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/values"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
@@ -56,6 +57,15 @@ type Service struct {
 	Authorizer adapter.Authorizer
 	// AppNamespace gives the namespace Applications live in for an ArgoCD instance.
 	AppNamespace func(ctx context.Context, argocdInstance string) (string, error)
+	// Approval decides which writes wait for approval. nil: no write waits.
+	Approval *approval.Service
+}
+
+// PutOptions changes how Put treats a write.
+type PutOptions struct {
+	// NoGate skips the approval policy. Onboarding sets it: onboarding is
+	// never gated, including the installs it queues.
+	NoGate bool
 }
 
 // plan is a checked write.
@@ -67,6 +77,17 @@ type plan struct {
 	next     store.Instance
 	values   map[string]any
 	app      argocd.Application
+	// outside lists the values the schema does not declare (free-form).
+	outside []string
+}
+
+// kind is the Operation kind of the write: an update changes an enabled
+// instance, anything else is an install.
+func (pl *plan) kind() string {
+	if pl.existing != nil && pl.existing.Desired {
+		return "update"
+	}
+	return "install"
 }
 
 // The managed namespaces are one Application, <cluster>-namespaces, from this
@@ -79,8 +100,33 @@ const (
 
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
-// check runs every write rule in order and builds the result. It writes nothing.
+// check runs every write rule and builds the result. It writes nothing.
 func (s *Service) check(ctx context.Context, p adapter.Principal, clusterName, name string, req PutRequest) (*plan, error) {
+	pl, err := s.rules(ctx, clusterName, name, req)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.authorize(p, pl); err != nil {
+		return nil, err
+	}
+	return pl, nil
+}
+
+// authorize runs the one write rule that needs the caller's role: values
+// outside the schema need the addon flag or an admin. It runs when the write
+// is asked for. An approval does not run it again: the gate is not the
+// caller, and the caller was allowed when it asked.
+func (s *Service) authorize(p adapter.Principal, pl *plan) error {
+	if len(pl.outside) > 0 && !pl.addon.AllowFreeformValues && !s.Authorizer.Allow(p, adapter.ActionFreeform) {
+		return fail(http.StatusUnprocessableEntity, "values %s are outside the addon's schema; free-form values need the addon flag or an admin", strings.Join(pl.outside, ", "))
+	}
+	return nil
+}
+
+// rules runs the catalog, version, schema and cluster rules in order and
+// builds the result. It needs no caller, so an approval runs it again on
+// today's catalog. It writes nothing.
+func (s *Service) rules(ctx context.Context, clusterName, name string, req PutRequest) (*plan, error) {
 	if name == NamespacesInstance {
 		return nil, fail(http.StatusUnprocessableEntity, "instance name %s is reserved", name)
 	}
@@ -172,9 +218,6 @@ func (s *Service) check(ctx context.Context, p adapter.Principal, clusterName, n
 	}
 	outside := sch.Outside(req.Values)
 	freeform := len(outside) > 0
-	if freeform && !ad.AllowFreeformValues && !s.Authorizer.Allow(p, adapter.ActionFreeform) {
-		return nil, fail(http.StatusUnprocessableEntity, "values %s are outside the addon's schema; free-form values need the addon flag or an admin", strings.Join(outside, ", "))
-	}
 	overlays, err := s.Store.AllOverlays(ctx, ad.Name)
 	if err != nil {
 		return nil, err
@@ -222,7 +265,7 @@ func (s *Service) check(ctx context.Context, p adapter.Principal, clusterName, n
 		vals = map[string]any{}
 	}
 	return &plan{
-		cluster: cl, addon: ad, version: ver, existing: existing, values: final, app: app,
+		cluster: cl, addon: ad, version: ver, existing: existing, values: final, app: app, outside: outside,
 		next: store.Instance{Cluster: cl.Name, Instance: name, Addon: ad.Name, Namespace: ns, Version: ver.Version,
 			Values: vals, Freeform: freeform, Desired: true, Generation: gen},
 	}, nil
@@ -307,8 +350,10 @@ func clusterReady(tx *store.Tx, cluster string) error {
 	return nil
 }
 
-// Put creates or changes an instance. op is nil when nothing changed.
-func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name string, req PutRequest, ifMatch *int64) (inst store.Instance, op *store.Operation, created bool, err error) {
+// Put creates or changes an instance. op is nil when nothing changed. A
+// gated write changes no row: inst is the current row (zero when there is
+// none), created is false and op is WAITING_APPROVAL.
+func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name string, req PutRequest, ifMatch *int64, opts PutOptions) (inst store.Instance, op *store.Operation, created bool, err error) {
 	pl, err := s.check(ctx, p, cluster, name, req)
 	if err != nil {
 		return inst, nil, false, err
@@ -326,33 +371,24 @@ func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name st
 	} else if ifMatch != nil {
 		return inst, nil, false, store.ErrConflict
 	}
-	kind := "install"
-	if pl.existing != nil && pl.existing.Desired {
-		kind = "update"
+	kind := pl.kind()
+	if gate := s.gateFor(opts.NoGate, kind, pl.cluster, pl.addon); gate != "" {
+		// Store the version and namespace the rules chose, so the approval
+		// writes the change the approver saw.
+		req.Version, req.Namespace = pl.version.Version, pl.next.Namespace
+		summary := fmt.Sprintf("%s %s %s (instance %s) on cluster %s", kind, pl.addon.Name, pl.version.Version, name, cluster)
+		op, err := s.requestGated(ctx, p, kind, gate, cluster, name, pl.existing, req, req.ApprovalRef, summary)
+		if err != nil {
+			return inst, nil, false, err
+		}
+		if pl.existing != nil {
+			inst = *pl.existing
+		}
+		return inst, op, false, nil
 	}
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
-		if err := clusterReady(tx, cluster); err != nil {
-			return err
-		}
-		cur, err := tx.GetInstanceForUpdate(cluster, name)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			if pl.existing != nil {
-				return store.ErrConflict
-			}
-		case err != nil:
-			return err
-		case pl.existing == nil || cur.RV != pl.existing.RV:
-			return store.ErrConflict
-		}
-		if err := tx.SupersedeRunning(cluster, name); err != nil {
-			return err
-		}
-		next := pl.next
-		if pl.existing != nil {
-			next.RV = cur.RV
-		}
-		if inst, err = tx.PutInstance(next); err != nil {
+		var err error
+		if inst, err = s.commitPut(tx, p.Subject, kind, pl, ""); err != nil {
 			return err
 		}
 		o, err := tx.CreateOperation(store.Operation{Kind: kind, Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, ApprovalRef: req.ApprovalRef, Actor: p.Subject})
@@ -360,13 +396,112 @@ func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name st
 			return err
 		}
 		op = &o
-		var before any
-		if pl.existing != nil {
-			before = pl.existing
-		}
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: kind, ObjectKind: "instance", ObjectKey: cluster + "/" + name, Before: before, After: inst})
+		return nil
 	})
 	return inst, op, pl.existing == nil, err
+}
+
+// gateFor returns the gate a write waits for, or "" when it does not wait.
+func (s *Service) gateFor(noGate bool, kind string, cl store.Cluster, ad store.Addon) string {
+	if noGate || s.Approval == nil {
+		return ""
+	}
+	return s.Approval.GateFor(approval.Subject{Kind: kind, Cluster: cl, Addon: ad})
+}
+
+// lockRow checks that the cluster is still READY (and holds a share lock on
+// it), then locks the instance row and checks that it is still want, the row
+// the write was checked against (nil: there was no row). It returns the
+// locked row, zero when there is none. A changed row is ErrConflict.
+func lockRow(tx *store.Tx, cluster, name string, want *store.Instance) (store.Instance, error) {
+	if err := clusterReady(tx, cluster); err != nil {
+		return store.Instance{}, err
+	}
+	cur, err := tx.GetInstanceForUpdate(cluster, name)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		if want != nil {
+			return store.Instance{}, store.ErrConflict
+		}
+		return store.Instance{}, nil
+	case err != nil:
+		return store.Instance{}, err
+	case want == nil || cur.RV != want.RV:
+		return store.Instance{}, store.ErrConflict
+	}
+	return cur, nil
+}
+
+// commitPut writes a checked install or update inside tx: it locks the row,
+// ends every other unfinished Operation of the instance (all but keep) and
+// writes the row and its audit entry. Put and Apply both use it.
+func (s *Service) commitPut(tx *store.Tx, actor, kind string, pl *plan, keep string) (store.Instance, error) {
+	cluster, name := pl.next.Cluster, pl.next.Instance
+	cur, err := lockRow(tx, cluster, name, pl.existing)
+	if err != nil {
+		return store.Instance{}, err
+	}
+	if err := tx.SupersedeOthers(cluster, name, keep); err != nil {
+		return store.Instance{}, err
+	}
+	next := pl.next
+	if pl.existing != nil {
+		next.RV = cur.RV
+	}
+	inst, err := tx.PutInstance(next)
+	if err != nil {
+		return store.Instance{}, err
+	}
+	var before any
+	if pl.existing != nil {
+		before = pl.existing
+	}
+	return inst, tx.Audit(store.AuditEntry{Actor: actor, Action: kind, ObjectKind: "instance", ObjectKey: cluster + "/" + name, Before: before, After: inst})
+}
+
+// requestGated stores a write that waits for approval. One transaction locks
+// the row and checks it is still want, ends the instance's unfinished
+// Operations (an older waiting one too), creates the waiting Operation and
+// writes the "<kind>-requested" audit entry. The row itself does not change.
+// After the commit it asks the gate.
+func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, gate, cluster, name string, want *store.Instance, request any, approvalRef, summary string) (*store.Operation, error) {
+	var rv int64
+	if want != nil {
+		rv = want.RV
+	}
+	params, err := json.Marshal(map[string]any{"request": request, "rv": rv})
+	if err != nil {
+		return nil, err
+	}
+	var op store.Operation
+	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+		if _, err := lockRow(tx, cluster, name, want); err != nil {
+			return err
+		}
+		if err := tx.SupersedeRunning(cluster, name); err != nil {
+			return err
+		}
+		var err error
+		op, err = tx.CreateOperation(store.Operation{Kind: kind, Cluster: cluster, Instance: name, State: store.OpWaitingApproval,
+			Gate: gate, Params: params, ApprovalRef: approvalRef, Actor: p.Subject})
+		if err != nil {
+			return err
+		}
+		var before any
+		if want != nil {
+			before = want
+		}
+		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: kind + "-requested", ObjectKind: "instance", ObjectKey: cluster + "/" + name,
+			Before: before, After: map[string]any{"operation": op.ID, "gate": gate, "request": request}})
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.Approval.Requested(ctx, op, summary)
+	if fresh, err := s.Store.GetOperation(ctx, op.ID); err == nil {
+		op = fresh // with the gate ref, when the gate gave one
+	}
+	return &op, nil
 }
 
 // Preview runs the rules for req and writes nothing.
@@ -382,89 +517,247 @@ func (s *Service) Preview(ctx context.Context, p adapter.Principal, cluster, nam
 	return Preview{Values: pl.values, Application: pl.app, RequiredSecrets: secrets, Warnings: []string{}}, nil
 }
 
-// Delete disables an instance and starts its uninstall.
-func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, name string, ifMatch int64) (*store.Operation, error) {
+// Delete disables an instance and starts its uninstall. inst is the row
+// after the write. A gated uninstall changes no row: inst is the current row
+// and op is WAITING_APPROVAL.
+func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, name string, ifMatch int64) (inst store.Instance, op *store.Operation, err error) {
 	cur, err := s.Store.GetInstance(ctx, cluster, name)
 	if err != nil {
-		return nil, err
+		return inst, nil, err
 	}
 	if cur.ManagementMode == "IMPORTED" {
-		return nil, fail(http.StatusConflict, "instance %s is IMPORTED; adopt first", name)
+		return inst, nil, fail(http.StatusConflict, "instance %s is IMPORTED; adopt first", name)
 	}
 	if cur.RV != ifMatch {
-		return nil, store.ErrConflict
+		return inst, nil, store.ErrConflict
 	}
 	if !cur.Desired {
+		// The uninstall was accepted (and approved, when gated) already.
 		if op, err := s.Store.RunningOperation(ctx, cluster, name); err != nil || op != nil {
-			return op, err
+			return cur, op, err
 		}
 		if cur.ObservedGeneration == cur.Generation {
-			return nil, fail(http.StatusConflict, "instance %s is already uninstalled", name)
+			return inst, nil, fail(http.StatusConflict, "instance %s is already uninstalled", name)
 		}
 		// The last uninstall ended without removing the Application: retry it.
-		return s.retryUninstall(ctx, p, cur)
+		op, err := s.retryUninstall(ctx, p, cur)
+		return cur, op, err
 	}
-	all, err := s.Store.ClusterInstances(ctx, cluster)
+	if err := s.dependents(ctx, cur); err != nil {
+		return inst, nil, err
+	}
+	gate, err := s.uninstallGate(ctx, cur)
 	if err != nil {
-		return nil, err
+		return inst, nil, err
 	}
-	others := 0
-	for _, i := range all {
-		if i.Instance != name && i.Desired && i.Addon == cur.Addon {
-			others++
+	if gate != "" {
+		summary := fmt.Sprintf("uninstall %s (instance %s) on cluster %s", cur.Addon, name, cluster)
+		op, err := s.requestGated(ctx, p, "uninstall", gate, cluster, name, &cur, deleteRequest{Cluster: cluster, Instance: name}, "", summary)
+		if err != nil {
+			return inst, nil, err
 		}
+		return cur, op, nil
 	}
-	if others == 0 {
-		var dependents []string
-		for _, i := range all {
-			if i.Instance == name || !i.Desired {
-				continue
-			}
-			ad, err := s.Store.GetAddon(ctx, i.Addon)
-			if err != nil {
-				return nil, err
-			}
-			for _, d := range ad.DependsOn {
-				if d == cur.Addon {
-					dependents = append(dependents, i.Instance)
-				}
-			}
-		}
-		if len(dependents) > 0 {
-			return nil, fail(http.StatusConflict, "instances %s depend on addon %s; uninstall them first", strings.Join(dependents, ", "), cur.Addon)
-		}
-	}
-	var op store.Operation
+	var o store.Operation
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
-		if err := clusterReady(tx, cluster); err != nil {
+		var err error
+		if inst, err = s.commitDelete(tx, p.Subject, cur, ""); err != nil {
 			return err
 		}
-		locked, err := tx.GetInstanceForUpdate(cluster, name)
-		if err != nil {
-			return err
-		}
-		if locked.RV != cur.RV {
-			return store.ErrConflict
-		}
-		if err := tx.SupersedeRunning(cluster, name); err != nil {
-			return err
-		}
-		next := locked
-		next.Desired = false
-		next.Generation++
-		after, err := tx.PutInstance(next)
-		if err != nil {
-			return err
-		}
-		if op, err = tx.CreateOperation(store.Operation{Kind: "uninstall", Cluster: cluster, Instance: name, TargetGeneration: after.Generation, Actor: p.Subject}); err != nil {
-			return err
-		}
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "uninstall", ObjectKind: "instance", ObjectKey: cluster + "/" + name, Before: cur, After: after})
+		o, err = tx.CreateOperation(store.Operation{Kind: "uninstall", Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, Actor: p.Subject})
+		return err
 	})
 	if err != nil {
-		return nil, err
+		return store.Instance{}, nil, err
 	}
-	return &op, nil
+	return inst, &o, nil
+}
+
+// deleteRequest is the request a waiting uninstall stores. The row it was
+// checked against is params.rv.
+type deleteRequest struct {
+	Cluster  string `json:"cluster"`
+	Instance string `json:"instance"`
+}
+
+// dependents refuses to remove the last enabled instance of an addon that
+// other enabled instances depend on.
+func (s *Service) dependents(ctx context.Context, cur store.Instance) error {
+	all, err := s.Store.ClusterInstances(ctx, cur.Cluster)
+	if err != nil {
+		return err
+	}
+	for _, i := range all {
+		if i.Instance != cur.Instance && i.Desired && i.Addon == cur.Addon {
+			return nil // another instance still gives the addon
+		}
+	}
+	var dependents []string
+	for _, i := range all {
+		if i.Instance == cur.Instance || !i.Desired {
+			continue
+		}
+		ad, err := s.Store.GetAddon(ctx, i.Addon)
+		if err != nil {
+			return err
+		}
+		for _, d := range ad.DependsOn {
+			if d == cur.Addon {
+				dependents = append(dependents, i.Instance)
+			}
+		}
+	}
+	if len(dependents) > 0 {
+		return fail(http.StatusConflict, "instances %s depend on addon %s; uninstall them first", strings.Join(dependents, ", "), cur.Addon)
+	}
+	return nil
+}
+
+// uninstallGate returns the gate an uninstall of cur waits for, or "".
+func (s *Service) uninstallGate(ctx context.Context, cur store.Instance) (string, error) {
+	if s.Approval == nil {
+		return "", nil
+	}
+	cl, err := s.Store.GetCluster(ctx, cur.Cluster)
+	if err != nil {
+		return "", err
+	}
+	ad, err := s.Store.GetAddon(ctx, cur.Addon)
+	if err != nil {
+		return "", err
+	}
+	return s.gateFor(false, "uninstall", cl, ad), nil
+}
+
+// commitDelete disables the instance inside tx: it locks the row and checks
+// it is still want, ends every other unfinished Operation of the instance
+// (all but keep), and writes desired=false at the next generation with its
+// audit entry. Delete and Apply both use it.
+func (s *Service) commitDelete(tx *store.Tx, actor string, want store.Instance, keep string) (store.Instance, error) {
+	locked, err := lockRow(tx, want.Cluster, want.Instance, &want)
+	if err != nil {
+		return store.Instance{}, err
+	}
+	if err := tx.SupersedeOthers(want.Cluster, want.Instance, keep); err != nil {
+		return store.Instance{}, err
+	}
+	next := locked
+	next.Desired = false
+	next.Generation++
+	after, err := tx.PutInstance(next)
+	if err != nil {
+		return store.Instance{}, err
+	}
+	return after, tx.Audit(store.AuditEntry{Actor: actor, Action: "uninstall", ObjectKind: "instance", ObjectKey: want.Cluster + "/" + want.Instance, Before: want, After: after})
+}
+
+// changedWhileWaiting is the refusal of an approved change whose row is no
+// longer the row it was checked against.
+const changedWhileWaiting = "the instance changed while this Operation waited"
+
+// Apply writes an approved install, update or uninstall. It is the approval
+// Applier for those kinds: tx already holds the Operation row lock. It locks
+// the instance row, refuses the change when the row is not the one the
+// request saw (params.rv) or when the write rules now refuse it, then writes
+// the row as an ungated write would and starts the Operation at the new
+// generation.
+func (s *Service) Apply(ctx context.Context, tx *store.Tx, op store.Operation) error {
+	var prm struct {
+		Request json.RawMessage `json:"request"`
+		RV      int64           `json:"rv"`
+	}
+	if err := json.Unmarshal(op.Params, &prm); err != nil {
+		return &approval.Refused{Msg: "the Operation params cannot be read: " + err.Error()}
+	}
+	// The cluster first, then the row: the same lock order as every write.
+	if err := clusterReady(tx, op.Cluster); err != nil {
+		return refusal(err)
+	}
+	cur, err := tx.GetInstanceForUpdate(op.Cluster, op.Instance)
+	var want *store.Instance
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		if prm.RV != 0 {
+			return &approval.Refused{Msg: changedWhileWaiting}
+		}
+	case err != nil:
+		return err
+	case prm.RV == 0 || cur.RV != prm.RV:
+		return &approval.Refused{Msg: changedWhileWaiting}
+	default:
+		want = &cur
+	}
+	var gen int64
+	switch op.Kind {
+	case "install", "update":
+		gen, err = s.applyPut(ctx, tx, op, prm.Request, want)
+	case "uninstall":
+		gen, err = s.applyDelete(ctx, tx, op, want)
+	default:
+		return &approval.Refused{Msg: "instances cannot apply an Operation of kind " + op.Kind}
+	}
+	if err != nil {
+		return refusal(err)
+	}
+	ok, err := tx.StartWaitingOperation(op.ID, gen)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return approval.ErrNotWaiting
+	}
+	return nil
+}
+
+// applyPut runs the write rules again on today's catalog (not the caller's
+// role: see authorize) and writes the row. It returns the new generation.
+func (s *Service) applyPut(ctx context.Context, tx *store.Tx, op store.Operation, raw json.RawMessage, want *store.Instance) (int64, error) {
+	var req PutRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return 0, &approval.Refused{Msg: "the Operation request cannot be read: " + err.Error()}
+	}
+	pl, err := s.rules(ctx, op.Cluster, op.Instance, req)
+	if err != nil {
+		return 0, err
+	}
+	// The rules read the row outside tx. It is locked now, so it must be
+	// the same row.
+	if (pl.existing == nil) != (want == nil) || (want != nil && pl.existing.RV != want.RV) || pl.kind() != op.Kind {
+		return 0, &approval.Refused{Msg: changedWhileWaiting}
+	}
+	inst, err := s.commitPut(tx, op.Actor, op.Kind, pl, op.ID)
+	return inst.Generation, err
+}
+
+// applyDelete runs the uninstall rules again and disables the row. It
+// returns the new generation.
+func (s *Service) applyDelete(ctx context.Context, tx *store.Tx, op store.Operation, want *store.Instance) (int64, error) {
+	if want == nil || !want.Desired {
+		return 0, &approval.Refused{Msg: changedWhileWaiting}
+	}
+	if want.ManagementMode == "IMPORTED" {
+		return 0, fail(http.StatusConflict, "instance %s is IMPORTED; adopt first", want.Instance)
+	}
+	if err := s.dependents(ctx, *want); err != nil {
+		return 0, err
+	}
+	after, err := s.commitDelete(tx, op.Actor, *want, op.ID)
+	return after.Generation, err
+}
+
+// refusal turns what a write rule refused into the refusal of an approved
+// change. A conflict means the row changed. Any other error (the database)
+// stays as it is, so the Operation keeps waiting and the next poll tries
+// again.
+func refusal(err error) error {
+	var ie *Error
+	switch {
+	case errors.As(err, &ie):
+		return &approval.Refused{Msg: ie.Msg}
+	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrExists):
+		return &approval.Refused{Msg: changedWhileWaiting}
+	}
+	return err
 }
 
 // Desired builds the Application an existing instance row should have. It

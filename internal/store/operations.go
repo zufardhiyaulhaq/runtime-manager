@@ -62,8 +62,15 @@ func (t *Tx) CreateOperation(o Operation) (Operation, error) {
 
 // SupersedeRunning ends the unfinished operations of an instance.
 func (t *Tx) SupersedeRunning(cluster, instance string) error {
+	return t.SupersedeOthers(cluster, instance, "")
+}
+
+// SupersedeOthers ends the unfinished operations of an instance, except the
+// operation keep. An approved change uses it: its own Operation is the one
+// that goes on.
+func (t *Tx) SupersedeOthers(cluster, instance, keep string) error {
 	return t.Exec(`UPDATE operations SET state = 'SUPERSEDED', message = 'a newer change replaced it', finished_at = now(), updated_at = now()
-		WHERE cluster = $1 AND instance = $2 AND state IN ('RUNNING', 'WAITING_APPROVAL')`, cluster, instance)
+		WHERE cluster = $1 AND instance = $2 AND state IN ('RUNNING', 'WAITING_APPROVAL') AND id::text <> $3`, cluster, instance, keep)
 }
 
 // GetOperation reads one operation; a malformed id is ErrNotFound.

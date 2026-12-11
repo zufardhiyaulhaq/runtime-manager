@@ -85,7 +85,7 @@ func (s *Service) autoInstall(ctx context.Context, p adapter.Principal, cl store
 		out = append(out, AutoInstall{Addon: name, Error: "depends_on has a cycle among the addons to install"})
 	}
 	for _, name := range order {
-		_, op, _, err := s.Instances.Put(ctx, p, cl.Name, name, instances.PutRequest{Addon: name}, nil)
+		_, op, _, err := s.Instances.Put(ctx, p, cl.Name, name, instances.PutRequest{Addon: name}, nil, instances.PutOptions{NoGate: true})
 		switch {
 		case err != nil:
 			out = append(out, AutoInstall{Addon: name, Error: err.Error()})

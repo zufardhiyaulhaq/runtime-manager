@@ -54,9 +54,13 @@ func (s *Server) putInstance(w http.ResponseWriter, r *http.Request) {
 	if present {
 		ifMatch = &rv
 	}
-	inst, op, created, err := s.d.Instances.Put(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), req, ifMatch)
+	inst, op, created, err := s.d.Instances.Put(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), req, ifMatch, instances.PutOptions{})
 	if err != nil {
 		s.instErr(w, r, err)
+		return
+	}
+	if op != nil && op.State == store.OpWaitingApproval {
+		writeWaiting(w, inst, op)
 		return
 	}
 	SetETag(w, inst.RV)
@@ -75,12 +79,31 @@ func (s *Server) deleteInstance(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	op, err := s.d.Instances.Delete(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), rv)
+	inst, op, err := s.d.Instances.Delete(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), rv)
 	if err != nil {
 		s.instErr(w, r, err)
 		return
 	}
+	if op != nil && op.State == store.OpWaitingApproval {
+		writeWaiting(w, inst, op)
+		return
+	}
 	writeJSON(w, http.StatusAccepted, op)
+}
+
+// writeWaiting answers a write that waits for approval: 202 with the
+// Operation and the current row, unchanged. The row is left out when there
+// is none yet (a new install).
+func writeWaiting(w http.ResponseWriter, inst store.Instance, op *store.Operation) {
+	body := struct {
+		Instance  *store.Instance  `json:"instance,omitempty"`
+		Operation *store.Operation `json:"operation"`
+	}{Operation: op}
+	if inst.Instance != "" {
+		SetETag(w, inst.RV)
+		body.Instance = &inst
+	}
+	writeJSON(w, http.StatusAccepted, body)
 }
 
 func (s *Server) previewInstance(w http.ResponseWriter, r *http.Request) {

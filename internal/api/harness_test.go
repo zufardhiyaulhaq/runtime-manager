@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 
 	apispec "github.com/zufardhiyaulhaq/runtime-manager/api"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
@@ -114,6 +116,58 @@ type harness struct {
 	rlogs *syncBuffer
 	// cops is the cluster operations service, for tests that tune it.
 	cops *clusterops.Service
+	// approval gates every write of addon "gated" with gate.
+	approval *approval.Service
+	gate     *testGate
+}
+
+// gatedAddon is the addon the harness policy sends to testGateName.
+const (
+	gatedAddon   = "gated"
+	testGateName = "test-gate"
+)
+
+// testGate is the harness approval gate. Its refs are ref-1, ref-2, ...
+// and its decision is the test's to set; it starts pending.
+type testGate struct {
+	mu       sync.Mutex
+	requests []adapter.ApprovalRequest
+	decision adapter.ApprovalDecision
+}
+
+func (g *testGate) Name() string { return testGateName }
+
+func (g *testGate) Request(_ context.Context, r adapter.ApprovalRequest) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.requests = append(g.requests, r)
+	return "ref-" + strconv.Itoa(len(g.requests)), nil
+}
+
+func (g *testGate) Status(context.Context, string) (adapter.ApprovalDecision, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.decision.State == "" {
+		return adapter.ApprovalDecision{State: adapter.ApprovalPending}, nil
+	}
+	return g.decision, nil
+}
+
+func (g *testGate) seen() []adapter.ApprovalRequest {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]adapter.ApprovalRequest(nil), g.requests...)
+}
+
+// decide sets the gate's answer for every ref and runs one approval poll.
+func (h *harness) decide(state adapter.ApprovalState, msg string) {
+	h.t.Helper()
+	h.gate.mu.Lock()
+	h.gate.decision = adapter.ApprovalDecision{State: state, Message: msg}
+	h.gate.mu.Unlock()
+	if err := h.approval.Poll(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 // fillTokens plays the token controller: it fills every token Secret on get.
@@ -184,6 +238,16 @@ func newHarness(t *testing.T) *harness {
 	inst := &instances.Service{Store: st, Drivers: map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}, Authorizer: authz}
 	ob.Instances = inst
 	logs := &syncBuffer{}
+	gate := &testGate{}
+	gates := map[string]adapter.ApprovalGate{testGateName: gate}
+	policy, err := approval.NewPolicy([]config.ApprovalRule{{Addons: []string{gatedAddon}, Gate: testGateName}}, gates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appr := &approval.Service{Store: st, Policy: policy, Gates: gates, Authz: authz,
+		Appliers: map[string]approval.Applier{"install": inst.Apply, "update": inst.Apply, "uninstall": inst.Apply},
+		Log:      slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	inst.Approval = appr
 	h := api.NewHandler(api.Deps{
 		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Store:  st,
@@ -198,7 +262,7 @@ func newHarness(t *testing.T) *harness {
 	rlogs := &syncBuffer{}
 	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, Login: ob.Login, NewArgoCD: newArgo,
 		Logger: slog.New(slog.NewTextHandler(rlogs, nil)), LeaderRetry: 100 * time.Millisecond}
-	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops}
+	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops, approval: appr, gate: gate}
 }
 
 // startReconciler runs the reconciler against the harness until the test

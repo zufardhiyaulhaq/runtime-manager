@@ -321,7 +321,7 @@ func TestRefreshUnreachableTargetIsPerCluster(t *testing.T) {
 		return strings.HasPrefix(msg, "credential refresh: ") && strings.Contains(msg, "server version")
 	})
 	// The worker still runs: an install on c2 after the failure is applied.
-	_, _, _, err := e.svc.Put(bg, admin, "c2", "a", instances.PutRequest{Addon: "a"}, nil)
+	_, _, _, err := e.svc.Put(bg, admin, "c2", "a", instances.PutRequest{Addon: "a"}, nil, instances.PutOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

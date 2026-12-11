@@ -330,3 +330,25 @@ func TestReplaceOrphansLeavesOthersAlone(t *testing.T) {
 		t.Errorf("left = %+v", left)
 	}
 }
+
+func TestSupersedeOthersKeepsOne(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	keep := waitingOp(t, s, store.OpWaitingApproval)
+	run := waitingOp(t, s, store.OpRunning)
+	other := waitingOp(t, s, store.OpWaitingApproval)
+	var elsewhere store.Operation
+	mustTx(t, s, func(tx *store.Tx) (err error) {
+		elsewhere, err = tx.CreateOperation(store.Operation{Kind: "install", Cluster: "c1", Instance: "j", Actor: "a"})
+		return err
+	})
+	mustTx(t, s, func(tx *store.Tx) error { return tx.SupersedeOthers("c1", "i", keep.ID) })
+	for _, c := range []struct {
+		op   store.Operation
+		want string
+	}{{keep, store.OpWaitingApproval}, {run, store.OpSuperseded}, {other, store.OpSuperseded}, {elsewhere, store.OpRunning}} {
+		if got, _ := s.GetOperation(ctx, c.op.ID); got.State != c.want {
+			t.Errorf("op %s %s: state = %s, want %s", c.op.Kind, c.op.Instance, got.State, c.want)
+		}
+	}
+}

@@ -411,19 +411,34 @@ paths:
     put:
       operationId: putInstance
       tags: [instances]
-      description: Creates or changes an instance. A changed spec returns an Operation; the same spec returns 200 with no Operation.
+      description: >-
+        Creates or changes an instance. A changed spec returns an Operation; the same spec returns 200 with no Operation.
+        When an approval rule matches, the answer is 202: the instance row does not change and the Operation is
+        WAITING_APPROVAL until the gate decides.
       parameters: [{$ref: '#/components/parameters/ifMatchOptional'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/InstancePut'}}}}
       responses:
         "200": {$ref: '#/components/responses/InstanceWrite'}
         "201": {$ref: '#/components/responses/InstanceWrite'}
+        "202": {$ref: '#/components/responses/InstanceWaiting'}
         default: {$ref: '#/components/responses/Problem'}
     delete:
       operationId: deleteInstance
       tags: [instances]
+      description: >-
+        Disables an instance and starts its uninstall Operation (202 with the Operation). When an approval rule
+        matches, the 202 body is the current instance row, unchanged, and the WAITING_APPROVAL Operation.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       responses:
-        "202": {$ref: '#/components/responses/Operation'}
+        "202":
+          description: The uninstall Operation, or the instance and the Operation that waits for approval
+          headers: {ETag: {$ref: '#/components/headers/ETag'}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Operation'
+                  - $ref: '#/components/schemas/InstanceWaiting'
         default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}/instances/{n}:preview:
     parameters:
@@ -543,6 +558,10 @@ components:
       description: The instance and the Operation that applies it (null when nothing changed)
       headers: {ETag: {$ref: '#/components/headers/ETag'}}
       content: {application/json: {schema: {$ref: '#/components/schemas/InstanceWrite'}}}
+    InstanceWaiting:
+      description: The write waits for approval. The instance is the current row, unchanged; it is absent for a new install.
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/InstanceWaiting'}}}
     InstanceList:
       description: Instances
       content: {application/json: {schema: {$ref: '#/components/schemas/InstanceList'}}}
@@ -799,6 +818,12 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Operation'
             - type: "null"
+    InstanceWaiting:
+      type: object
+      required: [operation]
+      properties:
+        instance: {$ref: '#/components/schemas/Instance'}
+        operation: {$ref: '#/components/schemas/Operation'}
     Preview:
       type: object
       properties:

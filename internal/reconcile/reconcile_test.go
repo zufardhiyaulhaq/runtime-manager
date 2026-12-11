@@ -106,7 +106,7 @@ func (e *env) put(name string, vals map[string]any) *store.Operation {
 	if cur, err := e.store.GetInstance(bg, "c1", name); err == nil {
 		ifMatch = &cur.RV
 	}
-	_, op, _, err := e.svc.Put(bg, admin, "c1", name, instances.PutRequest{Addon: name, Values: vals}, ifMatch)
+	_, op, _, err := e.svc.Put(bg, admin, "c1", name, instances.PutRequest{Addon: name, Values: vals}, ifMatch, instances.PutOptions{})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestUninstallCascadeAndOrphan(t *testing.T) {
 	var ops []*store.Operation
 	for _, n := range []string{"a", "o"} {
 		i, _ := e.store.GetInstance(bg, "c1", n)
-		op, err := e.svc.Delete(bg, admin, "c1", n, i.RV)
+		_, op, err := e.svc.Delete(bg, admin, "c1", n, i.RV)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -350,7 +350,7 @@ func TestArgoCDDownMarksUnknown(t *testing.T) {
 		return i.State == store.StateUnknown
 	})
 	e.addon("b", "cascade")
-	_, _, _, err := e.svc.Put(bg, admin, "c1", "b", instances.PutRequest{Addon: "b"}, nil)
+	_, _, _, err := e.svc.Put(bg, admin, "c1", "b", instances.PutRequest{Addon: "b"}, nil, instances.PutOptions{})
 	if err != nil {
 		t.Fatalf("write while ArgoCD is down: %v", err)
 	}
