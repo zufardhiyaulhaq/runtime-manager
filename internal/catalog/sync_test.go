@@ -319,6 +319,10 @@ func TestAddonGoneAllMissing(t *testing.T) {
 	e.src.set("r1", merge(folder("web", "", map[string]string{"1.0.0": "default", "0.9.0": ""}, "prod"), folder("db", "", map[string]string{"1": "default"})))
 	e.sync()
 	webBefore := e.addon("web")
+	prodBefore, err := e.st.GetOverlay(bg, "web", "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.src.set("r2", folder("db", "", map[string]string{"1": "default"}))
 	e.sync()
 
@@ -330,8 +334,10 @@ func TestAddonGoneAllMissing(t *testing.T) {
 			t.Errorf("web %s = %s, want missing", v, got.Status)
 		}
 	}
-	if _, err := e.st.GetOverlay(bg, "web", "prod"); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("web overlay: %v, want deleted", err)
+	// The overlays stay: deleting them would change the values of the
+	// running Applications of web, while its versions stay to keep them.
+	if o, err := e.st.GetOverlay(bg, "web", "prod"); err != nil || o.RV != prodBefore.RV {
+		t.Errorf("web overlay: %+v, %v; want kept and not rewritten", o, err)
 	}
 	if v := e.version("manual", "1"); v.Status != "default" {
 		t.Errorf("manual 1 = %s; an API addon is not this source's", v.Status)

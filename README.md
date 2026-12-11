@@ -219,9 +219,9 @@ Each addon is applied on its own, all or nothing:
 - **Present files** are written when they differ from the database. A file that did not change is not written again, so its ETag stays.
 - **A version that is gone from git** becomes `missing`. Its row stays, so running instances keep working and render as before. A `missing` version takes no new installs. When the file comes back, the version gets its status from the file again.
 - **An overlay that is gone from git** is deleted.
-- **An addon folder that is gone from git** keeps its addon row; all its versions become `missing` and its overlays are deleted.
+- **An addon folder that is gone from git** keeps its addon row and its overlays; all its versions become `missing`.
 
-A sync never uninstalls anything and never changes an instance. Each sync that changed rows writes one audit row (actor `catalog:<source>`, action `sync`, object `catalog_source/<source>`, with the revision and the changed addons) and one `catalog.synced` event.
+A sync never changes an instance row and never uninstalls anything. But an overlay is part of the values of every running Application it matches: changing or removing an overlay file changes the values of those Applications at their next render. A removed addon folder keeps its overlays, so its running Applications keep their values. Each sync that changed rows writes one audit row (actor `catalog:<source>`, action `sync`, object `catalog_source/<source>`, with the revision and the changed addons) and one `catalog.synced` event.
 
 An addon that a source owns can only change in git. The API answers `PATCH` or `DELETE` on the addon, and any write to its versions or overlays, with `409`: `addon <a> is owned by catalog source <s>; change it in git`.
 

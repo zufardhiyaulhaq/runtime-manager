@@ -36,10 +36,13 @@ func (e *ownedError) Error() string { return "owned by " + e.owner }
 //   - a version in the store but not in parsed becomes missing; its row
 //     stays;
 //   - an overlay of this source that is not in parsed is deleted;
-//   - an addon of this source that is not in parsed keeps its row: all its
-//     versions become missing and its overlays are deleted.
+//   - an addon of this source that is not in parsed keeps its row and its
+//     overlays: all its versions become missing. Deleting its overlays
+//     would change the values of its running Applications.
 //
-// Nothing is uninstalled: no instance row is read or written. When rows
+// Nothing is uninstalled: no instance row is read or written. A changed or
+// deleted overlay still changes the values of the running Applications it
+// matches. When rows
 // changed, one audit row (actor catalog:<source>, action sync) and one
 // catalog.synced event are written at the end, with the revision and the
 // changed addons. An error that is not caused by one addon's rows (for
@@ -205,7 +208,7 @@ func applyAddon(tx *store.Tx, source string, af AddonFiles) (bool, error) {
 }
 
 // retireAddon handles an addon of this source that is gone from it: the row
-// stays, its versions become missing and its overlays are deleted.
+// and its overlays stay, and its versions become missing.
 func retireAddon(tx *store.Tx, source, name string) (bool, error) {
 	found, err := lockOwn(tx, source, name)
 	if err != nil || !found {
@@ -228,9 +231,5 @@ func retireAddon(tx *store.Tx, source, name string) (bool, error) {
 		}
 		changed = changed || wrote
 	}
-	deleted, err := tx.DeleteOverlaysOfSource(name, source, nil)
-	if err != nil {
-		return false, err
-	}
-	return changed || len(deleted) > 0, nil
+	return changed, nil
 }
