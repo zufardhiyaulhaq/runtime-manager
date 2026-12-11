@@ -71,6 +71,7 @@ var routes = []route{
 	{"POST", "/v1/operations/{id}:cancel", "cancelOperation", read},
 	{"POST", "/v1/operations/{id}:approval-callback", "approvalCallback", ActionAnonymous},
 	{"GET", "/v1/audit", "listAudit", read},
+	{"GET", "/v1/orphans", "listOrphans", read},
 }
 
 // Actions maps every operationId to the action it needs.

@@ -53,6 +53,11 @@ type Manager struct {
 	// instance, kept in leader memory (see deleteApp).
 	mu       sync.Mutex
 	breakers map[string]*breaker
+
+	// scanMu guards scans: the time of the last orphan scan of each
+	// cluster, kept in leader memory (see orphans).
+	scanMu sync.Mutex
+	scans  map[string]time.Time
 }
 
 // New returns a Manager.
@@ -75,7 +80,10 @@ func New(d Deps) *Manager {
 	if d.Config.MaxCascadeDeletesPerMinute <= 0 {
 		d.Config.MaxCascadeDeletesPerMinute = 10
 	}
-	return &Manager{d: d, breakers: map[string]*breaker{}}
+	if d.Config.OrphanScanInterval <= 0 {
+		d.Config.OrphanScanInterval = time.Hour
+	}
+	return &Manager{d: d, breakers: map[string]*breaker{}, scans: map[string]time.Time{}}
 }
 
 // IsLeader reports whether this replica runs the workers now.
@@ -291,7 +299,7 @@ func (m *Manager) runWorker(ctx context.Context, name string, wake <-chan struct
 }
 
 // Housekeep deletes Operations finished more than 90 days ago and refreshes
-// the operations gauge.
+// the operations and orphan gauges.
 func (m *Manager) Housekeep(ctx context.Context) error {
 	if _, err := m.d.Store.PurgeOperations(ctx, m.d.Now().Add(-90*24*time.Hour)); err != nil {
 		return err
@@ -306,5 +314,5 @@ func (m *Manager) Housekeep(ctx context.Context) error {
 	for _, s := range []string{store.OpRunning, store.OpWaitingApproval, store.OpSucceeded, store.OpFailed, store.OpSuperseded, store.OpCancelled} {
 		m.d.Metrics.Operations.WithLabelValues(s).Set(float64(counts[s]))
 	}
-	return nil
+	return m.setOrphanGauge(ctx)
 }

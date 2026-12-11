@@ -65,6 +65,7 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"patchArgoCDEndpoint":  s.patchArgoCDEndpoint,
 		"rotateClusterToken":   s.rotateClusterToken,
 		"listAudit":            s.listAudit,
+		"listOrphans":          s.listOrphans,
 		"listInstances":        s.listInstances,
 		"getInstance":          s.getInstance,
 		"putInstance":          s.putInstance,
@@ -165,6 +166,20 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items, next, err := s.d.Store.ListAudit(r.Context(), store.AuditFilter{Object: r.URL.Query().Get("object"), Actor: r.URL.Query().Get("actor")}, p)
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeList(w, items, next)
+}
+
+func (s *Server) listOrphans(w http.ResponseWriter, r *http.Request) {
+	p, ok := page(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	items, next, err := s.d.Store.ListOrphans(r.Context(), store.OrphanFilter{Cluster: q.Get("cluster"), ArgoCDInstance: q.Get("argocd_instance")}, p)
 	if err != nil {
 		s.storeErr(w, r, err)
 		return

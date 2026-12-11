@@ -568,6 +568,22 @@ paths:
       responses:
         "200": {$ref: '#/components/responses/AuditList'}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/orphans:
+    get:
+      operationId: listOrphans
+      tags: [orphans]
+      description: >-
+        Applications in the addons project of a cluster that no instance row owns (and that are not the
+        namespaces Application). The reconciler scans each READY cluster every reconcile.orphan_scan_interval and
+        replaces the rows of that cluster with the result. The list is a report only: nothing is deleted.
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/cursor'}
+        - {name: cluster, in: query, schema: {type: string}}
+        - {name: argocd_instance, in: query, schema: {type: string}}
+      responses:
+        "200": {$ref: '#/components/responses/OrphanList'}
+        default: {$ref: '#/components/responses/Problem'}
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer}
@@ -663,6 +679,9 @@ components:
     AuditList:
       description: Audit rows, newest first
       content: {application/json: {schema: {$ref: '#/components/schemas/AuditList'}}}
+    OrphanList:
+      description: Orphan Applications
+      content: {application/json: {schema: {$ref: '#/components/schemas/OrphanList'}}}
   schemas:
     Problem:
       type: object
@@ -944,6 +963,16 @@ components:
         object_key: {type: string}
         before: {}
         after: {}
+    Orphan:
+      type: object
+      required: [argocd_instance, cluster, project, name, first_seen, last_seen]
+      properties:
+        argocd_instance: {type: string}
+        cluster: {type: string}
+        project: {type: string}
+        name: {type: string, description: The Application name}
+        first_seen: {type: string, format: date-time}
+        last_seen: {type: string, format: date-time}
     Page:
       type: object
       properties:
@@ -966,3 +995,5 @@ components:
       allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Operation'}}}}]
     AuditList:
       allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/AuditEntry'}}}}]
+    OrphanList:
+      allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Orphan'}}}}]

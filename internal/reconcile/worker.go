@@ -73,6 +73,10 @@ func (m *Manager) pass(ctx context.Context, name string) error {
 		if err := m.endpoint(ctx, cl); err != nil && ctx.Err() == nil {
 			m.d.Logger.Warn("reconciler: endpoint change", "cluster", cl.Name, "err", err)
 		}
+		// A list problem is logged here and never stops the pass.
+		if err := m.orphans(ctx, c, inst, cl); err != nil && ctx.Err() == nil {
+			m.d.Logger.Warn("reconciler: orphan scan", "cluster", cl.Name, "err", err)
+		}
 	}
 	return nil
 }

@@ -13,6 +13,9 @@ type M struct {
 	DeleteBreakerTripped *prometheus.GaugeVec
 	// ApplicationDeletes counts the Application deletes ArgoCD accepted.
 	ApplicationDeletes *prometheus.CounterVec
+	// OrphanApplications counts the Applications in addons projects that no
+	// instance owns, by ArgoCD instance. Set in housekeeping.
+	OrphanApplications *prometheus.GaugeVec
 }
 
 // New registers the collectors on reg.
@@ -34,7 +37,10 @@ func New(reg prometheus.Registerer) *M {
 		ApplicationDeletes: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "runtime_manager_application_deletes_total", Help: "Application deletes sent to ArgoCD, by cascade.",
 		}, []string{"argocd", "cascade"}),
+		OrphanApplications: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "runtime_manager_orphan_applications", Help: "Applications in addons projects that no instance owns.",
+		}, []string{"argocd"}),
 	}
-	reg.MustRegister(m.ReconcileDuration, m.Operations, m.ArgoCDErrors, m.DeleteBreakerTripped, m.ApplicationDeletes)
+	reg.MustRegister(m.ReconcileDuration, m.Operations, m.ArgoCDErrors, m.DeleteBreakerTripped, m.ApplicationDeletes, m.OrphanApplications)
 	return m
 }

@@ -221,6 +221,14 @@ func (s *Server) PutApp(a api.Application) {
 	s.apps[a.Metadata.Name] = a
 }
 
+// RemoveApp removes an application as if someone else deleted it. It is not
+// a delete sent by the client, so Deletes() does not show it.
+func (s *Server) RemoveApp(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.apps, name)
+}
+
 func (s *Server) Apps() map[string]api.Application {
 	s.mu.Lock()
 	defer s.mu.Unlock()
