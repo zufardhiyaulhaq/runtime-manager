@@ -19,7 +19,7 @@ x-inventory-http-protocol:
     - request: GET <url>/clusters/<name>
       answer: The cluster object below. 404 means the inventory does not know the cluster.
     - request: GET <url>/clusters
-      answer: '{"clusters": [<cluster object>, ...]}. Every name is set and used once, or the whole list is refused.'
+      answer: '{"clusters": [<cluster object>, ...]}. Every name is set and used once, or the whole list is refused. An answer without the "clusters" list (for example {}) is a failure, not an empty list.'
   cluster:
     type: object
     required: [name, endpoint]

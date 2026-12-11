@@ -124,7 +124,7 @@ A re-read never onboards or offboards a cluster, and never touches clusters of o
 Your system answers 2 GET calls. When `token_env` is set, each call carries `Authorization: Bearer <token>`. Each call has a 10 second timeout, and a redirect is not followed.
 
 - `GET <url>/clusters/<name>` answers one cluster object. `404` means the inventory does not know the cluster.
-- `GET <url>/clusters` answers `{"clusters": [<cluster object>, ...]}`.
+- `GET <url>/clusters` answers `{"clusters": [<cluster object>, ...]}`. An answer without the `clusters` list (for example `{}` from a wrong URL) is a failed `List`, not an empty list, so it marks no cluster missing.
 
 ```json
 {"name": "c1", "env": "prod", "provider": "cloud-a", "labels": {"team": "payments"},

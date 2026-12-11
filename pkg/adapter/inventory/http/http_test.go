@@ -242,3 +242,26 @@ func TestHTTPInventoryErrorHasNoQuery(t *testing.T) {
 		}
 	}
 }
+
+// A 200 answer without a "clusters" key (for example a wrong URL that
+// answers {}) is an error, not an empty list: an empty list would flag every
+// cluster missing.
+func TestHTTPInventoryListWithoutClustersKeyIsError(t *testing.T) {
+	for _, body := range []string{`{}`, `{"items": []}`, `{"clusters": null}`} {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
+		inv, err := invhttp.New(invhttp.Options{Name: "inv", URL: ts.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := inv.List(t.Context()); err == nil || !strings.Contains(err.Error(), "clusters") {
+			t.Errorf("%s: List = %v, %v; want an error", body, got, err)
+		}
+		ts.Close()
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{"clusters": []}`)) }))
+	t.Cleanup(ts.Close)
+	inv, _ := invhttp.New(invhttp.Options{Name: "inv", URL: ts.URL})
+	if got, err := inv.List(t.Context()); err != nil || len(got) != 0 {
+		t.Errorf("an empty list: %v, %v; want no error", got, err)
+	}
+}

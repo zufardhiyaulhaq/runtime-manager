@@ -104,16 +104,21 @@ func (i *Inventory) Get(ctx context.Context, name string) (adapter.InventoryClus
 	return w.cluster(), nil
 }
 
-// List reads every cluster.
+// List reads every cluster. An answer without a "clusters" list (for example
+// {} from a wrong URL) is an error, not an empty list: an empty list would
+// mark every cluster of the inventory missing.
 func (i *Inventory) List(ctx context.Context) ([]adapter.InventoryCluster, error) {
 	var body struct {
-		Clusters []wire `json:"clusters"`
+		Clusters *[]wire `json:"clusters"`
 	}
 	if err := i.do(ctx, "/clusters", &body); err != nil {
 		return nil, err
 	}
-	out := make([]adapter.InventoryCluster, 0, len(body.Clusters))
-	for _, w := range body.Clusters {
+	if body.Clusters == nil {
+		return nil, fmt.Errorf("inventory http %q: GET %s/clusters: the answer has no \"clusters\" list", i.o.Name, i.url)
+	}
+	out := make([]adapter.InventoryCluster, 0, len(*body.Clusters))
+	for _, w := range *body.Clusters {
 		out = append(out, w.cluster())
 	}
 	return out, nil
