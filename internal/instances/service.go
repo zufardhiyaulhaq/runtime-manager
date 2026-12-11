@@ -383,6 +383,11 @@ func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name st
 			return inst, nil, false, store.ErrConflict
 		}
 		if sameSpec(*pl.existing, pl.next) {
+			// Nothing to change. A change that still waits would replace the
+			// spec the caller just asked for, so it ends here.
+			if err := s.supersedeWaiting(ctx, p, cluster, name, pl.existing); err != nil {
+				return inst, nil, false, err
+			}
 			return *pl.existing, nil, false, nil
 		}
 	} else if ifMatch != nil {
@@ -417,6 +422,23 @@ func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name st
 		return nil
 	})
 	return inst, op, pl.existing == nil, err
+}
+
+// supersedeWaiting ends the waiting Operations of an instance after a PUT of
+// its current spec, with one audit row, in a short transaction that locks the
+// row like any write. With nothing waiting it writes nothing.
+func (s *Service) supersedeWaiting(ctx context.Context, p adapter.Principal, cluster, name string, want *store.Instance) error {
+	return s.Store.InTx(ctx, func(tx *store.Tx) error {
+		if _, err := lockRow(tx, cluster, name, want); err != nil {
+			return err
+		}
+		ids, err := tx.SupersedeWaitingIDs(cluster, name, "a newer change replaced it: the current spec was sent again")
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "supersede", ObjectKind: "instance", ObjectKey: cluster + "/" + name,
+			Before: want, After: map[string]any{"superseded_operations": ids}})
+	})
 }
 
 // gateFor returns the gate a write waits for, or "" when it does not wait.

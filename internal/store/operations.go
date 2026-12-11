@@ -73,6 +73,17 @@ func (t *Tx) SupersedeWaiting(cluster, instance string) error {
 		WHERE cluster = $1 AND instance = $2 AND state = 'WAITING_APPROVAL'`, cluster, instance)
 }
 
+// SupersedeWaitingIDs is SupersedeWaiting with its own message, and it
+// returns the ids of the operations it ended.
+func (t *Tx) SupersedeWaitingIDs(cluster, instance, msg string) ([]string, error) {
+	rows, err := t.tx.Query(t.ctx, `UPDATE operations SET state = 'SUPERSEDED', message = $3, finished_at = now(), updated_at = now()
+		WHERE cluster = $1 AND instance = $2 AND state = 'WAITING_APPROVAL' RETURNING id::text`, cluster, instance, msg)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // SupersedeWaitingClusterOperations ends the operations of a kind that
 // belong to the cluster itself (not to an instance) and wait for approval. A
 // new request of the same kind uses it. namespace, when set, limits it to

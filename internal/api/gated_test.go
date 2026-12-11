@@ -468,3 +468,38 @@ func TestGatedRequestSupersedesRunningOpWhenApproved(t *testing.T) {
 		t.Errorf("new op = %+v", got)
 	}
 }
+
+// TestSameSpecPutSupersedesWaiting: a PUT of the current spec while another
+// change waits ends that change SUPERSEDED, so a later approval of it cannot
+// apply it. The answer is the same 200 as before and the row stays.
+func TestSameSpecPutSupersedesWaiting(t *testing.T) {
+	h := gatedReady(t)
+	h.startReconciler(config.Reconcile{})
+	h.installGated()
+	cur := h.instance("g")
+	op := waiting(h, put(h, "g", map[string]any{"addon": gatedAddon, "version": "2.0.0"}, "If-Match", `"`+itoa(cur.RV)+`"`), "update")
+	r := put(h, "g", map[string]any{"addon": gatedAddon, "version": "1.0.0"}, "If-Match", `"`+itoa(cur.RV)+`"`)
+	if r.Code != 200 {
+		t.Fatalf("same-spec put: %d %s", r.Code, r.Body)
+	}
+	if got := h.op(op.ID); got.State != store.OpSuperseded {
+		t.Fatalf("waiting op after a same-spec put = %s %q, want SUPERSEDED", got.State, got.Message)
+	}
+	if got := h.auditActions("instance/c1/g"); len(got) == 0 || got[0] != "supersede" {
+		t.Errorf("instance audit = %v, want a supersede row first", got)
+	}
+	if cb := h.callback(op.ID, decisionBody(op.GateRef, "approved"), true, time.Now()); cb.Code != 409 {
+		t.Errorf("approve the superseded op: %d %s", cb.Code, cb.Body)
+	}
+	if after := h.instance("g"); after.Version != "1.0.0" || after.RV != cur.RV || after.Generation != cur.Generation {
+		t.Errorf("row = %+v, want unchanged", after)
+	}
+	// With nothing waiting, a same-spec put still answers 200 and writes nothing.
+	n := len(h.auditActions("instance/c1/g"))
+	if r := put(h, "g", map[string]any{"addon": gatedAddon, "version": "1.0.0"}, "If-Match", `"`+itoa(cur.RV)+`"`); r.Code != 200 {
+		t.Fatalf("second same-spec put: %d %s", r.Code, r.Body)
+	}
+	if got := len(h.auditActions("instance/c1/g")); got != n {
+		t.Errorf("audit rows %d -> %d for a same-spec put with nothing waiting", n, got)
+	}
+}
