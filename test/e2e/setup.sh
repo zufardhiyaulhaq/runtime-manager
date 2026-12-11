@@ -31,6 +31,34 @@ for c in "${CLUSTERS[@]}"; do
   "${KIND[@]}" get kubeconfig --name "$c" > "$WORK/$c-kubeconfig"
 done
 
+# Pre-load images: pull each image once on the host and load it into the kind
+# nodes, so a slow registry pull inside kind does not time out a rollout or a
+# test. All these images use imagePullPolicy IfNotPresent. A failed pull or
+# load only prints a warning: the cluster then pulls the image itself.
+PLATFORM="linux/$(docker version -f '{{.Server.Arch}}')"
+preload() {
+  local cluster=$1 img archive="$WORK/image.tar"
+  shift
+  for img in "$@"; do
+    if ! docker image inspect "$img" >/dev/null 2>&1 && ! docker pull -q --platform "$PLATFORM" "$img" >/dev/null; then
+      echo "warning: could not pull $img; $cluster pulls it itself" >&2
+      continue
+    fi
+    if docker save --platform "$PLATFORM" -o "$archive" "$img" && "${KIND[@]}" load image-archive "$archive" --name "$cluster" >/dev/null; then
+      echo "loaded $img into $cluster"
+    else
+      echo "warning: could not load $img into $cluster; it pulls the image itself" >&2
+    fi
+    rm -f "$archive"
+  done
+}
+ARGOCD_IMAGES=$(curl -fsSL "https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/install.yaml" | awk '$1 == "image:" {print $2}' | sort -u)
+# shellcheck disable=SC2086 # one image per word
+preload rm-argocd $ARGOCD_IMAGES "$CHART_SERVER_IMAGE"
+for c in rm-target-1 rm-target-2; do
+  preload "$c" "$CHART_IMAGE:$CHART_OLD" "$CHART_IMAGE:$CHART_NEW"
+done
+
 k() { kubectl --context kind-rm-argocd "$@"; }
 k1() { kubectl --context kind-rm-target-1 "$@"; }
 apply_secret() { k -n "$SECRET_NS" create secret generic "$@" --dry-run=client -o yaml | k apply -f - >/dev/null; }
