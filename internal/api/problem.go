@@ -37,6 +37,11 @@ func (s *Server) storeErr(w http.ResponseWriter, r *http.Request, err error) {
 		WriteProblem(w, http.StatusPreconditionFailed, "", "the object changed; read it again and retry with its new ETag")
 	case errors.Is(err, store.ErrInUse):
 		WriteProblem(w, http.StatusConflict, "In use", err.Error())
+	case store.IsConcurrentChange(err):
+		// A deadlock victim or a serialization failure: the transaction was
+		// rolled back and nothing was written. It is not retried here,
+		// because some writes call ArgoCD or return values from inside it.
+		WriteProblem(w, http.StatusConflict, "", "a concurrent change won; retry the request")
 	default:
 		s.internal(w, r, err)
 	}

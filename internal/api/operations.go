@@ -45,7 +45,7 @@ func (s *Server) cancelOperation(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, approval.ErrNotWaiting):
 		WriteProblem(w, http.StatusConflict, "", err.Error())
 	default:
-		s.internal(w, r, err)
+		s.storeErr(w, r, err)
 	}
 }
 

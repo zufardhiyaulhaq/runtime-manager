@@ -264,6 +264,14 @@ func isUnique(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+// IsConcurrentChange reports a transaction that Postgres ended because a
+// concurrent transaction won: a deadlock victim (40P01) or a serialization
+// failure (40001). Nothing of it was written; the client may retry.
+func IsConcurrentChange(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "40P01" || pgErr.Code == "40001")
+}
+
 // isFK reports a foreign-key violation.
 func isFK(err error) bool {
 	var pgErr *pgconn.PgError
