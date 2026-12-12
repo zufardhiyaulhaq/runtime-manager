@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { can } from '@/lib/roles'
-import { OffboardDialog, RotateDialog, UninstallDialog } from './cluster-actions'
+import { OffboardDialog, RELOAD, RotateDialog, UninstallDialog } from './cluster-actions'
 import {
   ActivityTab,
   CapabilitiesTab,
@@ -39,6 +39,8 @@ export default function Cluster() {
   const [offboard, setOffboard] = useState(false)
   const [rotate, setRotate] = useState(false)
   const [rotated, setRotated] = useState(false)
+  // The ETag the user saw when a dialog opened. A refetch must not change it.
+  const [pinned, setPinned] = useState('')
 
   const q = useQuery({
     queryKey: ['cluster', c],
@@ -46,7 +48,7 @@ export default function Cluster() {
       const { data, response } = await api.GET('/v1/clusters/{c}', {
         params: { path: { c } },
       })
-      return { cluster: data ?? {}, etag: response.headers.get('ETag') ?? '' }
+      return { cluster: data ?? {}, etag: response.headers.get('ETag') ?? undefined }
     },
     refetchInterval: interval,
     refetchIntervalInBackground: false,
@@ -71,6 +73,7 @@ export default function Cluster() {
   }
 
   const { cluster, etag } = q.data
+  const noRv = !etag
   const tab = TABS.some(([v]) => v === params.get('tab')) ? params.get('tab')! : 'instances'
   const canWrite = can(me, 'write')
   const isAdmin = can(me, 'admin')
@@ -98,12 +101,26 @@ export default function Cluster() {
               </Button>
             )}
             {isAdmin && cluster.state === 'READY' && (
-              <Button variant="outline" onClick={() => setRotate(true)}>
+              <Button
+                variant="outline"
+                disabled={noRv}
+                onClick={() => {
+                  setPinned(etag ?? '')
+                  setRotate(true)
+                }}
+              >
                 Rotate token
               </Button>
             )}
             {isAdmin && !offboarded && (
-              <Button variant="destructive" onClick={() => setOffboard(true)}>
+              <Button
+                variant="destructive"
+                disabled={noRv}
+                onClick={() => {
+                  setPinned(etag ?? '')
+                  setOffboard(true)
+                }}
+              >
                 Offboard
               </Button>
             )}
@@ -135,6 +152,7 @@ export default function Cluster() {
           <p className="text-muted-foreground">{cluster.inventory_note}</p>
         )}
         {cluster.last_error && <Problem error={new Error(cluster.last_error)} />}
+        {isAdmin && noRv && <p role="alert">{RELOAD}</p>}
         {rotated && <p role="status">Token rotated.</p>}
       </div>
 
@@ -176,10 +194,10 @@ export default function Cluster() {
       )}
       {isAdmin && (
         <>
-          <OffboardDialog cluster={c} etag={etag} open={offboard} onOpenChange={setOffboard} />
+          <OffboardDialog cluster={c} etag={pinned} open={offboard} onOpenChange={setOffboard} />
           <RotateDialog
             cluster={c}
-            etag={etag}
+            etag={pinned}
             open={rotate}
             onOpenChange={setRotate}
             onRotated={() => setRotated(true)}

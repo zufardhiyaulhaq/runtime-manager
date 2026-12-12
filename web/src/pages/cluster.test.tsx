@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
@@ -434,4 +434,108 @@ describe('Rotate token', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Rotate' }))
     expect(await within(dialog).findByText('ArgoCD refused the token')).toBeInTheDocument()
   })
+})
+
+describe('Failed reads and the rv', () => {
+  async function openUninstall(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: 'Uninstall cm-a' }))
+    return screen.findByRole('dialog')
+  }
+
+  it('keeps Uninstall enabled when the addon read fails, and still sends If-Match', async () => {
+    show(['operator'])
+    let ifMatch: string | null = null
+    server.use(
+      http.get('/v1/addons/cert-manager', () =>
+        HttpResponse.json({ title: 'x', status: 500, detail: 'boom' }, { status: 500 }),
+      ),
+      http.delete('/v1/clusters/c1/instances/cm-a', ({ request }) => {
+        ifMatch = request.headers.get('If-Match')
+        return HttpResponse.json({ id: 'op-9', state: 'RUNNING' }, { status: 202 })
+      }),
+    )
+    const user = userEvent.setup()
+    const dialog = await openUninstall(user)
+    expect(await within(dialog).findByText(/Uninstall policy unknown/)).toBeInTheDocument()
+    const button = within(dialog).getByRole('button', { name: 'Uninstall' })
+    expect(button).toBeEnabled()
+    await user.click(button)
+    await screen.findByText('operation page')
+    expect(ifMatch).toBe('"3"')
+  })
+
+  it('disables Uninstall when the instance read fails', async () => {
+    show(['operator'])
+    server.use(
+      http.get('/v1/clusters/c1/instances/cm-a', () =>
+        HttpResponse.json({ title: 'x', status: 500, detail: 'instance down' }, { status: 500 }),
+      ),
+    )
+    const user = userEvent.setup()
+    const dialog = await openUninstall(user)
+    expect(await within(dialog).findByText('instance down')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Uninstall' })).toBeDisabled()
+  })
+
+  it('disables Uninstall when the instance answer has no ETag', async () => {
+    show(['operator'])
+    server.use(
+      http.get('/v1/clusters/c1/instances/cm-a', () => HttpResponse.json(instance('cm-a'))),
+    )
+    const user = userEvent.setup()
+    const dialog = await openUninstall(user)
+    expect(await within(dialog).findByText('Reload the page to continue.')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Uninstall' })).toBeDisabled()
+  })
+
+  it('disables Offboard and Rotate when the cluster answer has no ETag', async () => {
+    show(['admin'])
+    server.use(http.get('/v1/clusters/c1', () => HttpResponse.json(cluster)))
+    expect(await screen.findByText('Reload the page to continue.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Offboard' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Rotate token' })).toBeDisabled()
+  })
+
+  it.each(['offboard', 'rotate'])(
+    'sends the ETag seen when the %s dialog opened',
+    async (which) => {
+      show(['admin'])
+      const seen: (string | null)[] = []
+      server.use(
+        http.delete('/v1/clusters/c1', ({ request }) => {
+          seen.push(request.headers.get('If-Match'))
+          return HttpResponse.json({ id: 'op-off', state: 'RUNNING' }, { status: 202 })
+        }),
+        http.post('/v1/clusters/c1\\:rotate-token', ({ request }) => {
+          seen.push(request.headers.get('If-Match'))
+          return HttpResponse.json(cluster)
+        }),
+      )
+      const user = userEvent.setup()
+      await user.click(
+        await screen.findByRole('button', {
+          name: which === 'offboard' ? 'Offboard' : 'Rotate token',
+        }),
+      )
+      const dialog = await screen.findByRole('dialog')
+      // The cluster changes while the dialog is open.
+      let refetched = false
+      server.use(
+        http.get('/v1/clusters/c1', () => {
+          refetched = true
+          return HttpResponse.json(cluster, { headers: { ETag: '"9"' } })
+        }),
+      )
+      window.dispatchEvent(new Event('visibilitychange'))
+      await waitFor(() => expect(refetched).toBe(true))
+      if (which === 'offboard') {
+        await user.type(within(dialog).getByLabelText(/to confirm/), 'c1')
+        await user.click(within(dialog).getByRole('button', { name: 'Offboard cluster' }))
+      } else {
+        await user.click(within(dialog).getByRole('button', { name: 'Rotate' }))
+      }
+      await waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]).toBe('"7"')
+    },
+  )
 })

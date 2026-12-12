@@ -18,6 +18,8 @@ function MutationError({ error }: { error: unknown }) {
   return <Problem error={error} />
 }
 
+export const RELOAD = 'Reload the page to continue.'
+
 const opHref = (id: string) => `/operations/${encodeURIComponent(id)}`
 
 type Dialog = { open: boolean; onOpenChange: (open: boolean) => void }
@@ -39,7 +41,7 @@ export function UninstallDialog({
       const { data, response } = await api.GET('/v1/clusters/{c}/instances/{n}', {
         params: { path: { c: cluster, n: instance } },
       })
-      return { addon: data?.addon ?? '', etag: response.headers.get('ETag') ?? '' }
+      return { addon: data?.addon ?? '', etag: response.headers.get('ETag') ?? undefined }
     },
   })
   const addonName = inst.data?.addon ?? ''
@@ -52,12 +54,14 @@ export function UninstallDialog({
       return data?.uninstall_policy ?? ''
     },
   })
+  const etag = inst.data?.etag
   const mutation = useMutation({
     mutationFn: async () => {
+      if (!etag) throw new Error(RELOAD)
       const { data } = await api.DELETE('/v1/clusters/{c}/instances/{n}', {
         params: {
           path: { c: cluster, n: instance },
-          header: { 'If-Match': inst.data?.etag ?? '' },
+          header: { 'If-Match': etag ?? '' },
         },
       })
       // The answer is an Operation, or { instance, operation } when it waits.
@@ -67,12 +71,17 @@ export function UninstallDialog({
     onSuccess: (id) => void navigate(opHref(id)),
   })
 
-  const loadError = inst.error ?? addon.error
+  // A failed policy read does not block the uninstall: the server needs only
+  // the rv. A failed instance read does, because there is no rv.
+  const loading = inst.isPending || (addonName !== '' && addon.isPending && !addon.error)
+  const noRv = !inst.isPending && !inst.error && !etag
   const policy = addon.data
   let effect = 'Checking what the addon does on uninstall…'
-  if (policy === 'cascade') effect = 'Policy cascade: this deletes the objects on the cluster.'
+  if (addon.error) effect = 'Uninstall policy unknown.'
+  else if (policy === 'cascade') effect = 'Policy cascade: this deletes the objects on the cluster.'
   else if (policy === 'orphan') effect = 'Policy orphan: this leaves the objects on the cluster.'
-  else if (policy === '') effect = 'The addon has no uninstall policy. The server default applies.'
+  else if (policy === '' || (!loading && policy === undefined))
+    effect = 'The addon has no uninstall policy. The server default applies.'
 
   return (
     <ConfirmDialog
@@ -87,10 +96,11 @@ export function UninstallDialog({
       }
       confirmLabel="Uninstall"
       destructive
-      pending={policy === undefined || mutation.isPending}
+      pending={loading || !!inst.error || noRv || mutation.isPending}
       onConfirm={() => mutation.mutate()}
     >
-      {loadError && <Problem error={loadError} />}
+      {inst.error && <Problem error={inst.error} />}
+      {noRv && <p role="alert">{RELOAD}</p>}
       {mutation.error && <MutationError error={mutation.error} />}
     </ConfirmDialog>
   )
@@ -115,6 +125,7 @@ export function OffboardDialog({
   open,
   onOpenChange,
 }: Dialog & { cluster: string; etag: string }) {
+  // The parent passes the ETag it saw when the dialog opened.
   const navigate = useNavigate()
   const [mode, setMode] = useState<Mode>('orphan')
   const name = useId()
