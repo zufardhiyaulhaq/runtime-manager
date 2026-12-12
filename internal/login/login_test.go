@@ -12,6 +12,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -133,6 +134,36 @@ type envOpts struct {
 	externalURL string
 	// noLogin leaves Services.Login nil.
 	noLogin bool
+	// store replaces the fresh test store.
+	store *store.Store
+}
+
+// slowStore opens a migrated store in a fresh schema with a pool of 10
+// connections, where each insert into login_states takes sleep: a busy
+// database.
+func slowStore(t *testing.T, sleep time.Duration) *store.Store {
+	t.Helper()
+	u := storetest.URL(t)
+	sep := "?"
+	if strings.Contains(u, "?") {
+		sep = "&"
+	}
+	s, err := store.OpenInSchema(context.Background(), u+sep+"pool_max_conns=10", storetest.Schema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = s.DropSchema(context.Background())
+		s.Close()
+	})
+	if err := s.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, s, `CREATE FUNCTION slow_login_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN PERFORM pg_sleep(`+strconv.FormatFloat(sleep.Seconds(), 'f', 3, 64)+`); RETURN NEW; END $$`)
+	storetest.Exec(t, s, `CREATE TRIGGER slow_login_insert BEFORE INSERT ON login_states
+		FOR EACH ROW EXECUTE FUNCTION slow_login_insert()`)
+	return s
 }
 
 // newEnv runs the API with the login on a test server, against a fake
@@ -143,7 +174,10 @@ func newEnv(t *testing.T, o envOpts) *env {
 	if o.down {
 		idp.SetDown(true)
 	}
-	st := storetest.New(t)
+	st := o.store
+	if st == nil {
+		st = storetest.New(t)
+	}
 	logs := &logBuffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	rec := &tokenRecorder{}
@@ -649,6 +683,63 @@ func TestLoginFloodEvictsOldest(t *testing.T) {
 		t.Errorf("/v1/me = %d %s", a.StatusCode, a.body)
 	}
 	e.wantMetrics(1, 0)
+}
+
+// TestLoginFloodDoesNotStallOthers: many parallel starts on a busy database
+// do not hold every pool connection, so a session request still answers
+// fast. Each insert takes 80 ms here: when the starts must go one at a time,
+// 50 of them need 4 s, and the pool is full of starts that wait.
+func TestLoginFloodDoesNotStallOthers(t *testing.T) {
+	e := newEnv(t, envOpts{store: slowStore(t, 80*time.Millisecond)})
+	b := e.browser()
+	b.loginOK("")
+	const n = 50
+	codes := make(chan int, n)
+	var wg sync.WaitGroup
+	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := c.Get(e.srv.URL + "/auth/login")
+			if err != nil {
+				codes <- 0
+				return
+			}
+			resp.Body.Close()
+			codes <- resp.StatusCode
+		}()
+	}
+	time.Sleep(200 * time.Millisecond) // the starts use the pool now
+	t0 := time.Now()
+	a := b.get("/v1/me")
+	took := time.Since(t0)
+	wg.Wait()
+	close(codes)
+	if a.StatusCode != 200 {
+		t.Errorf("/v1/me during the flood = %d %s", a.StatusCode, a.body)
+	}
+	if took > 2*time.Second {
+		t.Errorf("/v1/me during the flood took %v, want under 2s", took)
+	}
+	for code := range codes {
+		if code != http.StatusFound {
+			t.Errorf("a start in the flood = %d, want 302", code)
+		}
+	}
+}
+
+// TestLoginStartStoreTimeout: Start gives the database a time limit (5 s,
+// shorter here); a slower database is a 500, not a request that hangs.
+func TestLoginStartStoreTimeout(t *testing.T) {
+	defer login.SetStoreTimeout(200 * time.Millisecond)()
+	e := newEnv(t, envOpts{store: slowStore(t, 2*time.Second)})
+	t0 := time.Now()
+	wantProblem(t, "login on a slow database", e.browser().get("/auth/login"), 500, "internal error")
+	if took := time.Since(t0); took > time.Second {
+		t.Errorf("login on a slow database took %v, want the 200ms limit", took)
+	}
+	e.wantMetrics(0, 1)
 }
 
 func TestCallbackProviderError(t *testing.T) {

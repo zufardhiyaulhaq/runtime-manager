@@ -159,17 +159,21 @@ func TestLoginStateCap(t *testing.T) {
 	}
 }
 
-// TestLoginStateCapConcurrent: concurrent starts never leave more than max
-// rows.
+// TestLoginStateCapConcurrent: concurrent starts take no lock and all
+// succeed. The cap is soft: each start sees only the rows committed before
+// its DELETE, so the table holds at most max-1+N rows (N starts at the same
+// time) and at least 1 (the last one committed). The next start brings it
+// back to max.
 func TestLoginStateCapConcurrent(t *testing.T) {
 	s := storetest.New(t)
+	const n, max = 20, 3
 	var wg sync.WaitGroup
-	errs := make(chan error, 20)
-	for i := 0; i < 20; i++ {
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- s.CreateLoginState(ctx, hashOf(fmt.Sprint("c", i)), store.LoginState{Nonce: "n"}, time.Minute, 3)
+			errs <- s.CreateLoginState(ctx, hashOf(fmt.Sprint("c", i)), store.LoginState{Nonce: "n"}, time.Minute, max)
 		}()
 	}
 	wg.Wait()
@@ -179,9 +183,16 @@ func TestLoginStateCapConcurrent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var n int
-	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM login_states`).Scan(&n); err != nil || n != 3 {
-		t.Errorf("rows = %d %v, want 3", n, err)
+	var rows int
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM login_states`).Scan(&rows); err != nil || rows < 1 || rows > max+n-1 {
+		t.Errorf("rows = %d %v, want 1 to %d", rows, err, max+n-1)
+	}
+	t.Logf("rows after %d concurrent starts with max %d: %d", n, max, rows)
+	if err := s.CreateLoginState(ctx, hashOf("after"), store.LoginState{Nonce: "n"}, time.Minute, max); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM login_states`).Scan(&rows); err != nil || rows != max {
+		t.Errorf("rows after one more start = %d %v, want %d", rows, err, max)
 	}
 }
 

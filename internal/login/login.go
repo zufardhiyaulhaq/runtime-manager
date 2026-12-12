@@ -36,6 +36,10 @@ const (
 	callbackPath = "/auth/callback"
 )
 
+// storeTimeout limits the database calls of a login start, so a flood of
+// starts on a slow database cannot hold the connection pool for long.
+var storeTimeout = 5 * time.Second
+
 // The problem details. They are fixed: the reason of a failure goes to the
 // log, never a code, state, token or session id.
 const (
@@ -133,7 +137,9 @@ func (f *Flow) Start(w http.ResponseWriter, r *http.Request) {
 	}
 	verifier := oauth2.GenerateVerifier()
 	st := store.LoginState{Nonce: nonce, Verifier: verifier, ReturnTo: returnTo(r.URL.Query().Get("return_to"))}
-	if err := f.Store.CreateLoginState(r.Context(), session.Hash(state), st, stateTTL, maxPending); err != nil {
+	ctx, cancel := context.WithTimeout(r.Context(), storeTimeout)
+	defer cancel()
+	if err := f.Store.CreateLoginState(ctx, session.Hash(state), st, stateTTL, maxPending); err != nil {
 		f.fail(w, http.StatusInternalServerError, detailInternal, "store error", "error", err)
 		return
 	}

@@ -82,24 +82,20 @@ func (s *Store) PurgeLogin(ctx context.Context, idle time.Duration) (sessions, l
 	return sessions, logins, err
 }
 
-// loginLockKey is the advisory lock key that serializes CreateLoginState in
-// this schema: a class of its own, then the schema.
-const loginLockKey = `1819240297, hashtext(current_schema() || '/login_states')`
-
-// CreateLoginState stores a pending login. It first deletes the expired
-// ones, then the oldest pending ones (by expires_at, then state_hash) so that
-// at most max-1 remain, then inserts. A flood of starts so evicts old logins
-// and never refuses the newest one. Concurrent callers take turns, so there
-// are never more than max rows.
+// CreateLoginState stores a pending login. In one transaction it deletes the
+// expired ones, then the oldest pending ones (by expires_at, then
+// state_hash) so that at most max-1 remain, then inserts. A flood of starts
+// so evicts old logins and never refuses the newest one. There is no lock:
+// concurrent callers do not wait for each other, so the cap is soft. Each
+// caller sees only the rows committed before its DELETE, so the table can
+// hold up to max-1+N rows for a moment, where N is the number of callers
+// running at the same time; the next caller brings it back to max.
 func (s *Store) CreateLoginState(ctx context.Context, stateHash []byte, st LoginState, ttl time.Duration, max int) error {
 	keep := 0
 	if max > 1 {
 		keep = max - 1
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+loginLockKey+`)`); err != nil {
-			return err
-		}
 		if _, err := tx.Exec(ctx, `DELETE FROM login_states WHERE expires_at <= now()`); err != nil {
 			return err
 		}
