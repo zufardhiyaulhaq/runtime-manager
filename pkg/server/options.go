@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"net"
+	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
@@ -27,6 +28,9 @@ type options struct {
 	catalogs    []adapter.CatalogSource
 	apiL, opsL  net.Listener
 	logger      *slog.Logger
+	// oidcRetry is the wait between failed discovery attempts; 0 is the
+	// provider's default. Only tests set it.
+	oidcRetry time.Duration
 }
 
 // WithCredentialStore adds a store for its ref scheme. Same scheme as the
@@ -45,7 +49,9 @@ func WithAuthStrategy(s adapter.ClusterAuthStrategy) Option {
 	return func(o *options) { o.strategies = append(o.strategies, s) }
 }
 
-// WithAuthenticator adds an Authenticator before the built-in static tokens.
+// WithAuthenticator adds an Authenticator. Added ones run first, in the order
+// given, before the built-in ones: oidc bearer tokens (when auth.oidc is
+// set), static tokens, then the session cookie (when auth.oidc is set).
 func WithAuthenticator(a adapter.Authenticator) Option {
 	return func(o *options) { o.authn = append(o.authn, a) }
 }

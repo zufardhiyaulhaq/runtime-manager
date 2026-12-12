@@ -28,6 +28,9 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		for _, a := range s.d.Authenticators {
 			p, ok, err := a.Authenticate(r)
 			if err != nil {
+				// The error says what failed; the request's credential,
+				// cookie and headers are never logged.
+				s.log.Warn("authentication failed", "authenticator", a.Name(), "err", err.Error())
 				WriteProblem(w, http.StatusUnauthorized, "", "authentication failed")
 				return
 			}
@@ -80,7 +83,7 @@ func (s *Server) csrfRefusal(r *http.Request, p adapter.Principal) string {
 
 func needLogin(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="runtime-manager"`)
-	WriteProblem(w, http.StatusUnauthorized, "", "log in with a bearer token")
+	WriteProblem(w, http.StatusUnauthorized, "", "log in")
 }
 
 // authorize checks the caller's role. An anonymous route skips it. Any other

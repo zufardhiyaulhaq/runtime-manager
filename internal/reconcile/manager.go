@@ -60,6 +60,21 @@ type Deps struct {
 	Catalog          CatalogSyncer
 	CatalogIntervals map[string]time.Duration
 	CatalogMinGap    time.Duration
+	// Sessions, when set, is the store of login sessions. The leader counts
+	// the live ones (seen within SessionIdle) into the sessions_active
+	// gauge every SessionsCountInterval (0 means 1 minute), and deletes the
+	// expired sessions and login states every SessionsPurgeInterval (0
+	// means 1 hour). Both run once at the start too.
+	Sessions              SessionStore
+	SessionIdle           time.Duration
+	SessionsCountInterval time.Duration
+	SessionsPurgeInterval time.Duration
+}
+
+// SessionStore counts and purges login sessions.
+type SessionStore interface {
+	CountActiveSessions(ctx context.Context, idle time.Duration) (int64, error)
+	PurgeLogin(ctx context.Context, idle time.Duration) (sessions, logins int64, err error)
 }
 
 // CatalogSyncer syncs one catalog source. full is true for the first sync of
@@ -118,6 +133,12 @@ func New(d Deps) *Manager {
 	}
 	if d.CatalogMinGap <= 0 {
 		d.CatalogMinGap = 10 * time.Second
+	}
+	if d.SessionsCountInterval <= 0 {
+		d.SessionsCountInterval = time.Minute
+	}
+	if d.SessionsPurgeInterval <= 0 {
+		d.SessionsPurgeInterval = time.Hour
 	}
 	if d.Config.MaxCascadeDeletesPerMinute <= 0 {
 		d.Config.MaxCascadeDeletesPerMinute = 10
@@ -241,6 +262,12 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 			go func() { defer wg.Done(); m.resyncInventory(lctx, name, every) }()
 		}
 	}
+	if m.d.Sessions != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); m.countSessions(lctx) }()
+		wg.Add(1)
+		go func() { defer wg.Done(); m.purgeLogin(lctx) }()
+	}
 	for name, trigger := range catalogTriggers {
 		wg.Add(1)
 		go func() { defer wg.Done(); m.syncCatalog(lctx, name, m.d.CatalogIntervals[name], trigger) }()
@@ -358,6 +385,48 @@ func (m *Manager) resyncInventory(ctx context.Context, name string, every time.D
 	for {
 		if err := m.d.Inventory.Resync(ctx, name); err != nil && ctx.Err() == nil {
 			m.d.Logger.Warn("reconciler: inventory re-read failed", "inventory", name, "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// countSessions sets the sessions_active gauge at the start and then every
+// SessionsCountInterval, until ctx ends.
+func (m *Manager) countSessions(ctx context.Context) {
+	tick := time.NewTicker(m.d.SessionsCountInterval)
+	defer tick.Stop()
+	for {
+		n, err := m.d.Sessions.CountActiveSessions(ctx, m.d.SessionIdle)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			m.d.Logger.Warn("reconciler: count sessions failed", "err", err)
+		case err == nil && m.d.Metrics != nil:
+			m.d.Metrics.SessionsActive.Set(float64(n))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// purgeLogin deletes the expired sessions and login states at the start and
+// then every SessionsPurgeInterval, until ctx ends.
+func (m *Manager) purgeLogin(ctx context.Context) {
+	tick := time.NewTicker(m.d.SessionsPurgeInterval)
+	defer tick.Stop()
+	for {
+		sessions, logins, err := m.d.Sessions.PurgeLogin(ctx, m.d.SessionIdle)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			m.d.Logger.Warn("reconciler: purge of expired logins failed", "err", err)
+		case err == nil && sessions+logins > 0:
+			m.d.Logger.Info("reconciler: purged expired logins", "sessions", sessions, "login_states", logins)
 		}
 		select {
 		case <-ctx.Done():

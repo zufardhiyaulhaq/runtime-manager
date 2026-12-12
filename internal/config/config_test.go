@@ -522,3 +522,28 @@ func TestOIDCValidation(t *testing.T) {
 		})
 	}
 }
+
+// TestExternalURLDropsDefaultPort: a default port is dropped, so the value
+// equals the Origin a browser sends. The scheme compares without case.
+func TestExternalURLDropsDefaultPort(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://rm.example.com:443/": "https://rm.example.com",
+		"http://rm.example.com:80":    "http://rm.example.com",
+		"HTTPS://rm.example.com:443":  "HTTPS://rm.example.com",
+		"https://[2001:db8::1]:443":   "https://[2001:db8::1]",
+		"https://rm.example.com:8443": "https://rm.example.com:8443",
+		"http://rm.example.com:443":   "http://rm.example.com:443",
+		"https://rm.example.com:80":   "https://rm.example.com:80",
+		"http://127.0.0.1:8080":       "http://127.0.0.1:8080",
+		"https://rm.example.com":      "https://rm.example.com",
+	} {
+		c, err := oidcLoad(t, "external_url: "+in+"\n")
+		if err != nil {
+			t.Errorf("%s: %v", in, err)
+			continue
+		}
+		if c.ExternalURL != want {
+			t.Errorf("%s = %q, want %q", in, c.ExternalURL, want)
+		}
+	}
+}

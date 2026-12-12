@@ -59,6 +59,16 @@ func start(t *testing.T, opts ...server.Option) *running {
 // startWith is start with extra top-level YAML added to the config file.
 func startWith(t *testing.T, extra string, opts ...server.Option) *running {
 	t.Helper()
+	schemaStore := dbEnv(t)
+	t.Setenv("TEST_ADMIN_TOKEN", "admin-token")
+	apiL, _ := net.Listen("tcp", "127.0.0.1:0")
+	return startConfig(t, apiL, schemaStore, "reconcile:\n  interval: 200ms\nauth:\n  static_tokens:\n  - {name: admin, token_env: TEST_ADMIN_TOKEN, groups: [admins]}\n  roles:\n    admin: [admins]\n"+extra, opts...)
+}
+
+// dbEnv makes a fresh schema and sets the database env vars of the config
+// to it.
+func dbEnv(t *testing.T) *store.Store {
+	t.Helper()
 	schemaStore := storetest.Open(t)
 	var schema string
 	_ = schemaStore.Pool().QueryRow(context.Background(), `SELECT current_schema()`).Scan(&schema)
@@ -71,10 +81,15 @@ func startWith(t *testing.T, extra string, opts ...server.Option) *running {
 	_, _ = rand.Read(key)
 	t.Setenv("DATABASE_URL", url+sep+"search_path="+schema)
 	t.Setenv("RUNTIME_MANAGER_DB_KEY", base64.StdEncoding.EncodeToString(key))
-	t.Setenv("TEST_ADMIN_TOKEN", "admin-token")
+	return schemaStore
+}
+
+// startConfig runs server.Run with the config body on apiL. The database
+// env vars must be set already (see startWith).
+func startConfig(t *testing.T, apiL net.Listener, schemaStore *store.Store, body string, opts ...server.Option) *running {
+	t.Helper()
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
-	_ = os.WriteFile(cfg, []byte("reconcile:\n  interval: 200ms\nauth:\n  static_tokens:\n  - {name: admin, token_env: TEST_ADMIN_TOKEN, groups: [admins]}\n  roles:\n    admin: [admins]\n"+extra), 0o600)
-	apiL, _ := net.Listen("tcp", "127.0.0.1:0")
+	_ = os.WriteFile(cfg, []byte(body), 0o600)
 	opsL, _ := net.Listen("tcp", "127.0.0.1:0")
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &running{url: "http://" + apiL.Addr().String(), ops: "http://" + opsL.Addr().String(), cancel: cancel, done: make(chan error, 1), schema: schemaStore}

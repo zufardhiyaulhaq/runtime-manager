@@ -140,6 +140,12 @@ POST  /v1/operations/{id}:approval-callback   signed body from the approval syst
 # orphans and the delete breaker
 GET   /v1/orphans?cluster=&argocd_instance=   Applications in addons projects that no instance owns
 POST  /v1/argocd-instances/{i}:reset-delete-breaker   admin
+
+# login (the /auth routes answer 404 when auth.oidc is not set)
+GET   /v1/me                                  the caller: subject, groups, roles, csrf_token (session only)
+GET   /auth/login?return_to=                  starts a browser login; no login needed
+GET   /auth/callback                          the provider sends the browser back here; no login needed
+POST  /auth/logout                            ends the session of the cookie (needs the CSRF header)
 ```
 
 Write rules: `If-Match` (ETag) on every write; the version must be `available` or `default` and fit the cluster's Kubernetes version (unknown version: versions with a range are refused); every `depends_on` addon needs at least one enabled instance; `PUT` and `DELETE` on an `IMPORTED` instance return `409 adopt first`; each write adds an audit row in the same transaction. A rollback is a `PUT` with an older version.
@@ -261,6 +267,9 @@ p, role:runtime-manager, applications, *,                 addons-*/*, allow
 The UI (React + Vite + TypeScript, built into the binary) has 5 pages: clusters with onboarding, cluster detail, install or upgrade (form from the JSON Schema, YAML only for free-form, required Secrets, preview), Operation detail, and admin (catalog, overlays, ArgoCD instances).
 
 Login: server-side OIDC (code + PKCE), HttpOnly `SameSite=Lax` session cookie stored in Postgres, CSRF header on changes; bearer tokens for scripts and services.
+
+- Session limits: a session ends 12 h after login (`session_max_age`) or after 2 h without a request (`session_idle_timeout`), whichever comes first. Groups are read once, at login. No refresh token is kept. The database holds only the SHA-256 of the session id.
+- CSRF rule: a change (`POST`, `PUT`, `PATCH`, `DELETE`) made with the session cookie needs the header `X-CSRF-Token` equal to `csrf_token` from `GET /v1/me`, else `403`. When the request has an `Origin` header, it must equal `external_url`, else `403`. A request with an `Authorization` header never uses the cookie.
 
 There is no CLI. Scripts call the REST API with a bearer token.
 

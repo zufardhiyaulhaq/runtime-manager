@@ -1,9 +1,13 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -142,4 +146,54 @@ func TestBearerBeatsCookie(t *testing.T) {
 
 func TestUnknownSession401(t *testing.T) {
 	wantProblem(t, "unknown session", loginHandler(t).as("", "GET", "/v1/me", nil, "Cookie", cookie("no-such-id")), 401, "")
+}
+
+// brokenAuth recognises nothing and fails every request.
+type brokenAuth struct{}
+
+func (brokenAuth) Name() string { return "broken" }
+func (brokenAuth) Authenticate(*http.Request) (adapter.Principal, bool, error) {
+	return adapter.Principal{}, false, errors.New("the session store is down")
+}
+
+// TestAuthenticatorErrorLogged: an Authenticator error is a 401 with a fixed
+// text, and a warn log line with the Authenticator's name and its error. The
+// line never holds the request's credential.
+func TestAuthenticatorErrorLogged(t *testing.T) {
+	var logs bytes.Buffer
+	h := api.NewHandler(api.Deps{
+		Logger:         slog.New(slog.NewTextHandler(&logs, nil)),
+		Authenticators: []adapter.Authenticator{brokenAuth{}},
+		Authorizer:     roles.New([]string{"admins"}, nil, nil),
+	})
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/v1/me", nil)
+	r.Header.Set("Authorization", "Bearer secret-bearer-value")
+	r.Header.Set("Cookie", "rm_session=secret-cookie-value")
+	h.ServeHTTP(rec, r)
+	if rec.Code != 401 || !strings.Contains(rec.Body.String(), `"detail":"authentication failed"`) {
+		t.Fatalf("answer = %d %s", rec.Code, rec.Body)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "authenticator=broken") || !strings.Contains(out, "the session store is down") {
+		t.Errorf("no warn line with the name and the error:\n%s", out)
+	}
+	for _, secret := range []string{"secret-bearer-value", "secret-cookie-value"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("the log holds %q:\n%s", secret, out)
+		}
+	}
+}
+
+// TestNeedLoginText: a request with no credential is told to log in, and the
+// bearer challenge stays.
+func TestNeedLoginText(t *testing.T) {
+	rec := httptest.NewRecorder()
+	baseHandler(t, nil).ServeHTTP(rec, httptest.NewRequest("GET", "/v1/me", nil))
+	if rec.Code != 401 || !strings.Contains(rec.Body.String(), `"detail":"log in"`) {
+		t.Errorf("answer = %d %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer realm="runtime-manager"` {
+		t.Errorf("WWW-Authenticate = %q", got)
+	}
 }

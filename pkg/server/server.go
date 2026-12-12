@@ -24,6 +24,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/events"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/inventory"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/metrics"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
@@ -32,7 +33,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/inline"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/statictoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/clientcert"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/exec"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/providedtoken"
@@ -157,11 +157,13 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	}
 	drivers, _ := byName("driver", []adapter.Driver{argocdhelm.New()}, o.drivers, adapter.Driver.Type)
 
-	var tokens []statictoken.Token
-	for _, t := range cfg.Auth.StaticTokens {
-		tokens = append(tokens, statictoken.Token{Name: t.Name, Token: t.Token, Groups: t.Groups})
-	}
-	authn := append(append([]adapter.Authenticator(nil), o.authn...), statictoken.New(tokens))
+	promReg := prometheus.NewRegistry()
+	promReg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	m := metrics.New(promReg)
+
+	// lp is nil when auth.oidc is not set: no login, no oidc, no sessions.
+	lp := buildLogin(&cfg, st, m, log, o.oidcRetry)
+	authn := authChain(o.authn, staticTokens(&cfg), lp)
 	authz := o.authz
 	if authz == nil {
 		authz = roles.New(cfg.Auth.Roles.Admin, cfg.Auth.Roles.Operator, cfg.Auth.Roles.Viewer)
@@ -175,11 +177,11 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 			i, err := st.GetArgoCDInstance(ctx, name)
 			return i.Namespace, err
 		}}
-	login := clusterlogin.Deps{Strategies: strategies, Access: access, Creds: creds}
+	clusterLogin := clusterlogin.Deps{Strategies: strategies, Access: access, Creds: creds}
 	invs := &inventory.Service{Store: st, Inventories: inventories, Types: invTypes}
 	cats := &catalog.Syncer{Store: st, Sources: catalogs, Types: catTypes}
-	ob := &onboard.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo, Instances: inst, Inventory: invs}
-	cops := &clusterops.Service{Store: st, Registry: reg, Login: login, NewArgoCD: newArgo, Log: log}
+	ob := &onboard.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Instances: inst, Inventory: invs}
+	cops := &clusterops.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Log: log}
 	nss := &namespaces.Service{Store: st}
 	// With no rules the policy gates nothing, so every write runs as before.
 	appr := &approval.Service{Store: st, Policy: policy, Gates: gates, Authz: authz,
@@ -191,13 +193,13 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		}}
 	inst.Approval, cops.Approval, nss.Approval = appr, appr, appr
 
-	promReg := prometheus.NewRegistry()
-	promReg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
-	m := metrics.New(promReg)
-
-	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Authenticators: authn, Authorizer: authz,
+	var flow *login.Flow
+	if lp != nil {
+		flow = lp.flow
+	}
+	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Authenticators: authn, Authorizer: authz, ExternalURL: cfg.ExternalURL,
 		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops,
-			Namespaces: nss, Approval: appr, Inventory: invs, Catalog: cats}})
+			Namespaces: nss, Approval: appr, Inventory: invs, Catalog: cats, Login: flow}})
 	opsH := api.NewOpsHandler(st, promReg)
 
 	apiL, opsL := o.apiL, o.opsL
@@ -216,16 +218,28 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	opsSrv := &http.Server{Handler: opsH, ReadHeaderTimeout: 10 * time.Second}
 
 	rctx, rcancel := context.WithCancel(context.Background())
-	mgr := reconcile.New(reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: login, NewArgoCD: newArgo,
+	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: clusterLogin, NewArgoCD: newArgo,
 		Config: cfg.Reconcile, Metrics: m, Logger: log, Approval: appr, ApprovalInterval: cfg.Approval.PollInterval,
 		// The deliverer runs with no sinks too: it marks events fanned out
 		// and deletes old ones, so the outbox does not grow.
 		Events:         &events.Deliverer{Store: st, Sinks: sinks, Filters: filters, Metrics: m, Logger: log},
 		EventsInterval: cfg.Events.Interval,
 		Inventory:      invs, InventoryIntervals: invIntervals,
-		Catalog: cats, CatalogIntervals: catIntervals})
+		Catalog: cats, CatalogIntervals: catIntervals}
+	if lp != nil {
+		// The leader counts and purges the sessions only when login is on.
+		rdeps.Sessions, rdeps.SessionIdle = st, cfg.Auth.OIDC.SessionIdleTimeout
+	}
+	mgr := reconcile.New(rdeps)
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
+	if lp != nil {
+		// Discovery runs on every replica, not only the leader, until it
+		// works. rctx lives as long as the server: go-oidc fetches signing
+		// keys with it later.
+		wg.Add(1)
+		go func() { defer wg.Done(); lp.provider.Run(rctx) }()
+	}
 	wg.Add(3)
 	go func() { defer wg.Done(); _ = mgr.Run(rctx) }()
 	go func() { defer wg.Done(); errs <- serve(apiSrv, apiL) }()
