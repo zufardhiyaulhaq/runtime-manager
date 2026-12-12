@@ -1,0 +1,437 @@
+import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { Route, Routes } from 'react-router'
+import { describe, expect, it, vi } from 'vitest'
+import { server } from '../test/msw'
+import { renderWithProviders, useUser, type Role } from '../test/utils'
+import Cluster from './cluster'
+
+vi.mock('../api/redirect', () => ({ redirectToLogin: vi.fn() }))
+
+// useUser is a test helper, not a hook.
+const loginAs = useUser
+
+const cluster = {
+  name: 'c1',
+  state: 'READY',
+  env: 'prod',
+  provider: 'cloud-a',
+  labels: { tier: 'one' },
+  inventory: 'main',
+  inventory_missing: true,
+  inventory_note: 'endpoint differs',
+  last_error: '',
+}
+
+const instance = (n: string) => ({
+  cluster: 'c1',
+  instance: n,
+  addon: 'cert-manager',
+  version: '1.2.0',
+  state: 'READY',
+  health: 'Healthy',
+})
+
+type Opts = {
+  cluster?: Record<string, unknown>
+  instances?: unknown[]
+  next?: string
+  policy?: string
+}
+
+function mock(o: Opts = {}) {
+  server.use(
+    http.get('/v1/clusters/c1', () =>
+      HttpResponse.json(o.cluster ?? cluster, { headers: { ETag: '"7"' } }),
+    ),
+    http.get('/v1/clusters/c1/instances', ({ request }) => {
+      const cursor = new URL(request.url).searchParams.get('cursor')
+      if (cursor === 'p2') return HttpResponse.json({ items: [instance('late-one')] })
+      return HttpResponse.json({
+        items: o.instances ?? [instance('cm-a'), instance('cm-b')],
+        next_cursor: o.next ?? '',
+      })
+    }),
+    http.get('/v1/clusters/c1/instances/cm-a', () =>
+      HttpResponse.json(instance('cm-a'), { headers: { ETag: '"3"' } }),
+    ),
+    http.get('/v1/addons/cert-manager', () =>
+      HttpResponse.json({ name: 'cert-manager', uninstall_policy: o.policy ?? 'cascade' }),
+    ),
+    http.get('/v1/clusters/c1/namespaces', () =>
+      HttpResponse.json({ items: [{ cluster: 'c1', name: 'ns-one', labels: { a: 'b' } }] }),
+    ),
+    http.get('/v1/clusters/c1/capabilities', () =>
+      HttpResponse.json({
+        cluster: 'c1',
+        categories: { tls: [{ instance: 'cm-a', addon: 'cert-manager', version: '1.2.0' }] },
+      }),
+    ),
+    http.get('/v1/operations', ({ request }) => {
+      expect(new URL(request.url).searchParams.get('cluster')).toBe('c1')
+      return HttpResponse.json({
+        items: [{ id: 'op-1', kind: 'install', cluster: 'c1', instance: 'cm-a', state: 'FAILED' }],
+      })
+    }),
+    http.get('/v1/audit', ({ request }) => {
+      expect(new URL(request.url).searchParams.get('object')).toBe('cluster/c1')
+      return HttpResponse.json({
+        items: [
+          {
+            id: 1,
+            at: '2026-12-01T10:00:00Z',
+            actor: 'user:a@example.com',
+            action: 'onboard',
+            object_kind: 'cluster',
+            object_key: 'c1',
+          },
+        ],
+      })
+    }),
+    http.get('/v1/orphans', ({ request }) => {
+      expect(new URL(request.url).searchParams.get('cluster')).toBe('c1')
+      return HttpResponse.json({
+        items: [
+          {
+            argocd_instance: 'main',
+            cluster: 'c1',
+            project: 'addons',
+            name: 'stray-app',
+            first_seen: '2026-12-01T10:00:00Z',
+            last_seen: '2026-12-02T10:00:00Z',
+          },
+        ],
+      })
+    }),
+  )
+}
+
+function show(roles: Role[], opts: Opts = {}, route = '/clusters/c1') {
+  loginAs(roles)
+  mock(opts)
+  return renderWithProviders(
+    <Routes>
+      <Route path="/clusters/:c" element={<Cluster />} />
+      <Route path="/operations/:id" element={<p>operation page</p>} />
+    </Routes>,
+    route,
+  )
+}
+
+describe('Cluster header', () => {
+  it('shows state, env, provider, labels and inventory flags', async () => {
+    show(['viewer'])
+    expect(await screen.findByRole('heading', { name: 'c1' })).toBeInTheDocument()
+    expect(await screen.findByText('Ready')).toBeInTheDocument()
+    expect(screen.getByText('prod')).toBeInTheDocument()
+    expect(screen.getByText('cloud-a')).toBeInTheDocument()
+    expect(screen.getByText('tier=one')).toBeInTheDocument()
+    expect(screen.getByText('Missing from inventory')).toBeInTheDocument()
+    expect(screen.getByText('endpoint differs')).toBeInTheDocument()
+  })
+
+  it('renders hostile text as text', async () => {
+    const { container } = show(['viewer'], {
+      cluster: { ...cluster, env: '<script>alert(1)</script>', inventory_note: '<b>note</b>' },
+    })
+    expect(await screen.findByText('<script>alert(1)</script>')).toBeInTheDocument()
+    expect(screen.getByText('<b>note</b>')).toBeInTheDocument()
+    expect(container.querySelector('script, b')).toBeNull()
+  })
+
+  it('shows the problem detail when the cluster is not found', async () => {
+    useUser(['viewer'])
+    server.use(
+      http.get('/v1/clusters/c1', () =>
+        HttpResponse.json(
+          { title: 'x', status: 404, detail: 'cluster c1 not found' },
+          { status: 404 },
+        ),
+      ),
+    )
+    renderWithProviders(
+      <Routes>
+        <Route path="/clusters/:c" element={<Cluster />} />
+      </Routes>,
+      '/clusters/c1',
+    )
+    expect(await screen.findByText('cluster c1 not found')).toBeInTheDocument()
+  })
+})
+
+describe('Cluster tabs', () => {
+  it('lists instances first and loads more', async () => {
+    show(['viewer'], { next: 'p2' })
+    const user = userEvent.setup()
+    const table = await screen.findByRole('table', { name: 'Instances' })
+    const link = within(table).getByRole('link', { name: 'cm-a' })
+    expect(link).toHaveAttribute('href', '/clusters/c1/instances/cm-a')
+    expect(within(table).getAllByText('cert-manager')).toHaveLength(2)
+    await user.click(screen.getByRole('button', { name: 'Load more' }))
+    expect(await screen.findByRole('link', { name: 'late-one' })).toBeInTheDocument()
+  })
+
+  it('shows each other tab and keeps the tab in the URL', async () => {
+    show(['viewer'])
+    const user = userEvent.setup()
+    await screen.findByRole('table', { name: 'Instances' })
+
+    await user.click(screen.getByRole('tab', { name: 'Namespaces' }))
+    expect(await screen.findByText('ns-one')).toBeInTheDocument()
+    expect(screen.getByText('a=b')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Capabilities' }))
+    expect(await screen.findByText('tls')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'cm-a' })).toHaveAttribute(
+      'href',
+      '/clusters/c1/instances/cm-a',
+    )
+
+    await user.click(screen.getByRole('tab', { name: 'Operations' }))
+    expect(await screen.findByRole('link', { name: 'install' })).toHaveAttribute(
+      'href',
+      '/operations/op-1',
+    )
+    expect(screen.getByText('Failed')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Activity' }))
+    expect(await screen.findByText('onboard')).toBeInTheDocument()
+    expect(screen.getByText('user:a@example.com')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'Orphans' }))
+    expect(await screen.findByText('stray-app')).toBeInTheDocument()
+  })
+
+  it('opens the tab named in the URL', async () => {
+    show(['viewer'], {}, '/clusters/c1?tab=orphans')
+    expect(await screen.findByText('stray-app')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Orphans' })).toHaveAttribute('aria-selected', 'true')
+  })
+})
+
+describe('Cluster actions by role', () => {
+  it('shows a viewer no actions', async () => {
+    show(['viewer'])
+    await screen.findByRole('table', { name: 'Instances' })
+    expect(screen.queryByRole('link', { name: 'Install' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Uninstall/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Rotate token' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Offboard' })).not.toBeInTheDocument()
+  })
+
+  it('gives an operator Install and Uninstall only', async () => {
+    show(['operator'])
+    expect(await screen.findByRole('link', { name: 'Install' })).toHaveAttribute(
+      'href',
+      '/clusters/c1/install',
+    )
+    expect(await screen.findAllByRole('button', { name: /^Uninstall/ })).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: 'Rotate token' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Offboard' })).not.toBeInTheDocument()
+  })
+
+  it('gives an admin every action', async () => {
+    show(['admin'])
+    expect(await screen.findByRole('link', { name: 'Install' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rotate token' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Offboard' })).toBeInTheDocument()
+  })
+})
+
+describe('Uninstall', () => {
+  it.each([
+    ['cascade', /deletes the objects on the cluster/i],
+    ['orphan', /leaves the objects on the cluster/i],
+  ])('names the %s policy and sends DELETE with If-Match', async (policy, text) => {
+    show(['operator'], { policy })
+    let ifMatch: string | null = null
+    server.use(
+      http.delete('/v1/clusters/c1/instances/cm-a', ({ request }) => {
+        ifMatch = request.headers.get('If-Match')
+        return HttpResponse.json(
+          { id: 'op-9', state: 'RUNNING', kind: 'uninstall' },
+          { status: 202 },
+        )
+      }),
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Uninstall cm-a' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByText(text)).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Uninstall' }))
+    expect(await screen.findByText('operation page')).toBeInTheDocument()
+    expect(ifMatch).toBe('"3"')
+  })
+
+  it('goes to the waiting Operation when the answer holds the instance and the Operation', async () => {
+    show(['operator'])
+    server.use(
+      http.delete('/v1/clusters/c1/instances/cm-a', () =>
+        HttpResponse.json(
+          { instance: instance('cm-a'), operation: { id: 'op-w', state: 'WAITING_APPROVAL' } },
+          { status: 202 },
+        ),
+      ),
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Uninstall cm-a' }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByText(/deletes the objects/i)
+    await user.click(within(dialog).getByRole('button', { name: 'Uninstall' }))
+    expect(await screen.findByText('operation page')).toBeInTheDocument()
+  })
+
+  it('says someone else changed it on a 412', async () => {
+    show(['operator'])
+    server.use(
+      http.delete('/v1/clusters/c1/instances/cm-a', () =>
+        HttpResponse.json({ title: 'x', status: 412, detail: 'rv differs' }, { status: 412 }),
+      ),
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Uninstall cm-a' }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByText(/deletes the objects/i)
+    await user.click(within(dialog).getByRole('button', { name: 'Uninstall' }))
+    expect(
+      await within(dialog).findByText('Someone else changed this. Reload.'),
+    ).toBeInTheDocument()
+  })
+
+  it('shows the problem detail on another error', async () => {
+    show(['operator'])
+    server.use(
+      http.delete('/v1/clusters/c1/instances/cm-a', () =>
+        HttpResponse.json({ title: 'x', status: 409, detail: 'dependents exist' }, { status: 409 }),
+      ),
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Uninstall cm-a' }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByText(/deletes the objects/i)
+    await user.click(within(dialog).getByRole('button', { name: 'Uninstall' }))
+    expect(await within(dialog).findByText('dependents exist')).toBeInTheDocument()
+  })
+})
+
+describe('Offboard', () => {
+  async function open(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: 'Offboard' }))
+    return screen.findByRole('dialog')
+  }
+
+  it('defaults to orphan, waits for the name and sends the mode', async () => {
+    show(['admin'])
+    let url: URL | undefined
+    let ifMatch: string | null = null
+    server.use(
+      http.delete('/v1/clusters/c1', ({ request }) => {
+        url = new URL(request.url)
+        ifMatch = request.headers.get('If-Match')
+        return HttpResponse.json(
+          { id: 'op-off', state: 'RUNNING', kind: 'offboard' },
+          { status: 202 },
+        )
+      }),
+    )
+    const user = userEvent.setup()
+    const dialog = await open(user)
+    expect(within(dialog).getByRole('radio', { name: /orphan/i })).toBeChecked()
+    const button = within(dialog).getByRole('button', { name: 'Offboard cluster' })
+    expect(button).toBeDisabled()
+    await user.type(within(dialog).getByLabelText(/to confirm/), 'c')
+    expect(button).toBeDisabled()
+    await user.type(within(dialog).getByLabelText(/to confirm/), '1')
+    expect(button).toBeEnabled()
+    await user.click(button)
+    expect(await screen.findByText('operation page')).toBeInTheDocument()
+    expect(url?.searchParams.get('mode')).toBe('orphan')
+    expect(ifMatch).toBe('"7"')
+  })
+
+  it('sends mode uninstall when chosen', async () => {
+    show(['admin'])
+    let mode: string | null = null
+    server.use(
+      http.delete('/v1/clusters/c1', ({ request }) => {
+        mode = new URL(request.url).searchParams.get('mode')
+        return HttpResponse.json({ id: 'op-off', state: 'WAITING_APPROVAL' }, { status: 202 })
+      }),
+    )
+    const user = userEvent.setup()
+    const dialog = await open(user)
+    await user.click(within(dialog).getByRole('radio', { name: /uninstall/i }))
+    await user.type(within(dialog).getByLabelText(/to confirm/), 'c1')
+    await user.click(within(dialog).getByRole('button', { name: 'Offboard cluster' }))
+    await screen.findByText('operation page')
+    expect(mode).toBe('uninstall')
+  })
+
+  it('says someone else changed it on a 412', async () => {
+    show(['admin'])
+    server.use(
+      http.delete('/v1/clusters/c1', () =>
+        HttpResponse.json({ title: 'x', status: 412, detail: 'rv' }, { status: 412 }),
+      ),
+    )
+    const user = userEvent.setup()
+    const dialog = await open(user)
+    await user.type(within(dialog).getByLabelText(/to confirm/), 'c1')
+    await user.click(within(dialog).getByRole('button', { name: 'Offboard cluster' }))
+    expect(
+      await within(dialog).findByText('Someone else changed this. Reload.'),
+    ).toBeInTheDocument()
+  })
+})
+
+describe('Rotate token', () => {
+  it('asks to confirm and sends POST with If-Match', async () => {
+    show(['admin'])
+    let ifMatch: string | null = null
+    server.use(
+      http.post('/v1/clusters/c1\\:rotate-token', ({ request }) => {
+        ifMatch = request.headers.get('If-Match')
+        return HttpResponse.json(cluster, { headers: { ETag: '"8"' } })
+      }),
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Rotate token' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Rotate' }))
+    expect(await screen.findByText('Token rotated.')).toBeInTheDocument()
+    expect(ifMatch).toBe('"7"')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('goes to the Operation page when the answer carries an Operation', async () => {
+    show(['admin'])
+    server.use(
+      http.post('/v1/clusters/c1\\:rotate-token', () =>
+        HttpResponse.json({ operation: { id: 'op-r', state: 'RUNNING' } }),
+      ),
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Rotate token' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Rotate' }))
+    expect(await screen.findByText('operation page')).toBeInTheDocument()
+  })
+
+  it('shows the problem detail on an error', async () => {
+    show(['admin'])
+    server.use(
+      http.post('/v1/clusters/c1\\:rotate-token', () =>
+        HttpResponse.json(
+          { title: 'x', status: 502, detail: 'ArgoCD refused the token' },
+          { status: 502 },
+        ),
+      ),
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Rotate token' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Rotate' }))
+    expect(await within(dialog).findByText('ArgoCD refused the token')).toBeInTheDocument()
+  })
+})
