@@ -144,6 +144,22 @@ func TestBearerBeatsCookie(t *testing.T) {
 	}
 }
 
+// TestBasicHeaderUsesCookie: an Authorization header that is not Bearer
+// (Basic from an auth proxy in front) does not hide the cookie, and the CSRF
+// rule still applies.
+func TestBasicHeaderUsesCookie(t *testing.T) {
+	h := loginHandler(t)
+	const basic = "Basic dXNlcjpwYXNz"
+	r := h.as("", "GET", "/v1/me", nil, "Cookie", cookie(adminSession), "Authorization", basic)
+	if r.Code != 200 || r.json(t)["subject"] != "user:alice@example.com" || r.json(t)["csrf_token"] != session.CSRFToken(adminSession) {
+		t.Errorf("Basic header with a good cookie = %d %s", r.Code, r.Body)
+	}
+	wantProblem(t, "Basic header, cookie POST without X-CSRF-Token",
+		h.as("", "POST", "/v1/addons", map[string]any{"name": "a1", "target_namespace": "a1"}, "Cookie", cookie(adminSession), "Authorization", basic),
+		403, "missing or wrong X-CSRF-Token header")
+	wantProblem(t, "lower-case bearer with a good cookie", h.as("", "GET", "/v1/me", nil, "Cookie", cookie(adminSession), "Authorization", "bearer wrong-token"), 401, "")
+}
+
 func TestUnknownSession401(t *testing.T) {
 	wantProblem(t, "unknown session", loginHandler(t).as("", "GET", "/v1/me", nil, "Cookie", cookie("no-such-id")), 401, "")
 }

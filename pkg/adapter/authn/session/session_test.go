@@ -71,6 +71,34 @@ func TestSessionIgnoresWhenAuthorizationSet(t *testing.T) {
 	}
 }
 
+// TestSessionStepsAsideOnlyForBearer: a Bearer header (the scheme in any
+// case) is another login, so the cookie is not used. Another scheme, such as
+// Basic from an auth proxy in front, is not a login here: the cookie is used.
+func TestSessionStepsAsideOnlyForBearer(t *testing.T) {
+	a := New(mapLookup(map[string]row{"id1": {"user:a", nil}}), false)
+	for _, h := range []string{"Bearer wrong", "bearer wrong", "BEARER wrong", "Bearer", " Bearer x"} {
+		r := cookieReq(CookieName(false), "id1")
+		r.Header.Set("Authorization", h)
+		if _, ok, err := a.Authenticate(r); ok || err != nil {
+			t.Errorf("Authorization %q: ok=%v err=%v, want not mine", h, ok, err)
+		}
+	}
+	for _, h := range []string{"Basic dXNlcjpwYXNz", "Negotiate abc", "Bearerx y", ""} {
+		r := cookieReq(CookieName(false), "id1")
+		r.Header.Set("Authorization", h)
+		if p, ok, err := a.Authenticate(r); !ok || err != nil || p.Subject != "user:a" {
+			t.Errorf("Authorization %q: %+v ok=%v err=%v, want the session", h, p, ok, err)
+		}
+	}
+	// One Bearer value among several headers is enough.
+	r := cookieReq(CookieName(false), "id1")
+	r.Header.Add("Authorization", "Basic dXNlcjpwYXNz")
+	r.Header.Add("Authorization", "Bearer x")
+	if _, ok, _ := a.Authenticate(r); ok {
+		t.Error("Basic and Bearer headers: the cookie was used")
+	}
+}
+
 func TestSessionReadsOnlyItsCookieName(t *testing.T) {
 	a := New(mapLookup(map[string]row{"id1": {"user:a", nil}}), true)
 	// A secure server reads only __Host-rm_session, never the plain name.

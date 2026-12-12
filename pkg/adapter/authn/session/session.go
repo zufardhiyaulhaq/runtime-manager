@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
@@ -99,10 +100,12 @@ func New(lookup Lookup, secure bool) adapter.Authenticator {
 func (a *authenticator) Name() string { return "session" }
 
 // Authenticate reads the session cookie. A request with an Authorization
-// header is not this Authenticator's, so one request carries one login. An
-// unknown or ended session is "not mine" too; a lookup error is an error.
+// header of the Bearer scheme (in any case) is not this Authenticator's, so
+// one request carries one login. Another scheme, such as Basic from an auth
+// proxy in front, does not hide the cookie. An unknown or ended session is
+// "not mine" too; a lookup error is an error.
 func (a *authenticator) Authenticate(r *http.Request) (adapter.Principal, bool, error) {
-	if _, ok := r.Header["Authorization"]; ok {
+	if hasBearer(r) {
 		return adapter.Principal{}, false, nil
 	}
 	c, err := r.Cookie(a.cookie)
@@ -114,4 +117,18 @@ func (a *authenticator) Authenticate(r *http.Request) (adapter.Principal, bool, 
 		return adapter.Principal{}, false, err
 	}
 	return adapter.Principal{Subject: subject, Groups: groups, CSRFToken: CSRFToken(c.Value)}, true, nil
+}
+
+// hasBearer reports whether any Authorization header of r has the Bearer
+// scheme. The scheme compares without case (RFC 9110).
+func hasBearer(r *http.Request) bool {
+	for _, v := range r.Header.Values("Authorization") {
+		v = strings.TrimLeft(v, " \t")
+		scheme, _, _ := strings.Cut(v, " ")
+		scheme, _, _ = strings.Cut(scheme, "\t")
+		if strings.EqualFold(scheme, "Bearer") {
+			return true
+		}
+	}
+	return false
 }

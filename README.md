@@ -85,7 +85,7 @@ A started login is kept for 10 minutes. At most 10 000 started logins are kept. 
 
 A change (`POST`, `PUT`, `PATCH`, `DELETE`) made with the session cookie needs the header `X-CSRF-Token`. Its value is `csrf_token` from `GET /v1/me`. Without it, or with a wrong value, the answer is `403`. When the request has an `Origin` header, it must be `external_url`, else the answer is `403`.
 
-A request with an `Authorization` header never uses the cookie. So a bad bearer token with a good cookie gets `401`.
+A request with an `Authorization: Bearer ...` header (the word `Bearer` in any case) never uses the cookie. So a bad bearer token with a good cookie gets `401`. Another `Authorization` scheme, such as `Basic` from an auth proxy in front of the service, does not hide the cookie; the CSRF rule above still applies to it.
 
 ### Login order
 

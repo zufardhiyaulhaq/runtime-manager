@@ -51,8 +51,8 @@ func buildLogin(cfg *config.Config, st *store.Store, m *metrics.M, log *slog.Log
 
 // authChain is the Authenticator order: the WithAuthenticator ones, oidc,
 // the static tokens, then the session cookie. The session Authenticator
-// ignores a request with an Authorization header, so one request carries
-// one login.
+// ignores a request with an Authorization: Bearer header, so one request
+// carries one login.
 func authChain(added []adapter.Authenticator, static adapter.Authenticator, lp *loginParts) []adapter.Authenticator {
 	chain := append([]adapter.Authenticator(nil), added...)
 	if lp != nil {
