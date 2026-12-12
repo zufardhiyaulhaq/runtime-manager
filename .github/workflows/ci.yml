@@ -30,6 +30,63 @@ jobs:
       - run: npm run size
       - run: npm audit --omit=dev --audit-level=high
 
+  # The Helm charts: lint, template checks, schema checks on the rendered
+  # output, the generated README and the guard for the published Helm repo.
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The guard reads charts/releases/index.yaml at the base commit.
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.19.0
+      # helm-docs and kubeconform are built from pinned module versions (the
+      # Go checksum database checks them), as contributors do.
+      - name: Install helm-docs and kubeconform
+        run: make tools
+      # The defaults fail on the existingSecret guard, so lint with ci-values.
+      - name: Lint
+        run: |
+          helm lint charts/runtime-manager -f charts/runtime-manager/ci-values.yaml
+          helm lint charts/system-namespaces
+      - name: Template tests
+        run: make chart-test
+      - name: Check the rendered manifests
+        run: |
+          helm template rm charts/runtime-manager -f charts/runtime-manager/ci-values.yaml \
+            | bin/tools/kubeconform -strict -ignore-missing-schemas -summary
+          helm template sn charts/system-namespaces \
+            | bin/tools/kubeconform -strict -ignore-missing-schemas -summary
+      - name: README is up to date
+        run: |
+          make readme
+          git diff --exit-code charts/runtime-manager/README.md
+      - name: Test the Helm repo guard
+        run: make chart-index-test
+      # A pull request is compared with its base branch. A push to main is
+      # compared with the commit main pointed to before the push, so a push of
+      # many commits is checked as a whole. HEAD~1 is only the fallback for a
+      # forced push, when that commit is gone.
+      - name: Guard the published Helm repo
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_BRANCH: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            base="origin/$BASE_BRANCH"
+          else
+            base="$BEFORE"
+            git cat-file -e "$base^{commit}" 2>/dev/null || base=HEAD~1
+          fi
+          echo "base: $base"
+          scripts/check-chart-index.sh "$base"
+
   test:
     runs-on: ubuntu-latest
     services:

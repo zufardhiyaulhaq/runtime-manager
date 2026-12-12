@@ -1,4 +1,4 @@
-.PHONY: web build docker generate test vet check e2e e2e-down ci clean tools chart-test readme
+.PHONY: web build docker generate test vet check e2e e2e-down ci clean tools chart-test chart-index-test readme helm.create.releases
 
 VERSION ?= dev
 
@@ -58,6 +58,28 @@ readme:
 # chart-test renders the runtime-manager chart with helm and checks the output.
 chart-test:
 	bash charts/runtime-manager/tests/template_test.sh
+
+# chart-index-test tests the Helm repo guard, scripts/check-chart-index.sh.
+chart-index-test:
+	bash scripts/check-chart-index_test.sh
+
+# helm.create.releases packages both charts into charts/releases and updates
+# index.yaml. A version that is already published is never rewritten: its .tgz
+# stays as it is, and --merge keeps its index entry. Bump the chart version to
+# publish a change. Then run scripts/check-chart-index.sh.
+RELEASES_DIR := charts/releases
+RELEASES_URL ?= https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases
+helm.create.releases:
+	tmp="$$(mktemp -d)" && \
+	helm package charts/runtime-manager charts/system-namespaces -d "$$tmp" && \
+	for f in "$$tmp"/*.tgz; do \
+		[ -e "$(RELEASES_DIR)/$$(basename "$$f")" ] || cp "$$f" "$(RELEASES_DIR)/"; \
+	done
+	if [ -f $(RELEASES_DIR)/index.yaml ]; then \
+		helm repo index $(RELEASES_DIR) --url $(RELEASES_URL) --merge $(RELEASES_DIR)/index.yaml; \
+	else \
+		helm repo index $(RELEASES_DIR) --url $(RELEASES_URL); \
+	fi
 
 ci: check build
 
