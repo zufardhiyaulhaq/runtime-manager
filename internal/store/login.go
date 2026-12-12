@@ -8,9 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ErrTooManyLogins means too many logins are pending, so a new one is refused.
-var ErrTooManyLogins = errors.New("store: too many pending logins")
-
 // LoginState is what the callback needs to finish one login.
 type LoginState struct {
 	Nonce    string
@@ -85,19 +82,30 @@ func (s *Store) PurgeLogin(ctx context.Context, idle time.Duration) (sessions, l
 	return sessions, logins, err
 }
 
+// loginLockKey is the advisory lock key that serializes CreateLoginState in
+// this schema: a class of its own, then the schema.
+const loginLockKey = `1819240297, hashtext(current_schema() || '/login_states')`
+
 // CreateLoginState stores a pending login. It first deletes the expired
-// ones, then returns ErrTooManyLogins when max or more are still pending.
+// ones, then the oldest pending ones (by expires_at, then state_hash) so that
+// at most max-1 remain, then inserts. A flood of starts so evicts old logins
+// and never refuses the newest one. Concurrent callers take turns, so there
+// are never more than max rows.
 func (s *Store) CreateLoginState(ctx context.Context, stateHash []byte, st LoginState, ttl time.Duration, max int) error {
+	keep := 0
+	if max > 1 {
+		keep = max - 1
+	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+loginLockKey+`)`); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM login_states WHERE expires_at <= now()`); err != nil {
 			return err
 		}
-		var n int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM login_states`).Scan(&n); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM login_states WHERE state_hash IN (
+			SELECT state_hash FROM login_states ORDER BY expires_at DESC, state_hash DESC OFFSET $1)`, keep); err != nil {
 			return err
-		}
-		if n >= max {
-			return ErrTooManyLogins
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO login_states (state_hash, nonce, verifier, return_to, expires_at)
 			VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))`,

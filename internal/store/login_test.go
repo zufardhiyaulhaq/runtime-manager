@@ -2,8 +2,9 @@ package store_test
 
 import (
 	"crypto/sha256"
-	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -124,24 +125,63 @@ func TestLoginStateTakeOnce(t *testing.T) {
 	}
 }
 
+// TestLoginStateCap: at max pending logins a new one evicts the oldest, so
+// a flood of starts never blocks the newest login.
 func TestLoginStateCap(t *testing.T) {
 	s := storetest.New(t)
-	for i := 0; i < 3; i++ {
-		if err := s.CreateLoginState(ctx, hashOf(string(rune('a'+i))), store.LoginState{Nonce: "n"}, time.Minute, 3); err != nil {
+	for i, n := range []string{"a", "b", "c"} {
+		if err := s.CreateLoginState(ctx, hashOf(n), store.LoginState{Nonce: n}, time.Minute, 3); err != nil {
+			t.Fatal(err)
+		}
+		// A clear order: a is the oldest.
+		storetest.Exec(t, s, `UPDATE login_states SET expires_at = now() + make_interval(mins => $1) WHERE state_hash = $2`, i+1, hashOf(n))
+	}
+	if err := s.CreateLoginState(ctx, hashOf("d"), store.LoginState{Nonce: "d"}, 10*time.Minute, 3); err != nil {
+		t.Fatalf("the 4th login: %v", err)
+	}
+	var n int
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM login_states`).Scan(&n); err != nil || n != 3 {
+		t.Errorf("rows = %d %v, want 3", n, err)
+	}
+	if _, ok, err := s.TakeLoginState(ctx, hashOf("a")); ok || err != nil {
+		t.Errorf("the oldest: ok=%v err=%v, want evicted", ok, err)
+	}
+	if st, ok, err := s.TakeLoginState(ctx, hashOf("d")); !ok || err != nil || st.Nonce != "d" {
+		t.Errorf("the newest: %+v ok=%v err=%v, want it kept", st, ok, err)
+	}
+	// Expired rows go first and do not count.
+	storetest.Exec(t, s, `UPDATE login_states SET expires_at = now() - interval '1 second'`)
+	if err := s.CreateLoginState(ctx, hashOf("e"), store.LoginState{Nonce: "e"}, time.Minute, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM login_states`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("rows = %d %v, want 1 (expired rows deleted)", n, err)
+	}
+}
+
+// TestLoginStateCapConcurrent: concurrent starts never leave more than max
+// rows.
+func TestLoginStateCapConcurrent(t *testing.T) {
+	s := storetest.New(t)
+	var wg sync.WaitGroup
+	errs := make(chan error, 20)
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- s.CreateLoginState(ctx, hashOf(fmt.Sprint("c", i)), store.LoginState{Nonce: "n"}, time.Minute, 3)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	err := s.CreateLoginState(ctx, hashOf("d"), store.LoginState{Nonce: "n"}, time.Minute, 3)
-	if !errors.Is(err, store.ErrTooManyLogins) {
-		t.Fatalf("err = %v, want ErrTooManyLogins", err)
-	}
-	storetest.Exec(t, s, `UPDATE login_states SET expires_at = now() - interval '1 second'`)
-	if err := s.CreateLoginState(ctx, hashOf("d"), store.LoginState{Nonce: "n"}, time.Minute, 3); err != nil {
-		t.Fatalf("after expiry: %v", err)
-	}
 	var n int
-	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM login_states`).Scan(&n); err != nil || n != 1 {
-		t.Errorf("rows = %d %v, want 1 (expired rows deleted)", n, err)
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM login_states`).Scan(&n); err != nil || n != 3 {
+		t.Errorf("rows = %d %v, want 3", n, err)
 	}
 }
 

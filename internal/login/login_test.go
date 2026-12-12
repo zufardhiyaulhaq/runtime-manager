@@ -393,7 +393,6 @@ func checkCookie(t *testing.T, c *http.Cookie, name string, maxAge int, secure b
 const (
 	badState    = "the login state is missing or does not match; start the login again"
 	notReady    = "the identity provider is not ready; try again later"
-	tooMany     = "too many logins are pending; try again later"
 	exchangeErr = "the identity provider did not accept the login; start the login again"
 	badToken    = "the ID token is not valid"
 	badNonce    = "the ID token does not match this login; start the login again"
@@ -632,20 +631,24 @@ func TestLoginProviderDown(t *testing.T) {
 	e.wantMetrics(1, 2)
 }
 
-func TestLoginTooManyPending(t *testing.T) {
+// TestLoginFloodEvictsOldest: a flood of starts beyond the cap evicts the
+// oldest pending logins, so the newest login still completes.
+func TestLoginFloodEvictsOldest(t *testing.T) {
 	e := newEnv(t, envOpts{})
 	storetest.Exec(t, e.st, `INSERT INTO login_states (state_hash, nonce, verifier, return_to, expires_at)
 		SELECT sha256(i::text::bytea), 'n', 'v', '/', now() + interval '10 minutes' FROM generate_series(1, 10000) AS i`)
-	wantProblem(t, "login with 10000 pending", e.browser().get("/auth/login"), 503, tooMany)
-	e.wantMetrics(0, 1)
-	// Expired rows do not count: each login deletes them first.
-	storetest.Exec(t, e.st, `UPDATE login_states SET expires_at = now() - interval '1 second'`)
-	if a := e.browser().get("/auth/login"); a.StatusCode != http.StatusFound {
-		t.Errorf("login after expiry = %d %s", a.StatusCode, a.body)
+	b := e.browser()
+	cb := b.start("/v1/me")
+	if n := e.count("login_states"); n != 10000 {
+		t.Errorf("login_states = %d, want 10000 (the oldest evicted)", n)
 	}
-	if n := e.count("login_states"); n != 1 {
-		t.Errorf("login_states = %d, want 1", n)
+	if a := b.get(cb); a.StatusCode != http.StatusFound || a.Header.Get("Location") != "/v1/me" {
+		t.Fatalf("callback = %d %q %s", a.StatusCode, a.Header.Get("Location"), a.body)
 	}
+	if a := b.get("/v1/me"); a.StatusCode != 200 {
+		t.Errorf("/v1/me = %d %s", a.StatusCode, a.body)
+	}
+	e.wantMetrics(1, 0)
 }
 
 func TestCallbackProviderError(t *testing.T) {

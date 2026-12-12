@@ -28,7 +28,7 @@ import (
 const (
 	// stateTTL is how long a started login may take.
 	stateTTL = 10 * time.Minute
-	// maxPending is the number of pending logins at which a new one is refused.
+	// maxPending is the most pending logins kept; a new one evicts the oldest.
 	maxPending = 10000
 	// exchangeTimeout limits the code exchange with the provider.
 	exchangeTimeout = 10 * time.Second
@@ -40,7 +40,6 @@ const (
 // log, never a code, state, token or session id.
 const (
 	detailNotReady = "the identity provider is not ready; try again later"
-	detailTooMany  = "too many logins are pending; try again later"
 	detailRefused  = "the identity provider refused the login"
 	detailState    = "the login state is missing or does not match; start the login again"
 	detailExchange = "the identity provider did not accept the login; start the login again"
@@ -135,10 +134,6 @@ func (f *Flow) Start(w http.ResponseWriter, r *http.Request) {
 	verifier := oauth2.GenerateVerifier()
 	st := store.LoginState{Nonce: nonce, Verifier: verifier, ReturnTo: returnTo(r.URL.Query().Get("return_to"))}
 	if err := f.Store.CreateLoginState(r.Context(), session.Hash(state), st, stateTTL, maxPending); err != nil {
-		if errors.Is(err, store.ErrTooManyLogins) {
-			f.fail(w, http.StatusServiceUnavailable, detailTooMany, "too many pending logins")
-			return
-		}
 		f.fail(w, http.StatusInternalServerError, detailInternal, "store error", "error", err)
 		return
 	}
