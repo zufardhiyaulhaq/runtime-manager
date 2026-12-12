@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/internal/safeurl"
 )
@@ -68,6 +69,7 @@ func New(o Options) (*Provider, error) {
 	}
 	if o.Client == nil {
 		o.Client = &nethttp.Client{
+			Transport:     rmotel.Transport(nil),
 			Timeout:       Timeout,
 			CheckRedirect: func(*nethttp.Request, []*nethttp.Request) error { return nethttp.ErrUseLastResponse },
 		}

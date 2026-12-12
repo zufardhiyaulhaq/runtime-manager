@@ -14,6 +14,8 @@ import (
 	"time"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
+
+	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
 )
 
 // ProviderOptions configure a Provider.
@@ -101,7 +103,8 @@ func (p *Provider) HTTPClient() *http.Client { return p.o.HTTPClient }
 // or from https to http.
 func newHTTPClient() *http.Client {
 	return &http.Client{
-		Timeout: 10 * time.Second,
+		Transport: rmotel.Transport(nil),
+		Timeout:   10 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")

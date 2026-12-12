@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
@@ -50,12 +51,14 @@ func NewHandler(d Deps) http.Handler {
 		}
 		return s.authorize(rt.action, h)
 	})
+	// Route names the server span after the matched route, never the path.
+	routed := rmotel.Route(mux)
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, pattern := mux.Handler(r); pattern == "" {
 			WriteProblem(w, http.StatusNotFound, "", "no such route: "+r.Method+" "+r.URL.Path)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		routed.ServeHTTP(w, r)
 	})
 	return s.logRequests(s.recover(s.authenticate(root)))
 }

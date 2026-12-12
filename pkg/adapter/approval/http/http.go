@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/internal/hmacsig"
 )
@@ -54,7 +55,7 @@ type Gate struct{ o Options }
 // New makes a gate. Without a Client it uses one with a 30 second timeout.
 func New(o Options) *Gate {
 	if o.Client == nil {
-		o.Client = &nethttp.Client{Timeout: 30 * time.Second}
+		o.Client = &nethttp.Client{Transport: rmotel.Transport(nil), Timeout: 30 * time.Second}
 	}
 	o.URL = strings.TrimRight(o.URL, "/")
 	return &Gate{o: o}
