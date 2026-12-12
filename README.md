@@ -72,12 +72,14 @@ auth:
 2. The service sends the browser to the provider (code flow with PKCE S256). The provider sends it back to `/auth/callback`.
 3. The service checks the ID token, makes a session, sets the session cookie (`rm_session`, or `__Host-rm_session` with `https`) and sends the browser to `return_to`.
 
-A started login is kept for 10 minutes. At most 10 000 started logins are kept. When there are 10 000, a new one drops the oldest one. So a flood of started logins cannot lock users out. But a login started during a very fast flood may be dropped, and then the user must start it again.
+A started login is kept for 10 minutes, in its own cookie (`rm_login_<8 hex characters>`, or `__Host-rm_login_<...>` with `https`). So several tabs of one browser can log in at the same time.
+
+About 10 000 started logins are kept. When there are 10 000, a new one drops the oldest one. So a flood of started logins cannot lock users out. But a login started during a very fast flood may be dropped, and then the user must start it again. The limit is soft: starts do not wait for each other, so for a moment there can be a few more rows than 10 000 (at most one more per start that runs at the same time).
 
 ### Session rules
 
 - A session ends 12 hours after login (`session_max_age`), or after 2 hours with no request (`session_idle_timeout`).
-- Groups are read once, at login. To get new groups, log in again.
+- Groups are read once, at login. To get new groups, log in again. A new login in the same browser ends its old session.
 - No refresh token is kept. The database keeps only the SHA-256 of the session id.
 - `POST /auth/logout` ends the session and clears the cookie (`204`). It needs the CSRF header, like every change.
 
@@ -109,7 +111,7 @@ DELETE FROM sessions WHERE subject = 'user:<email>';
 
 ### Metrics
 
-- `runtime_manager_logins_total{result="ok"|"failed"}`: finished browser logins.
+- `runtime_manager_logins_total{result="ok"|"failed"}`: finished browser logins. `failed` also counts failed attempts by anyone, with no login (a bad callback URL, a start while the provider is down), so do not alert on it alone.
 - `runtime_manager_sessions_active`: live sessions. The leader counts them every minute. Only the leader counts it; other replicas show 0. Use max() across replicas. The leader also deletes the old sessions and started logins every hour.
 - `runtime_manager_oidc_ready`: 1 once this replica reached the provider, else 0. It stays 0 when login is off.
 
