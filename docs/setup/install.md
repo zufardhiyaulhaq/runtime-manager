@@ -26,19 +26,29 @@ runtime-manager runs its own migrations at start. With 2 replicas, the migration
 
 ## 2. Create the Secret
 
-The pod reads every key of this Secret as an env var. Keep a copy of `RUNTIME_MANAGER_DB_KEY`: the credentials in the database cannot be read without it.
+The pod reads every key of this Secret as an env var. Keep a copy of `RUNTIME_MANAGER_DB_KEY`: the credentials in the database cannot be read without it. The commands below write the Secret to an env file and read the database password from a prompt, so the password is not in your shell history.
 
 ```console
 kubectl create namespace runtime-manager
+# The password comes from a prompt and the Secret from a file, so neither
+# is in your shell history. The file holds the DB key: keep it safe, not in git.
+printf 'Database password: '; read -rs DB_PASSWORD; echo
+touch runtime-manager.env && chmod 600 runtime-manager.env
+cat > runtime-manager.env <<EOF
+DATABASE_URL=postgres://runtime-manager:${DB_PASSWORD}@postgres.example.com:5432/runtime-manager?sslmode=require
+RUNTIME_MANAGER_DB_KEY=$(openssl rand -base64 32)
+RM_ADMIN_TOKEN=$(openssl rand -hex 32)
+EOF
+unset DB_PASSWORD
 kubectl -n runtime-manager create secret generic runtime-manager-env \
-  --from-literal=DATABASE_URL='postgres://runtime-manager:CHANGE_ME@postgres.example.com:5432/runtime-manager?sslmode=require' \
-  --from-literal=RUNTIME_MANAGER_DB_KEY="$(openssl rand -base64 32)" \
-  --from-literal=RM_ADMIN_TOKEN="$(openssl rand -hex 32)"
+  --from-env-file=runtime-manager.env
 ```
 
 Add a key for every other env var that your config names with a `*_env` key. See the [configuration reference](../reference/configuration.md).
 
 ## 3. Write the values
+
+Save this as `values.yaml`:
 
 ```yaml
 existingSecret: runtime-manager-env
@@ -64,7 +74,7 @@ If you turn on `config.credential_stores.k8s_secret`, list only namespaces that 
 
 For browser login, add `config.external_url` and `config.auth.oidc`. See [Login](login.md). To get traces, set the `OTEL_*` env vars with `extraEnv`. See the [OpenTelemetry section](../reference/configuration.md#opentelemetry).
 
-Roles are global in this release: `viewer`, `operator` and `admin`, from groups. There is no scope per team or per cluster. The owner left that for a later release.
+Roles are global in this release: `viewer`, `operator` and `admin`, from groups. There is no scope per team or per cluster. It is planned for a later release.
 
 ## 4. Install the chart
 
@@ -112,7 +122,7 @@ The service tests the token with a call to ArgoCD before it stores it. The token
 Open `http://localhost:8080`. With static tokens only, use the API. With OIDC, the UI shows a login button. Check that the service is ready:
 
 ```console
-kubectl -n runtime-manager port-forward svc/runtime-manager-metrics 9090:9090   # needs metrics.enabled
+kubectl -n runtime-manager port-forward deploy/runtime-manager 9090:9090
 curl http://localhost:9090/readyz
 ```
 

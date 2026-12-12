@@ -8,7 +8,7 @@ Durations use Go syntax: `30s`, `5m`, `1h`. Lists of objects are written `name[]
 
 ## Roles
 
-There are 3 global roles: `viewer`, `operator` and `admin`. They come from groups (see `auth.roles`). There is no scope per team or per cluster in this release: a role applies to every cluster and every addon. The owner left that for a later release.
+There are 3 global roles: `viewer`, `operator` and `admin`. They come from groups (see `auth.roles`). There is no scope per team or per cluster in this release: a role applies to every cluster and every addon. Scopes are planned for a later release.
 
 ## Server
 

@@ -95,10 +95,18 @@ Install the Helm chart. The full guide is [docs/setup/install.md](docs/setup/ins
 
 ```bash
 kubectl create namespace runtime-manager
+# The password comes from a prompt and the Secret from a file, so neither
+# is in your shell history. The file holds the DB key: keep it safe, not in git.
+printf 'Database password: '; read -rs DB_PASSWORD; echo
+touch runtime-manager.env && chmod 600 runtime-manager.env
+cat > runtime-manager.env <<EOF
+DATABASE_URL=postgres://runtime-manager:${DB_PASSWORD}@postgres.example.com:5432/runtime-manager?sslmode=require
+RUNTIME_MANAGER_DB_KEY=$(openssl rand -base64 32)
+RM_ADMIN_TOKEN=$(openssl rand -hex 32)
+EOF
+unset DB_PASSWORD
 kubectl -n runtime-manager create secret generic runtime-manager-env \
-  --from-literal=DATABASE_URL='postgres://runtime-manager:CHANGE_ME@postgres.example.com:5432/runtime-manager?sslmode=require' \
-  --from-literal=RUNTIME_MANAGER_DB_KEY="$(openssl rand -base64 32)" \
-  --from-literal=RM_ADMIN_TOKEN="$(openssl rand -hex 32)"
+  --from-env-file=runtime-manager.env
 
 cat > values.yaml <<'EOF'
 existingSecret: runtime-manager-env
