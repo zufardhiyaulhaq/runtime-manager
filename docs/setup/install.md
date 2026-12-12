@@ -1,0 +1,142 @@
+# Install
+
+This guide installs runtime-manager in a Kubernetes cluster with the Helm chart. Replace `X.Y.Z` with the release you want (see the [releases page](https://github.com/zufardhiyaulhaq/runtime-manager/releases)). The image tag is `vX.Y.Z`, and the chart version is `X.Y.Z`.
+
+## Before you start
+
+| You need | Notes |
+|---|---|
+| A Kubernetes cluster and `helm` 3 | Any cluster. It runs runtime-manager only. It need not be a cluster that you manage addons on. |
+| PostgreSQL 17 | Tested with 17. It is not part of the chart. |
+| One or more ArgoCD instances | Tested with ArgoCD v3.6.6. |
+| An ArgoCD token | With [these permissions](argocd.md). |
+
+The e2e test also runs on kind v0.33.0 with its default node image.
+
+## 1. Create the database
+
+Create an empty database and a user for it. For example:
+
+```console
+CREATE USER "runtime-manager" PASSWORD 'CHANGE_ME';
+CREATE DATABASE "runtime-manager" OWNER "runtime-manager";
+```
+
+runtime-manager runs its own migrations at start. With 2 replicas, the migrations run once.
+
+## 2. Create the Secret
+
+The pod reads every key of this Secret as an env var. Keep a copy of `RUNTIME_MANAGER_DB_KEY`: the credentials in the database cannot be read without it.
+
+```console
+kubectl create namespace runtime-manager
+kubectl -n runtime-manager create secret generic runtime-manager-env \
+  --from-literal=DATABASE_URL='postgres://runtime-manager:CHANGE_ME@postgres.example.com:5432/runtime-manager?sslmode=require' \
+  --from-literal=RUNTIME_MANAGER_DB_KEY="$(openssl rand -base64 32)" \
+  --from-literal=RM_ADMIN_TOKEN="$(openssl rand -hex 32)"
+```
+
+Add a key for every other env var that your config names with a `*_env` key. See the [configuration reference](../reference/configuration.md).
+
+## 3. Write the values
+
+```yaml
+existingSecret: runtime-manager-env
+config:
+  auth:
+    static_tokens:
+      - name: admin
+        token_env: RM_ADMIN_TOKEN
+        groups: [admins]
+    roles:
+      admin: [admins]
+```
+
+`config` is the config file. The chart adds `listen: ":8080"` and `ops_listen: ":9090"`. The install fails, with a clear message, in these cases:
+
+- `existingSecret` is empty.
+- `config.auth.oidc` is set and `config.external_url` is not.
+- The Ingress is on and has no host.
+- `config.listen` does not end in `:8080`, or `config.ops_listen` does not end in `:9090`.
+- `serviceAccount.create` is false, `serviceAccount.name` is empty, and `config.credential_stores.k8s_secret` reads this cluster.
+
+For browser login, add `config.external_url` and `config.auth.oidc`. See [Login](login.md). To get traces, set the `OTEL_*` env vars with `extraEnv`. See the [OpenTelemetry section](../reference/configuration.md#opentelemetry).
+
+Roles are global in this release: `viewer`, `operator` and `admin`, from groups. There is no scope per team or per cluster. The owner left that for a later release.
+
+## 4. Install the chart
+
+```console
+helm repo add runtime-manager https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases
+helm repo update
+helm install runtime-manager runtime-manager/runtime-manager \
+  --version X.Y.Z -n runtime-manager -f values.yaml
+```
+
+Wait for the pods:
+
+```console
+kubectl -n runtime-manager rollout status deploy/runtime-manager
+```
+
+To reach the service from your computer:
+
+```console
+kubectl -n runtime-manager port-forward svc/runtime-manager 8080:8080
+```
+
+For real use, turn on the Ingress in the values (`ingress.enabled`, `ingress.hosts`) and set `config.external_url` to its address.
+
+## 5. Add your ArgoCD instance
+
+Use the admin token from the Secret:
+
+```console
+TOKEN="$(kubectl -n runtime-manager get secret runtime-manager-env -o jsonpath='{.data.RM_ADMIN_TOKEN}' | base64 -d)"
+
+curl -X POST http://localhost:8080/v1/argocd-instances \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name": "main", "url": "https://argocd.example.com"}'
+
+curl -X PUT http://localhost:8080/v1/argocd-instances/main/credentials \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"token": "ARGOCD_API_TOKEN"}'
+```
+
+The service tests the token with a call to ArgoCD before it stores it. The token is never returned.
+
+## 6. Log in and look around
+
+Open `http://localhost:8080`. With static tokens only, use the API. With OIDC, the UI shows a login button. Check that the service is ready:
+
+```console
+kubectl -n runtime-manager port-forward svc/runtime-manager-metrics 9090:9090   # needs metrics.enabled
+curl http://localhost:9090/readyz
+```
+
+Next, try the [first addon tutorial](../tutorials/first-addon.md).
+
+## Verify the image
+
+Every release image is signed by the release workflow with cosign (keyless). Check the signature before you install. The command works with a tag and with the digest of the index:
+
+```console
+cosign verify ghcr.io/zufardhiyaulhaq/runtime-manager:vX.Y.Z \
+  --certificate-identity https://github.com/zufardhiyaulhaq/runtime-manager/.github/workflows/release.yml@refs/tags/vX.Y.Z \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The release also signs each platform image (`linux/amd64` and `linux/arm64`) with `--recursive`. So a digest of a single platform image verifies too.
+
+The repo has a script that checks the signature, the SBOM and the provenance of both platforms. Run it from a clone:
+
+```console
+make tools-cosign
+scripts/verify-image.sh ghcr.io/zufardhiyaulhaq/runtime-manager:vX.Y.Z
+```
+
+The image runs as user 65532 (distroless, non-root). It serves the API and the UI on port 8080, and `/healthz`, `/readyz` and `/metrics` on port 9090.
+
+## Other ways to run it
+
+The chart is the supported way. You can also build the binary with `make build` and run `./bin/runtime-manager -config config.yaml`. Set `DATABASE_URL` and `RUNTIME_MANAGER_DB_KEY` in its environment.

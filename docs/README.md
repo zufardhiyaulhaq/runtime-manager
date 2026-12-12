@@ -2,8 +2,13 @@
 
 ## Set up
 
+- [Install](setup/install.md): the Helm chart, the Secret, the first ArgoCD instance and how to verify the image.
 - [ArgoCD permissions](setup/argocd.md): the token runtime-manager needs per ArgoCD instance.
 - [Login](setup/login.md): browser login with an OpenID Connect provider, sessions and roles.
+
+## Tutorials
+
+- [Your first addon](tutorials/first-addon.md): onboard a cluster, add an addon, install, upgrade and remove it.
 
 ## Concepts
 
@@ -21,6 +26,8 @@
 
 ## Reference
 
+- [Configuration](reference/configuration.md): every config key, and the OpenTelemetry env vars.
+- [Upgrading](upgrading.md): the upgrade policy, release notes and release recovery.
 - [HTTP API (OpenAPI)](../api/openapi.yaml)
 - [Design](design/2026-12-08-runtime-manager-design.md)
 - [Logo guide](assets/brand/README.md)
