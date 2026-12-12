@@ -31,6 +31,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/registry"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/ui"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/inline"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/clientcert"
@@ -200,6 +201,11 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Authenticators: authn, Authorizer: authz, ExternalURL: cfg.ExternalURL,
 		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops,
 			Namespaces: nss, Approval: appr, Inventory: invs, Catalog: cats, Login: flow}})
+	// /v1/ and /auth/ go to the API; every other path is the UI.
+	uiMux := http.NewServeMux()
+	uiMux.Handle("/v1/", apiH)
+	uiMux.Handle("/auth/", apiH)
+	uiMux.Handle("/", ui.Handler(ui.Config{Login: lp != nil, Version: o.version}))
 	opsH := api.NewOpsHandler(st, promReg)
 
 	apiL, opsL := o.apiL, o.opsL
@@ -214,7 +220,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 			return err
 		}
 	}
-	apiSrv := &http.Server{Handler: apiH, ReadHeaderTimeout: 10 * time.Second}
+	apiSrv := &http.Server{Handler: uiMux, ReadHeaderTimeout: 10 * time.Second}
 	opsSrv := &http.Server{Handler: opsH, ReadHeaderTimeout: 10 * time.Second}
 
 	rctx, rcancel := context.WithCancel(context.Background())

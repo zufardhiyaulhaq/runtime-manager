@@ -1,9 +1,15 @@
-.PHONY: build generate test vet check e2e e2e-down ci clean
+.PHONY: web build generate test vet check e2e e2e-down ci clean
 
 VERSION ?= dev
 
-build:
-	go build -ldflags "-X main.version=$(VERSION)" -o bin/runtime-manager ./cmd/runtime-manager
+# web builds the UI into internal/ui/dist. npm runs no package scripts.
+web:
+	npm --prefix web ci --ignore-scripts
+	npm --prefix web run build
+
+# build embeds the UI (the ui tag). Plain `go build` makes a binary without it.
+build: web
+	go build -tags ui -ldflags "-X main.version=$(VERSION)" -o bin/runtime-manager ./cmd/runtime-manager
 
 generate:
 	go generate ./...

@@ -3,3 +3,5 @@
 *.test
 *.out
 /test/e2e/.work/
+/internal/ui/dist/
+/web/node_modules/

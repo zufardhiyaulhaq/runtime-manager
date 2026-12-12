@@ -28,6 +28,7 @@ type options struct {
 	catalogs    []adapter.CatalogSource
 	apiL, opsL  net.Listener
 	logger      *slog.Logger
+	version     string
 	// oidcRetry is the wait between failed discovery attempts; 0 is the
 	// provider's default. Only tests set it.
 	oidcRetry time.Duration
@@ -103,6 +104,11 @@ func WithListeners(api, ops net.Listener) Option {
 // WithLogger sets the logger.
 func WithLogger(l *slog.Logger) Option {
 	return func(o *options) { o.logger = l }
+}
+
+// WithVersion sets the build version that the UI shows in its footer.
+func WithVersion(v string) Option {
+	return func(o *options) { o.version = v }
 }
 
 // byName merges built-ins with added adapters. An added adapter replaces a
