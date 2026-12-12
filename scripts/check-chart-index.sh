@@ -25,7 +25,14 @@ fi
 
 base_index="$(mktemp)"
 trap 'rm -f "$base_index"' EXIT
-if ! git -C "$root" show "${base_ref}:${dir}/index.yaml" >"$base_index" 2>/dev/null; then
+# The base index is absent only if the ref exists (checked above) and the path
+# is not in it. Any other git error stops the check.
+if git -C "$root" cat-file -e "${base_ref}:${dir}/index.yaml" 2>/dev/null; then
+  if ! git -C "$root" show "${base_ref}:${dir}/index.yaml" >"$base_index"; then
+    echo "cannot read ${dir}/index.yaml at '${base_ref}'" >&2
+    exit 1
+  fi
+else
   : >"$base_index"
 fi
 
@@ -45,6 +52,15 @@ def parse(path):
             lines = f.read().splitlines()
     except FileNotFoundError:
         return {}
+    if not any(l.strip() for l in lines):
+        return {}
+    # A non-empty index must look like what helm writes. Else it would parse
+    # to 0 entries and pass without any check.
+    if not any(re.match(r"apiVersion:", l) for l in lines) or not any(
+        re.match(r"entries:", l) for l in lines
+    ):
+        raise ValueError("%s has an unknown shape (no apiVersion: and entries: lines)" % path)
+    empty_entries = any(re.match(r"entries:\s*\{\s*\}\s*$", l) for l in lines)
     out = {}
     in_entries = False
     chart = None
@@ -57,6 +73,8 @@ def parse(path):
         name = item.get("name") or chart
         if not name or not item.get("version") or not item.get("digest"):
             raise ValueError("an entry under %r has no name, version or digest" % chart)
+        if (name, item["version"]) in out:
+            raise ValueError("duplicate entry %s %s" % (name, item["version"]))
         out[(name, item["version"])] = {"digest": item["digest"], "urls": item["urls"]}
         item = None
 
@@ -103,6 +121,8 @@ def parse(path):
             if key in ("name", "version", "digest"):
                 item[key] = scalar(val)
     flush()
+    if not out and not empty_entries:
+        raise ValueError("%s has an unknown shape (entries found but none parsed)" % path)
     return out
 
 

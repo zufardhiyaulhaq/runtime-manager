@@ -57,6 +57,9 @@ jobs:
       - name: Template tests
         run: make chart-test
       - name: Check the rendered manifests
+        # shell: bash runs with -e -o pipefail, so a failing helm template
+        # fails the step even though kubeconform reads its output.
+        shell: bash
         run: |
           helm template rm charts/runtime-manager -f charts/runtime-manager/ci-values.yaml \
             | bin/tools/kubeconform -strict -ignore-missing-schemas -summary

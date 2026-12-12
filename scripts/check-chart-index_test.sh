@@ -143,5 +143,60 @@ mkdir -p "$r/sub"
 out="$(cd "$r/sub" && bash "$script" main 2>&1)"; rc=$?
 if [ "$rc" -eq 0 ]; then pass=$((pass + 1)); echo "ok   runs from a subdirectory"; else fail=$((fail + 1)); echo "FAIL subdirectory ($out)"; fi
 
+# 13. A JSON-style index (an unknown shape) must fail, not pass with 0 entries.
+r="$(newrepo json)"
+release "$r" runtime-manager 0.1.0
+printf '{"apiVersion":"v1","entries":{"runtime-manager":[{"name":"runtime-manager","version":"0.1.0","digest":"abc","urls":["x/runtime-manager-0.1.0.tgz"]}]}}\n' >"$r/charts/releases/index.yaml"
+expect "json-style index fails" 1 "unknown shape" "$r"
+
+# 14. Another indentation: entries exist but parse to 0 entries: fails.
+r="$(newrepo indent)"
+release "$r" runtime-manager 0.1.0
+sed 's/^/  /' "$r/charts/releases/index.yaml" | sed 's/^  apiVersion/apiVersion/; s/^  entries:/entries:/; s/^  generated/generated/' >"$r/charts/releases/index.new"
+mv "$r/charts/releases/index.new" "$r/charts/releases/index.yaml"
+expect "other indentation fails" 1 "unknown shape" "$r"
+
+# 15. A non-empty file with no apiVersion and entries keys: fails.
+r="$(newrepo junk)"
+printf 'hello: world\n' >"$r/charts/releases/index.yaml"
+expect "junk index fails" 1 "unknown shape" "$r"
+
+# 16. A real empty helm index (entries: {}) passes.
+r="$(newrepo emptyhelm)"
+printf 'apiVersion: v1\nentries: {}\ngenerated: "2026-01-01T00:00:00Z"\n' >"$r/charts/releases/index.yaml"
+commit "$r" base
+expect "entries: {} passes" 0 "" "$r"
+
+# 17. A duplicate (name, version) in the current index: fails.
+r="$(newrepo dupcur)"
+release "$r" runtime-manager 0.1.0
+python3 - "$r/charts/releases/index.yaml" <<'PY'
+import sys,re
+p=sys.argv[1]; s=open(p).read()
+m=re.search(r"  runtime-manager:\n((?:  - .*\n|    .*\n)+)", s)
+body=m.group(1)
+s=s.replace(body, body+body.replace(re.search(r"digest: (\w+)",body).group(1),"0"*64))
+open(p,"w").write(s)
+PY
+expect "duplicate entry fails" 1 "duplicate entry runtime-manager 0.1.0" "$r"
+
+# 18. A duplicate in the base index: fails too.
+r="$(newrepo dupbase)"
+release "$r" runtime-manager 0.1.0
+python3 - "$r/charts/releases/index.yaml" <<'PY'
+import sys,re
+p=sys.argv[1]; s=open(p).read()
+m=re.search(r"  runtime-manager:\n((?:  - .*\n|    .*\n)+)", s)
+body=m.group(1)
+s=s.replace(body, body+body)
+open(p,"w").write(s)
+PY
+commit "$r" base
+expect "duplicate in base fails" 1 "duplicate entry runtime-manager 0.1.0" "$r"
+
+# 19. A ref that is a well-formed but unknown sha: fails (not "no base index").
+r="$(newrepo zeros)"
+expect "unknown sha fails" 1 "base ref" "$r" 0000000000000000000000000000000000000001
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
