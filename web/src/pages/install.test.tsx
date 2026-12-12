@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { Route, Routes, useParams } from 'react-router'
+import { Link, Route, Routes, useParams } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { redirectToLogin } from '../api/redirect'
 import { server } from '../test/msw'
@@ -146,7 +146,12 @@ function mock(o: Opts = {}) {
 
 function OperationPage() {
   const { id } = useParams()
-  return <p>operation {id}</p>
+  return (
+    <>
+      <p>operation {id}</p>
+      <Link to="/clusters/c1/instances/podinfo">Back to the instance</Link>
+    </>
+  )
 }
 
 function show(roles: Role[], route = '/clusters/c1/install', opts: Opts = {}) {
@@ -534,5 +539,184 @@ describe('Drafts', () => {
     show(['operator'], '/clusters/c1/instances/podinfo')
     await screen.findByLabelText('Replicas')
     expect(sessionStorage.length).toBe(0)
+  })
+})
+
+describe('Fix round 1', () => {
+  const route = '/clusters/c1/instances/podinfo'
+  const draftKey = `rm-draft:${route}`
+
+  it('reads the instance again after a write, so the next write uses the new rv', async () => {
+    const { puts } = show(['operator'], route)
+    // The server state: the write moves the instance to 1.2.0 and rv 6.
+    let gets = 0
+    let current: Record<string, unknown> = instance
+    let rv = '"5"'
+    server.use(
+      http.get('/v1/clusters/c1/instances/podinfo', () => {
+        gets++
+        return HttpResponse.json(current, { headers: { ETag: rv } })
+      }),
+      http.put('/v1/clusters/c1/instances/:n', async ({ request }) => {
+        puts.push({
+          url: new URL(request.url).pathname,
+          ifMatch: request.headers.get('If-Match'),
+          body: (await request.json()) as Body,
+        })
+        current = { ...instance, version: '1.2.0' }
+        rv = '"6"'
+        return HttpResponse.json(
+          { instance: current, operation: { id: 'op-9', state: 'RUNNING' } },
+          { status: 201 },
+        )
+      }),
+    )
+    const user = userEvent.setup()
+    await screen.findByLabelText('Replicas')
+    await user.click(screen.getByRole('radio', { name: /^1\.2\.0/ }))
+    await waitFor(() => expect(screen.getByLabelText('Tag')).toHaveValue('v2'))
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    expect(await screen.findByText('operation op-9')).toBeInTheDocument()
+    expect(puts[0]?.ifMatch).toBe('"5"')
+    const before = gets
+
+    await user.click(screen.getByRole('link', { name: 'Back to the instance' }))
+    const now = await screen.findByRole('radio', { name: /^1\.2\.0/ })
+    expect(now).toBeChecked()
+    expect(now.closest('label')).toHaveTextContent('Current')
+    expect(gets).toBeGreaterThan(before)
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(1))
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await screen.findByText('operation op-9')
+    expect(puts[1]?.ifMatch).toBe('"6"')
+  })
+
+  it('does not let an empty fallback box remove every value', async () => {
+    show(['operator'], '/clusters/c1/install', {
+      versions: [
+        version('1.1.0', 'default', {
+          type: 'object',
+          properties: { other: { $ref: '#/definitions/missing' } },
+        }),
+      ],
+    })
+    const user = userEvent.setup()
+    await pickAddon(user)
+    const box = await screen.findByLabelText('Values (YAML)')
+    await waitFor(() => expect(box).not.toHaveValue(''))
+    await user.clear(box)
+    expect(
+      await screen.findByText('YAML error: Write {} to remove every value.'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled()
+
+    await user.click(box)
+    await user.paste('{}')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Install' })).toBeEnabled())
+    expect(screen.getByText('This removes 3 keys: replicas, image, debug')).toBeInTheDocument()
+  })
+
+  it('warns when the values remove a key', async () => {
+    show(['operator'])
+    const user = userEvent.setup()
+    await pickAddon(user)
+    expect(await screen.findByLabelText('Tag')).toHaveValue('v1')
+    expect(screen.queryByText(/This removes/)).not.toBeInTheDocument()
+    await user.clear(screen.getByLabelText('Tag'))
+    expect(await screen.findByText('This removes 1 key: image.tag')).toBeInTheDocument()
+  })
+
+  it('stops a draft made on an older rv until the user checks it', async () => {
+    sessionStorage.setItem(
+      draftKey,
+      JSON.stringify({
+        addon: 'podinfo',
+        version: '1.1.0',
+        name: null,
+        diff: { replicas: 7 },
+        freeform: '',
+        etag: '"4"',
+      }),
+    )
+    const { puts } = show(['operator'], route)
+    const user = userEvent.setup()
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(7))
+    expect(
+      screen.getByText(
+        'This instance changed since you started editing. Check your changes, or discard the draft.',
+      ),
+    ).toBeInTheDocument()
+    const update = screen.getByRole('button', { name: 'Update' })
+    expect(update).toBeDisabled()
+    await user.click(update)
+    expect(puts).toHaveLength(0)
+
+    await user.click(screen.getByRole('button', { name: 'Keep my changes' }))
+    expect(screen.queryByText(/This instance changed/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    expect(await screen.findByText('operation op-9')).toBeInTheDocument()
+    expect(puts).toHaveLength(1)
+    expect(puts[0]?.ifMatch).toBe('"5"')
+    expect(puts[0]?.body.values).toEqual({ replicas: 7 })
+  })
+
+  it('discards a draft made on an older rv', async () => {
+    sessionStorage.setItem(
+      draftKey,
+      JSON.stringify({
+        addon: 'podinfo',
+        version: '1.2.0',
+        name: null,
+        diff: { replicas: 7 },
+        freeform: '',
+        etag: '"4"',
+      }),
+    )
+    show(['operator'], route)
+    const user = userEvent.setup()
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(7))
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(1))
+    expect(screen.getByRole('radio', { name: /^1\.1\.0/ })).toBeChecked()
+    expect(screen.queryByText(/This instance changed/)).not.toBeInTheDocument()
+    expect(sessionStorage.getItem(draftKey)).toBeNull()
+  })
+
+  it('keeps a draft made on the same rv without a notice', async () => {
+    sessionStorage.setItem(
+      draftKey,
+      JSON.stringify({
+        addon: 'podinfo',
+        version: '1.1.0',
+        name: null,
+        diff: { replicas: 7 },
+        freeform: '',
+        etag: '"5"',
+      }),
+    )
+    show(['operator'], route)
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(7))
+    expect(screen.queryByText(/This instance changed/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled()
+  })
+
+  it('blocks sending and shows the error when the base of a new version fails', async () => {
+    show(['operator'], '/clusters/c1/install', {
+      preview: (body) =>
+        body.version === '1.2.0'
+          ? HttpResponse.json(
+              { title: 'x', status: 422, detail: 'version 1.2.0 cannot be read' },
+              { status: 422 },
+            )
+          : undefined,
+    })
+    const user = userEvent.setup()
+    await pickAddon(user)
+    await screen.findByLabelText('Replicas')
+    expect(screen.getByRole('button', { name: 'Install' })).toBeEnabled()
+    await user.click(screen.getByRole('radio', { name: /^1\.2\.0/ }))
+    expect(await screen.findByText('version 1.2.0 cannot be read')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled()
   })
 })

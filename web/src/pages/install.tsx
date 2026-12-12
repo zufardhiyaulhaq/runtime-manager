@@ -40,13 +40,16 @@ const MAX_PAGES = 20
 
 const opHref = (id: string) => `/operations/${encodeURIComponent(id)}`
 
-// A draft keeps form state only, never a token (D16).
+// A draft keeps form state only, never a token (D16). etag is the rv of the
+// instance the edits were made on (not a secret), so a restored draft can
+// tell that the instance changed since.
 type Draft = {
   addon: string
   version: string
   name: string | null
   diff: Values
   freeform: string
+  etag?: string
 }
 
 function isDraft(v: unknown): v is Draft {
@@ -56,7 +59,8 @@ function isDraft(v: unknown): v is Draft {
     typeof v.version === 'string' &&
     (v.name === null || typeof v.name === 'string') &&
     isMap(v.diff) &&
-    typeof v.freeform === 'string'
+    typeof v.freeform === 'string' &&
+    (v.etag === undefined || typeof v.etag === 'string')
   )
 }
 
@@ -277,6 +281,26 @@ function shownVersions(all: AddonVersion[], current?: string): AddonVersion[] {
   return out
 }
 
+// nullPaths lists the keys that values sends as null (removed), as a.b.c.
+function nullPaths(values: Values, prefix = ''): string[] {
+  const out: string[] = []
+  for (const [k, v] of Object.entries(values)) {
+    const path = prefix ? `${prefix}.${k}` : k
+    if (v === null) out.push(path)
+    else if (isMap(v)) out.push(...nullPaths(v, path))
+  }
+  return out
+}
+
+const SHOW_REMOVED = 5
+
+function removalText(paths: string[]): string {
+  const n = paths.length
+  const list = paths.slice(0, SHOW_REMOVED).join(', ')
+  const more = n > SHOW_REMOVED ? ', …' : ''
+  return `This removes ${n} ${n === 1 ? 'key' : 'keys'}: ${list}${more}`
+}
+
 function defaultVersion(versions: AddonVersion[]): AddonVersion | undefined {
   return versions.find((v) => v.status === 'default') ?? versions[0]
 }
@@ -327,6 +351,10 @@ function Editor({
   const [formGen, setFormGen] = useState(0)
   const [broken, setBroken] = useState(-1)
   const [fallbackText, setFallbackText] = useState<string | null>(null)
+  // seenEtag is the rv the edits were made on. A restored draft brings its
+  // own. When it differs from the instance's rv now, the user must look at
+  // the notice before we send the new rv.
+  const [seenEtag, setSeenEtag] = useState(draft?.etag ?? etag)
 
   const addons = useQuery({
     queryKey: ['install-addons'],
@@ -405,10 +433,12 @@ function Editor({
 
   const showFreeform = canWrite && (addon?.allow_freeform_values === true || isAdmin)
   const free = useMemo(() => parseYamlMap(freeform), [freeform])
-  const fallbackError = useMemo(
-    () => (fallbackText === null ? '' : parseYamlMap(fallbackText).error),
-    [fallbackText],
-  )
+  const fallbackError = useMemo(() => {
+    if (fallbackText === null) return ''
+    // An empty box would remove every value and every pin. Make it a choice.
+    if (fallbackText.trim() === '') return 'Write {} to remove every value.'
+    return parseYamlMap(fallbackText).error
+  }, [fallbackText])
   const yamlBad = (showFreeform && free.error !== '') || fallbackError !== ''
 
   const diff = useMemo(
@@ -420,6 +450,7 @@ function Editor({
     const values = showFreeform && free.value ? mergeValues(diff, free.value) : diff
     return { addon: addonName, version: chosenVersion, namespace, values }
   }, [diff, showFreeform, free.value, addonName, chosenVersion, namespace])
+  const removed = useMemo(() => (body?.values ? nullPaths(body.values) : []), [body])
 
   // Schema errors are hints (D11). They check the final values.
   const hints = useMemo(() => {
@@ -437,9 +468,10 @@ function Editor({
       name,
       diff: diff ?? pending,
       freeform,
+      etag: seenEtag,
     }
     saveDraft(pathname, d)
-  }, [dirty, pathname, addonName, chosenVersion, name, diff, pending, freeform])
+  }, [dirty, pathname, addonName, chosenVersion, name, diff, pending, freeform, seenEtag])
 
   const preview = useMutation({
     mutationFn: async (b: InstancePut) => {
@@ -468,12 +500,16 @@ function Editor({
     onSuccess: async (id) => {
       clearDraft(pathname)
       setDirty(false)
+      // The write changed the instance and its rv. Drop the cached copy, so
+      // the next visit reads it again (new version, new rv).
+      const key = ['instance', cluster, target]
       if (id) {
+        qc.removeQueries({ queryKey: key })
         void navigate(opHref(id))
         return
       }
       setNothing(true)
-      if (existing) await qc.invalidateQueries({ queryKey: ['instance', cluster, target] })
+      await qc.invalidateQueries({ queryKey: key })
     },
   })
 
@@ -501,9 +537,26 @@ function Editor({
 
   function changeFallback(text: string) {
     setFallbackText(text)
-    const parsed = parseYamlMap(text)
-    if (parsed.value) setFormData(parsed.value)
+    const parsed = text.trim() === '' ? null : parseYamlMap(text).value
+    if (parsed) setFormData(parsed)
     edited()
+  }
+
+  // discardDraft drops the draft and shows the instance as it is now.
+  function discardDraft() {
+    clearDraft(pathname)
+    setDirty(false)
+    setNothing(false)
+    setVersion(instance?.version ?? '')
+    setName(null)
+    setFreeform('')
+    setFormData(null)
+    setFormBase(null)
+    setPending(existingValues)
+    setFallbackText(null)
+    setSeenEtag(etag)
+    preview.reset()
+    put.reset()
   }
 
   if (!existing && addons.error) {
@@ -514,8 +567,18 @@ function Editor({
   const nameShown = name ?? addonName
   const nameBad = nameShown !== '' && (nameShown.length > 63 || !NAME_PATTERN.test(nameShown))
   const busy = put.isPending || preview.isPending
+  // The instance changed after the edits began (a draft made on an older rv).
+  const changed = existing && etag !== undefined && seenEtag !== etag
   const blocked =
-    body === null || baseQ.isFetching || yamlBad || target === '' || (existing && !etag) || busy
+    body === null ||
+    baseQ.isPending ||
+    baseQ.isFetching ||
+    baseQ.isError ||
+    yamlBad ||
+    target === '' ||
+    (existing && !etag) ||
+    changed ||
+    busy
   const last = preview.data
   const stale = last !== undefined && body !== null && !same(last.sent, body)
 
@@ -670,6 +733,33 @@ function Editor({
           {preview.error && <MutationError error={preview.error} />}
           {put.error && <MutationError error={put.error} />}
           {nothing && <p role="status">Nothing changed.</p>}
+          {changed && (
+            <div
+              role="alert"
+              className="flex flex-col gap-2 rounded-md bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-600/25 ring-inset dark:bg-amber-500/10 dark:text-amber-200"
+            >
+              <p>
+                This instance changed since you started editing. Check your changes, or discard the
+                draft.
+              </p>
+              <div className="flex gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={() => setSeenEtag(etag)}>
+                  Keep my changes
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={discardDraft}>
+                  Discard draft
+                </Button>
+              </div>
+            </div>
+          )}
+          {canWrite && removed.length > 0 && (
+            <p
+              role="status"
+              className="self-start rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-600/25 ring-inset dark:bg-amber-500/10 dark:text-amber-200"
+            >
+              {removalText(removed)}
+            </p>
+          )}
 
           {canWrite && (
             <div className="flex gap-2">
