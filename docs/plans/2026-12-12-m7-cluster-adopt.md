@@ -12,7 +12,7 @@
 
 **Tech Stack:** Go 1.26, PostgreSQL 17 (pgx), ArgoCD REST API (`internal/argocd`), React + TypeScript UI (`web/`), kind e2e.
 
-**Spec:** `docs/design/2026-12-12-m7-cluster-adopt.md`. The decisions there (origin table §3, API §4) are binding.
+**Spec:** `docs/design/2026-12-12-m7-cluster-adopt.md`. The decisions there (origin table §3, API §4) are binding. The owner confirmed them in a grilling round on 2026-12-13: labels from the record plus the request; nothing written to the record; same name, no mapping; separate event types; release on the same `DELETE`; admin to adopt with no approval gate; `in-cluster` adoptable; bulk by a shell loop.
 
 ## Global Constraints
 
@@ -68,7 +68,7 @@ The M1–M6 Global Constraints still apply. In addition:
 - Test: `internal/api/adopt_test.go`
 
 **Interfaces:**
-- Consumes: `argocd.Client.ListClusters(ctx, "", "")`, `store` cluster lookups, and the cluster name validation used by onboard.
+- Consumes: `argocd.Client.ListClusters(ctx, "", "")`. This task adds `Labels map[string]string \`json:"labels,omitempty"\`` to `api.Cluster` (pkg/argocd/types.go) so the record's labels are read, and the fake stores and returns them. Onboard never sets it, so onboard's writes do not change., `store` cluster lookups, and the cluster name validation used by onboard.
 - Produces:
   - `adopt.Service` with `Unmanaged(ctx, instance string) ([]Candidate, error)`.
   - `Candidate{Name, Server, ServerVersion, ConnectionState string; Adoptable bool; Reason string}`.
@@ -81,6 +81,7 @@ The M1–M6 Global Constraints still apply. In addition:
   - Two records with one name: `adoptable:false`, reason "2 records named X".
   - A server used by another runtime-manager cluster: `adoptable:false`.
   - A name that fails the rules: `adoptable:false`.
+  - The `in-cluster` record (`https://kubernetes.default.svc`) is listed as adoptable.
   - An unknown instance returns `404`.
 - [ ] **Step 2: Run them.** They fail.
 - [ ] **Step 3: Implement.** Read the records through `Registry.Get` and then `NewArgoCD`, as onboard does. Sort the list by name.
@@ -108,6 +109,7 @@ The M1–M6 Global Constraints still apply. In addition:
     4. The AppProject `addons-c1` exists.
     5. No instance was made, even with a catalog addon whose `install_selector` matches the labels.
     6. The event `cluster.adopted` was emitted.
+  - `TestAdoptClusterLabelsFromRecord`: a record with labels `env=prod, region=a` and a request with `labels {region: b, tier: x}` and no `env` gives env `prod` and labels `env=prod, region=b, tier=x`. A record with no `env` label and a request with no `env` gives `422`.
   - `TestAdoptClusterDryRun`: returns `200` with a Plan and writes nothing: no row, no project, no event.
   - `TestAdoptClusterIdempotent`: same spec gives `200`, the same row. A different spec gives `409`.
   - `TestAdoptClusterNotFound`: `404`.
@@ -119,6 +121,7 @@ The M1–M6 Global Constraints still apply. In addition:
   - `TestAdoptClusterInactiveInstance409`.
 - [ ] **Step 2: Run them.** They fail.
 - [ ] **Step 3: Implement** design §4 steps 1–6.
+  - Merge the labels and default `env` and `provider` from the record labels, as design §4 step 3 says. Copy once; never re-read them later.
   - Write the row with `origin=adopted`, `auth_strategy="external"`, `{}` configs, `inventory_source` builtin, state ONBOARDING.
   - Upsert the project.
   - Set READY in one transaction with an audit entry `adopt`.

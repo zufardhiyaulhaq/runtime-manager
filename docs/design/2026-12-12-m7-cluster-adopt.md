@@ -24,9 +24,11 @@ Every cluster has an `origin`: `onboarded` (runtime-manager created its ArgoCD r
 | Login (token, client cert, exec or cloud config) | made by the auth strategy | owned by whoever made the record; runtime-manager never reads or changes it |
 | `:rotate-token`, `PUT .../argocd-auth`, `PATCH .../argocd-endpoint` | allowed | `409` |
 | Hourly credential refresh | yes | skipped |
+| Cluster labels | from the onboard request | copied once from the record, plus the adopt request's labels on top |
 | Kubernetes version read from the record | yes | yes |
 | AppProject `addons-<cluster>` | created | created |
 | `install_selector` auto-install | yes | no |
+| Who may do it | admin, no approval gate | admin, no approval gate |
 | Install, upgrade, remove, adopt addon instances | yes | yes |
 | `DELETE /v1/clusters/{c}` | **offboard**: deletes instances (mode), the project, the record, and the ServiceAccount it made | **release**: deletes instances (mode) and the project; the record and its login stay |
 | Event when it becomes READY / OFFBOARDED | `cluster.onboarded` / `cluster.offboarded` | `cluster.adopted` / `cluster.released` |
@@ -45,18 +47,21 @@ A record is unmanaged when no runtime-manager cluster in state ONBOARDING, READY
 - ArgoCD has more than one record with that name;
 - the record's server is used by another runtime-manager cluster.
 
+ArgoCD's own `in-cluster` record (`https://kubernetes.default.svc`) is listed and can be adopted like any other record. This is how the cluster that runs ArgoCD gets addons.
+
 **Adopt one record:**
 ```
 POST /v1/clusters/{c}:adopt?dry_run=true|false         (admin)
 {argocd_instance, env, provider, labels}
 ```
-`{c}` is the record's name. The server comes from the record. The flow:
-1. Validate the request with the same rules as onboard (name, env, labels). The ArgoCD instance must be active.
+`{c}` is the record's name, with no rename or mapping. The server comes from the record. `env`, `provider` and `labels` are optional. The flow:
+1. The ArgoCD instance must be active.
 2. Find exactly one record named `{c}` in that instance. None is `404`. More than one is `409`.
-3. With `dry_run=true`, stop here and return what would happen: the record, the project name, whether the project exists, and any Applications already in that project.
-4. Write the cluster row with `origin=adopted`, `auth_strategy=external`, empty `auth_config` and `access_config`, state ONBOARDING.
-5. Upsert the AppProject `addons-<c>`.
-6. Set state READY. The trigger emits `cluster.adopted`.
+3. Build the cluster labels: start from the record's own labels, then add the request's labels on top (the request wins on a clash). `env` defaults to the record label `env`, and `provider` to the record label `provider`. Then validate the name, env and labels with the same rules as onboard. The labels are copied once, at adopt. runtime-manager does not keep them in step with the record later.
+4. With `dry_run=true`, stop here and return what would happen: the record, the resulting cluster (name, env, provider, labels), the project name, whether the project exists, and any Applications already in that project.
+5. Write the cluster row with `origin=adopted`, `auth_strategy=external`, empty `auth_config` and `access_config`, state ONBOARDING.
+6. Upsert the AppProject `addons-<c>`.
+7. Set state READY. The trigger emits `cluster.adopted`.
 
 The call is idempotent. A second call with the same spec returns the READY cluster. A different spec returns `409`, as with onboard. `POST /v1/clusters` (onboard) for a name that is adopted returns `409`, and so does adopt for a name that is onboarded.
 
