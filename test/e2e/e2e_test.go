@@ -2071,7 +2071,9 @@ func TestE2E(t *testing.T) {
 	})
 	// M5: the web UI in a real browser (web/e2e/ui.spec.ts). Every cluster is
 	// OFFBOARDED here, so it onboards target 1 again first. Its labels do not
-	// match env=test, so the browser installs podinfo itself. It offboards the
+	// match env=test, so the browser installs itself. It installs its own
+	// instance, podinfo-ui, in its own namespace, so it does not depend on the
+	// state the earlier subtests left in podinfo. It offboards the
 	// cluster at the end, so TestE2EDeleteArgoCD still finds every cluster
 	// OFFBOARDED. RM_E2E_SKIP_UI=1 skips it (setup.sh then installs no
 	// browser); a skip is not a pass.
@@ -2093,6 +2095,15 @@ func TestE2E(t *testing.T) {
 		if auto, _ := m["auto_installs"].([]any); m["state"] != "READY" || len(auto) != 0 {
 			t.Fatalf("onboard for the UI = %v, want READY with no auto-install", m)
 		}
+		// The UI installs its own addon, so its install is a fresh target.
+		const uiAddon = "podinfo-ui"
+		c.must(201, "POST", "/v1/addons", map[string]any{"name": uiAddon, "category": "demo", "target_namespace": uiAddon})
+		c.must(201, "POST", "/v1/addons/"+uiAddon+"/versions", map[string]any{"version": env["E2E_CHART_OLD"], "artifact": art(env["E2E_CHART_OLD"]), "status": "default", "values_schema": schema})
+		c.must(201, "POST", "/v1/addons/"+uiAddon+"/versions", map[string]any{"version": env["E2E_CHART_NEW"], "artifact": art(env["E2E_CHART_NEW"]), "values_schema": schema})
+		uiGone := func() bool {
+			l, err := k1.AppsV1().Deployments(uiAddon).List(bg, metav1.ListOptions{})
+			return apierrors.IsNotFound(err) || (err == nil && len(l.Items) == 0)
+		}
 		// A failed run still offboards (best effort), so ArgoCD keeps no record
 		// of the cluster.
 		offboarded := false
@@ -2113,7 +2124,7 @@ func TestE2E(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "npx", "--no-install", "playwright", "test")
 		cmd.Dir = web
-		cmd.Env = append(os.Environ(), "RM_BASE_URL="+c.url, "RM_E2E_CLUSTER="+t1, "RM_E2E_ADDON=podinfo", "RM_E2E_FIELD=replicaCount")
+		cmd.Env = append(os.Environ(), "RM_BASE_URL="+c.url, "RM_E2E_CLUSTER="+t1, "RM_E2E_ADDON="+uiAddon, "RM_E2E_FIELD=replicaCount")
 		out := &lineLog{t: t}
 		cmd.Stdout, cmd.Stderr = out, out
 		cmd.WaitDelay = 10 * time.Second
@@ -2121,6 +2132,16 @@ func TestE2E(t *testing.T) {
 		err = cmd.Run()
 		out.flush()
 		if err != nil {
+			// Show what ArgoCD says about the Application, because the browser
+			// only sees the Operation message.
+			if a := ad.app(t1 + "-" + uiAddon); a == nil {
+				t.Logf("ArgoCD has no Application %s-%s", t1, uiAddon)
+			} else {
+				st, _ := a["status"].(map[string]any)
+				ops, _ := st["operationState"].(map[string]any)
+				t.Logf("ArgoCD Application %s-%s: sync=%v health=%v conditions=%v operationState.message=%v",
+					t1, uiAddon, st["sync"], st["health"], st["conditions"], ops["message"])
+			}
 			t.Fatalf("playwright test: %v after %s. Traces: %s. Report: %s (open it with: npx playwright show-report e2e-results/report, in web/)",
 				err, time.Since(start).Round(time.Second), filepath.Join(web, "e2e-results", "traces"), filepath.Join(web, "e2e-results", "report"))
 		}
@@ -2132,14 +2153,14 @@ func TestE2E(t *testing.T) {
 		items, _ := ops["items"].([]any)
 		byUser := map[string]bool{}
 		for _, it := range items {
-			if op, _ := it.(map[string]any); op["actor"] == subject && op["instance"] == "podinfo" && op["state"] == "SUCCEEDED" {
+			if op, _ := it.(map[string]any); op["actor"] == subject && op["instance"] == uiAddon && op["state"] == "SUCCEEDED" {
 				byUser[fmt.Sprint(op["kind"])] = true
 			}
 		}
 		if !byUser["install"] || !byUser["uninstall"] {
-			t.Fatalf("succeeded podinfo Operations by %s = %v, want install and uninstall", subject, byUser)
+			t.Fatalf("succeeded %s Operations by %s = %v, want install and uninstall", uiAddon, subject, byUser)
 		}
-		waitFor(t, 3*time.Minute, "podinfo gone from "+t1, podinfoGone(k1))
+		waitFor(t, 3*time.Minute, uiAddon+" gone from "+t1, uiGone)
 
 		m, _ = c.must(202, "DELETE", clusterPath(t1)+"?mode=uninstall", nil, "If-Match", c.etag(clusterPath(t1)))
 		c.succeeds(opID(m), 10*time.Minute, "offboard uninstall of the UI cluster")

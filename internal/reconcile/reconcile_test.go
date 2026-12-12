@@ -543,3 +543,38 @@ func TestLeaderResyncsInventories(t *testing.T) {
 		t.Error("re-reads go on after the leader stopped")
 	}
 }
+
+func TestArgoMessageConditions(t *testing.T) {
+	cond := func(typ, msg string) api.Condition { return api.Condition{Type: typ, Message: msg} }
+	cases := []struct {
+		name string
+		st   api.ApplicationStatus
+		want string
+	}{
+		{"condition alone", api.ApplicationStatus{Conditions: []api.Condition{cond("ComparisonError", "rpc error: x")}}, "ComparisonError: rpc error: x"},
+		{"health message first", api.ApplicationStatus{Health: api.HealthStatus{Message: "bad pod"}, Conditions: []api.Condition{cond("ComparisonError", "rpc error: x")}}, "bad pod; ComparisonError: rpc error: x"},
+		{"warning alone", api.ApplicationStatus{Conditions: []api.Condition{cond("SharedResourceWarning", "shared")}}, ""},
+		{"two errors keep order", api.ApplicationStatus{Conditions: []api.Condition{cond("SyncError", "one"), cond("InvalidSpecError", "two")}}, "SyncError: one; InvalidSpecError: two"},
+		{"none", api.ApplicationStatus{}, ""},
+	}
+	for _, c := range cases {
+		if got := reconcile.ArgoMessage(c.st); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestProgressMessageShowsCondition(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	e.addon("a", "cascade")
+	op := e.put("a", nil)
+	e.start()
+	waitFor(t, 3*time.Second, "application", func() bool { _, ok := e.app("c1-a"); return ok })
+	e.argo.SetStatus("c1-a", api.ApplicationStatus{
+		Sync:   api.SyncStatus{Status: "Unknown"},
+		Health: api.HealthStatus{Status: "Healthy"},
+	})
+	e.argo.SetConditions("c1-a", []api.Condition{{Type: "ComparisonError", Message: "rpc error: x"}})
+	want := "sync Unknown, health Healthy: ComparisonError: rpc error: x"
+	waitFor(t, 3*time.Second, "message", func() bool { return e.op(op.ID).Message == want })
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
@@ -323,6 +324,9 @@ func (m *Manager) progress(ctx context.Context, op *store.Operation, msg, cause 
 		}
 		return m.d.Store.FinishOperation(ctx, op.ID, store.OpFailed, final)
 	}
+	if cause != "" {
+		msg += ": " + cause
+	}
 	return m.d.Store.SetOperationMessage(ctx, op.ID, msg)
 }
 
@@ -337,14 +341,30 @@ func workerWide(err error) bool {
 	return errors.As(err, &ae) && ae.Status == http.StatusUnauthorized
 }
 
+// errorConditions are the Application condition types that mean something is
+// wrong. Warnings such as SharedResourceWarning are left out.
+var errorConditions = map[string]bool{
+	"ComparisonError":  true,
+	"InvalidSpecError": true,
+	"SyncError":        true,
+	"UnknownError":     true,
+}
+
+// argoMessage tells why an Application is not done: the health message or the
+// failed operation message, then its error conditions as "<Type>: <Message>".
 func argoMessage(st api.ApplicationStatus) string {
+	var parts []string
 	if st.Health.Message != "" {
-		return st.Health.Message
+		parts = append(parts, st.Health.Message)
+	} else if st.OperationState != nil && st.OperationState.Phase != "Succeeded" && st.OperationState.Message != "" {
+		parts = append(parts, st.OperationState.Message)
 	}
-	if st.OperationState != nil && st.OperationState.Phase != "Succeeded" {
-		return st.OperationState.Message
+	for _, c := range st.Conditions {
+		if errorConditions[c.Type] {
+			parts = append(parts, c.Type+": "+c.Message)
+		}
 	}
-	return ""
+	return strings.Join(parts, "; ")
 }
 
 func orDash(s string) string {
