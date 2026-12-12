@@ -7,9 +7,30 @@ export RM=http://localhost:8080
 export TOKEN=...   # the admin token
 ```
 
+## Before you start
+
+The `serviceaccount-token` login needs an admin kubeconfig of the target cluster. runtime-manager uses it once to make the ServiceAccount and its token, and never stores it. This example reads the kubeconfig from a Kubernetes Secret, so turn on the `k8s_secret` store. Add this to `values.yaml`, next to the `config.auth` part of the install guide:
+
+```yaml
+config:
+  credential_stores:
+    k8s_secret:
+      namespaces: [runtime-manager]
+```
+
+Then upgrade the release and create the Secret in the `runtime-manager` namespace. The ref `k8s-secret://<namespace>/<name>/<key>` of the next step points to it:
+
+```console
+helm upgrade runtime-manager runtime-manager/runtime-manager \
+  --version X.Y.Z -n runtime-manager -f values.yaml
+
+kubectl -n runtime-manager create secret generic c1-kubeconfig \
+  --from-file=kubeconfig=/path/to/c1-admin.kubeconfig
+```
+
 ## 1. Onboard a cluster
 
-Give the cluster a name, the ArgoCD instance, and how ArgoCD logs in to it. This example takes a kubeconfig from a Kubernetes Secret (that needs `credential_stores.k8s_secret` in the config).
+Give the cluster a name, the ArgoCD instance, and how ArgoCD logs in to it.
 
 ```console
 curl -X POST $RM/v1/clusters -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
@@ -19,7 +40,7 @@ curl -X POST $RM/v1/clusters -H "Authorization: Bearer $TOKEN" -H 'Content-Type:
   "provider": "onprem",
   "argocd_endpoint": {"server": "https://10.0.0.10:6443"},
   "auth": {"strategy": "serviceaccount-token"},
-  "access": {"kubeconfig_ref": "k8s-secret://runtime-manager/c1/kubeconfig"}
+  "access": {"kubeconfig_ref": "k8s-secret://runtime-manager/c1-kubeconfig/kubeconfig"}
 }'
 ```
 

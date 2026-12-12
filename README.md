@@ -100,6 +100,18 @@ kubectl -n runtime-manager create secret generic runtime-manager-env \
   --from-literal=RUNTIME_MANAGER_DB_KEY="$(openssl rand -base64 32)" \
   --from-literal=RM_ADMIN_TOKEN="$(openssl rand -hex 32)"
 
+cat > values.yaml <<'EOF'
+existingSecret: runtime-manager-env
+config:
+  auth:
+    static_tokens:
+      - name: admin
+        token_env: RM_ADMIN_TOKEN
+        groups: [admins]
+    roles:
+      admin: [admins]
+EOF
+
 helm repo add runtime-manager https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases
 helm install runtime-manager runtime-manager/runtime-manager -n runtime-manager -f values.yaml
 ```
