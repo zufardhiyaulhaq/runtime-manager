@@ -1,10 +1,9 @@
 import createClient, { type Middleware } from 'openapi-fetch'
 import type { paths } from './schema'
 import { getCsrfToken, setCsrfToken } from './csrf'
-import { errorFromResponse } from './errors'
+import { CSRF_DETAIL, errorFromResponse } from './errors'
 import { redirectToLogin } from './redirect'
 
-const CSRF_DETAIL = 'missing or wrong X-CSRF-Token header'
 const CHANGE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 type Fetch = (input: Request) => Promise<Response>

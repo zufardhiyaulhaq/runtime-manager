@@ -194,6 +194,9 @@ describe('Cluster tabs', () => {
       '/operations/op-1',
     )
     expect(screen.getByText('Failed')).toBeInTheDocument()
+    // created_at is when the Operation was made, not when it started.
+    expect(screen.getByRole('columnheader', { name: 'Created' })).toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: 'Started' })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('tab', { name: 'Activity' }))
     expect(await screen.findByText('onboard')).toBeInTheDocument()

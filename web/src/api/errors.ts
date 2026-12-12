@@ -6,6 +6,9 @@ export type Problem = {
   [key: string]: unknown
 }
 
+// CSRF_DETAIL is the problem detail of a 403 for a missing or old CSRF token.
+export const CSRF_DETAIL = 'missing or wrong X-CSRF-Token header'
+
 // ApiError is what every failed API call throws.
 export class ApiError extends Error {
   readonly status: number

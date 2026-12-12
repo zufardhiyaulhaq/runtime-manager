@@ -242,7 +242,7 @@ export function OperationsTab({ cluster }: { cluster: string }) {
       cell: (o) => <StatusBadge value={o.state ?? ''} kind="operation" />,
     },
     { id: 'message', header: 'Message', cell: (o) => o.message },
-    { id: 'created', header: 'Started', cell: (o) => <RelativeTime at={o.created_at} /> },
+    { id: 'created', header: 'Created', cell: (o) => <RelativeTime at={o.created_at} /> },
   ]
   return (
     <CursorTable<Operation>

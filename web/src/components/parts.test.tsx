@@ -33,6 +33,11 @@ describe('Problem', () => {
     render(<Problem error={new ApiError(403, 'forbidden')} />)
     expect(screen.getByRole('alert')).toHaveTextContent('Your role does not allow this.')
   })
+  it('asks for a reload on a CSRF 403 that the retry did not fix', () => {
+    render(<Problem error={new ApiError(403, 'missing or wrong X-CSRF-Token header')} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Your session changed. Reload the page.')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('Your role does not allow this.')
+  })
   it('offers Retry on a network error', async () => {
     const retry = vi.fn()
     render(<Problem error={new TypeError('Failed to fetch')} onRetry={retry} />)

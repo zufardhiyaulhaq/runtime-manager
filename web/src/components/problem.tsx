@@ -1,11 +1,18 @@
 import { TriangleAlert } from 'lucide-react'
-import { ApiError } from '@/api/errors'
+import { ApiError, CSRF_DETAIL } from '@/api/errors'
 import { Button } from '@/components/ui/button'
 
 // message turns an error into the text the user reads.
 export function problemMessage(error: unknown): { text: string; network: boolean } {
   if (error instanceof ApiError) {
-    if (error.status === 403) return { text: 'Your role does not allow this.', network: false }
+    if (error.status === 403) {
+      // The client already got a new CSRF token and tried again once. The
+      // session itself changed (for example a logout in another tab).
+      if (error.detail === CSRF_DETAIL) {
+        return { text: 'Your session changed. Reload the page.', network: false }
+      }
+      return { text: 'Your role does not allow this.', network: false }
+    }
     return { text: error.detail || 'Something went wrong.', network: false }
   }
   if (error instanceof TypeError) {
