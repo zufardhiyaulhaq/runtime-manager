@@ -24,6 +24,10 @@ const (
 // the gate's signature). Only routes that name it skip the login.
 const ActionAnonymous adapter.Action = "anonymous"
 
+// ActionSelf is the action of a route about the caller itself (GET /v1/me).
+// It needs a principal but no role.
+const ActionSelf adapter.Action = "self"
+
 var routes = []route{
 	{"GET", "/v1/argocd-instances", "listArgoCDInstances", read},
 	{"POST", "/v1/argocd-instances", "createArgoCDInstance", admin},
@@ -79,6 +83,7 @@ var routes = []route{
 	// A git webhook calls it with no token. The handler only sends one
 	// NOTIFY for a configured source and reads no body.
 	{"POST", "/v1/catalog-sources/{s}:sync", "syncCatalogSource", ActionAnonymous},
+	{"GET", "/v1/me", "getMe", ActionSelf},
 }
 
 // Actions maps every operationId to the action it needs.

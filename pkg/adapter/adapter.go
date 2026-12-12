@@ -185,6 +185,10 @@ type Driver interface {
 type Principal struct {
 	Subject string
 	Groups  []string
+	// CSRFToken is set by an Authenticator whose credential a browser sends
+	// by itself (a cookie). Then a POST, PUT, PATCH or DELETE must carry it
+	// in the X-CSRF-Token header. Empty means no check (a bearer token).
+	CSRFToken string
 }
 
 // Authenticator recognises a caller. ok=false means "not mine": the next

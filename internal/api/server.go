@@ -23,6 +23,10 @@ type Deps struct {
 	Store          *store.Store
 	Authenticators []adapter.Authenticator
 	Authorizer     adapter.Authorizer
+	// ExternalURL is the URL browsers use to reach the service
+	// (scheme://host[:port]). A change made with a session cookie must come
+	// from this Origin. Empty skips the Origin check.
+	ExternalURL string
 	Services
 }
 

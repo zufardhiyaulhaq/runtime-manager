@@ -1,0 +1,107 @@
+// Package session authenticates browser session cookies and holds the cookie
+// helpers of the login. The session store is a Lookup function, so this
+// package needs no database.
+package session
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"net/http"
+	"time"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+)
+
+// NewID returns a new session id: 32 random bytes in raw URL base64.
+func NewID() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// Hash is the SHA-256 of s. The database keeps only this hash of a session id
+// or a login state.
+func Hash(s string) []byte {
+	sum := sha256.Sum256([]byte(s))
+	return sum[:]
+}
+
+// CSRFToken is the CSRF token of session id: raw URL base64 of
+// SHA-256("csrf:" + id). A change made with the session cookie must send it
+// in the X-CSRF-Token header.
+func CSRFToken(id string) string {
+	sum := sha256.Sum256([]byte("csrf:" + id))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// CookieName is the name of the session cookie. A secure (https) server uses
+// the __Host- prefix.
+func CookieName(secure bool) string {
+	if secure {
+		return "__Host-rm_session"
+	}
+	return "rm_session"
+}
+
+// LoginCookieName is the name of the cookie that holds the login state.
+func LoginCookieName(secure bool) string {
+	if secure {
+		return "__Host-rm_login"
+	}
+	return "rm_login"
+}
+
+// Cookie builds a cookie that is HttpOnly, SameSite=Lax and on Path=/, and
+// Secure when secure is true. A maxAge below 0 builds a cookie that clears
+// the browser's cookie of that name.
+func Cookie(name, value string, maxAge time.Duration, secure bool) *http.Cookie {
+	c := &http.Cookie{
+		Name: name, Value: value, Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: secure,
+	}
+	if maxAge < 0 {
+		c.MaxAge = -1
+	} else {
+		c.MaxAge = int(maxAge / time.Second)
+	}
+	return c
+}
+
+// Lookup finds the session whose id hashes to idHash. ok is false when there
+// is no such session or it has ended.
+type Lookup func(ctx context.Context, idHash []byte) (subject string, groups []string, ok bool, err error)
+
+type authenticator struct {
+	lookup Lookup
+	cookie string
+}
+
+// New returns the session cookie Authenticator. secure picks the cookie name
+// (see CookieName).
+func New(lookup Lookup, secure bool) adapter.Authenticator {
+	return &authenticator{lookup: lookup, cookie: CookieName(secure)}
+}
+
+func (a *authenticator) Name() string { return "session" }
+
+// Authenticate reads the session cookie. A request with an Authorization
+// header is not this Authenticator's, so one request carries one login. An
+// unknown or ended session is "not mine" too; a lookup error is an error.
+func (a *authenticator) Authenticate(r *http.Request) (adapter.Principal, bool, error) {
+	if _, ok := r.Header["Authorization"]; ok {
+		return adapter.Principal{}, false, nil
+	}
+	c, err := r.Cookie(a.cookie)
+	if err != nil || c.Value == "" {
+		return adapter.Principal{}, false, nil
+	}
+	subject, groups, ok, err := a.lookup(r.Context(), Hash(c.Value))
+	if err != nil || !ok {
+		return adapter.Principal{}, false, err
+	}
+	return adapter.Principal{Subject: subject, Groups: groups, CSRFToken: CSRFToken(c.Value)}, true, nil
+}

@@ -8,7 +8,8 @@ info:
     If-Match with the object's ETag. Lists use limit and cursor.
   license: {name: Apache-2.0, identifier: Apache-2.0}
 security:
-  - bearer: []
+  - bearerAuth: []
+  - cookieAuth: []
 x-inventory-http-protocol:
   description: >-
     What a system must serve to be an inventory of type http (config inventories[].url). runtime-manager sends
@@ -769,9 +770,36 @@ paths:
         "202": {description: The sync is asked for}
         "404": {$ref: '#/components/responses/Problem'}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/me:
+    get:
+      operationId: getMe
+      tags: [me]
+      description: >-
+        Who the caller is. It needs a login but no role, so a user with no role gets 200 here and 403 on every
+        other route. roles lists viewer, operator and admin, in that order, for each role the Authorizer allows
+        (read, write-instance, admin); it is [] when there is none. csrf_token is the value to send in the
+        X-CSRF-Token header with a session cookie, and null for a bearer token.
+      responses:
+        "200":
+          description: The caller
+          headers:
+            Cache-Control: {description: Always no-store, schema: {type: string}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/Me'}}}
+        default: {$ref: '#/components/responses/Problem'}
 components:
   securitySchemes:
-    bearer: {type: http, scheme: bearer}
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: A static token from the config, or a JWT from the configured identity provider.
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: __Host-rm_session
+      description: >-
+        The session cookie of a browser login (named rm_session when external_url is http). A POST, PUT, PATCH or
+        DELETE made with it needs header X-CSRF-Token set to the csrf_token of GET /v1/me, and an Origin header,
+        when sent, equal to external_url; otherwise 403. A request with an Authorization header ignores the cookie.
   parameters:
     limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 50}}
     cursor: {name: cursor, in: query, schema: {type: string}}
@@ -884,6 +912,15 @@ components:
       description: Orphan Applications
       content: {application/json: {schema: {$ref: '#/components/schemas/OrphanList'}}}
   schemas:
+    Me:
+      type: object
+      required: [subject, groups, roles, csrf_token]
+      additionalProperties: false
+      properties:
+        subject: {type: string, description: 'For example "token:ci" or "user:alice@example.com"'}
+        groups: {type: array, items: {type: string}}
+        roles: {type: array, items: {type: string, enum: [viewer, operator, admin]}}
+        csrf_token: {type: [string, "null"]}
     Problem:
       type: object
       required: [title, status]

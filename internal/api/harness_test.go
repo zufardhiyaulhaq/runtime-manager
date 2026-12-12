@@ -215,7 +215,9 @@ func fillTokens(cs *fake.Clientset, token string) {
 	})
 }
 
-func newHarness(t *testing.T) *harness {
+// newHarness builds the test API. Each opt may change the API's Deps before
+// the handler is built.
+func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 	t.Helper()
 	st := storetest.New(t)
 	key := make([]byte, 32)
@@ -283,7 +285,7 @@ func newHarness(t *testing.T) *harness {
 	inst.Approval = appr
 	cops.Approval = appr
 	nss.Approval = appr
-	h := api.NewHandler(api.Deps{
+	deps := api.Deps{
 		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Store:  st,
 		Authenticators: []adapter.Authenticator{statictoken.New([]statictoken.Token{
@@ -294,7 +296,11 @@ func newHarness(t *testing.T) *harness {
 		Authorizer: authz,
 		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss, Approval: appr,
 			Inventory: invSvc, Catalog: catSync},
-	})
+	}
+	for _, opt := range opts {
+		opt(&deps)
+	}
+	h := api.NewHandler(deps)
 	rlogs := &syncBuffer{}
 	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: ob.Login, NewArgoCD: newArgo,
 		Logger: slog.New(slog.NewTextHandler(rlogs, nil)), LeaderRetry: 100 * time.Millisecond,

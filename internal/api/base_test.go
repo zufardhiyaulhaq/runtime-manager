@@ -54,7 +54,7 @@ func TestEveryOperationHasAction(t *testing.T) {
 	}
 	// Every action is a known one, and only the routes that say so need no
 	// login. In openapi.yaml such a route has "security: []".
-	known := map[adapter.Action]bool{adapter.ActionRead: true, adapter.ActionWriteInstance: true, adapter.ActionAdmin: true, api.ActionAnonymous: true}
+	known := map[adapter.Action]bool{adapter.ActionRead: true, adapter.ActionWriteInstance: true, adapter.ActionAdmin: true, api.ActionAnonymous: true, api.ActionSelf: true}
 	var anon []string
 	for id, a := range actions {
 		if !known[a] {

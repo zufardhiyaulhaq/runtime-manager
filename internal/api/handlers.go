@@ -99,6 +99,7 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"listInventories":      s.listInventories,
 		"listCatalogSources":   s.listCatalogSources,
 		"syncCatalogSource":    s.syncCatalogSource,
+		"getMe":                s.getMe,
 	}
 }
 
