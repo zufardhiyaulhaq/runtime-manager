@@ -572,9 +572,9 @@ func (c *Config) resolveCatalogSources() error {
 	return nil
 }
 
-// resolveExternalURL checks external_url, if set, trims a trailing "/" and
-// drops a default port (443 for https, 80 for http), so the value equals the
-// Origin header a browser sends.
+// resolveExternalURL checks external_url, if set, trims a trailing "/",
+// drops a default port (443 for https, 80 for http) and puts the scheme and
+// host in lower case, so the value equals the Origin header a browser sends.
 func (c *Config) resolveExternalURL() error {
 	if c.ExternalURL == "" {
 		return nil
@@ -585,11 +585,14 @@ func (c *Config) resolveExternalURL() error {
 		p.User != nil || p.Path != "" || p.RawQuery != "" || p.ForceQuery || p.Fragment != "" {
 		return errors.New("config: external_url must be scheme://host[:port] with an http or https scheme, no path and no query")
 	}
-	// url.Parse gives the scheme in lower case, so HTTPS:// counts too.
+	// url.Parse gives the scheme in lower case, so HTTPS:// counts too. The
+	// host is stored in lower case as well: a provider compares the
+	// redirect URI exactly.
+	host := strings.ToLower(p.Host)
 	if port := p.Port(); (p.Scheme == "https" && port == "443") || (p.Scheme == "http" && port == "80") {
-		u = strings.TrimSuffix(u, ":"+port)
+		host = strings.TrimSuffix(host, ":"+port)
 	}
-	c.ExternalURL = u
+	c.ExternalURL = p.Scheme + "://" + host
 	return nil
 }
 

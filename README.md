@@ -56,7 +56,7 @@ auth:
     session_idle_timeout: 2h           # default; not longer than session_max_age
 ```
 
-`external_url` must be set when `auth.oidc` is set. A default port is dropped (`:443` for `https`, `:80` for `http`), so the value is the same as the `Origin` header a browser sends. With `https`, the cookies are `Secure` and their names start with `__Host-`.
+`external_url` must be set when `auth.oidc` is set. A default port is dropped (`:443` for `https`, `:80` for `http`), and the scheme and host are put in lower case, so the value is the same as the `Origin` header a browser sends and the redirect URI is the same every time. With `https`, the cookies are `Secure` and their names start with `__Host-`.
 
 ### Set up the provider
 

@@ -523,13 +523,17 @@ func TestOIDCValidation(t *testing.T) {
 	}
 }
 
-// TestExternalURLDropsDefaultPort: a default port is dropped, so the value
-// equals the Origin a browser sends. The scheme compares without case.
+// TestExternalURLDropsDefaultPort: a default port is dropped, and the scheme
+// and host are lower case, so the value equals the Origin a browser sends
+// and the redirect URI a provider compares exactly.
 func TestExternalURLDropsDefaultPort(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://rm.example.com:443/": "https://rm.example.com",
 		"http://rm.example.com:80":    "http://rm.example.com",
-		"HTTPS://rm.example.com:443":  "HTTPS://rm.example.com",
+		"HTTPS://rm.example.com:443":  "https://rm.example.com",
+		"HTTPS://RM.Example.COM":      "https://rm.example.com",
+		"Http://RM.example.com:8080/": "http://rm.example.com:8080",
+		"https://[2001:DB8::1]:8443":  "https://[2001:db8::1]:8443",
 		"https://[2001:db8::1]:443":   "https://[2001:db8::1]",
 		"https://rm.example.com:8443": "https://rm.example.com:8443",
 		"http://rm.example.com:443":   "http://rm.example.com:443",
