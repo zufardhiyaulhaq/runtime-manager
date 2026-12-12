@@ -18,8 +18,14 @@ describe('routes', () => {
 
   it('viewer deep links: admin pages open read-only', async () => {
     useUser(['viewer'])
+    server.use(
+      http.get('/v1/addons', empty),
+      http.get('/v1/catalog-sources', () => HttpResponse.json({ items: [] })),
+    )
     renderWithProviders(<AppRoutes />, '/admin/addons')
-    expect(await screen.findByText('Read only')).toBeInTheDocument()
+    expect(
+      await screen.findByText('Read only. Only an admin can change the catalog.'),
+    ).toBeInTheDocument()
   })
 
   it('an operator can open install', async () => {
@@ -51,9 +57,19 @@ describe('routes', () => {
 
   it.each(['/admin/addons/x', '/admin/argocd', '/admin/sources'])('opens %s', async (path) => {
     useUser(['admin'])
+    server.use(
+      http.get('/v1/addons/x', () =>
+        HttpResponse.json({ name: 'x' }, { headers: { ETag: '"1"' } }),
+      ),
+      http.get('/v1/addons/x/versions', empty),
+      http.get('/v1/addons/x/overlays', empty),
+      http.get('/v1/catalog-sources', () => HttpResponse.json({ items: [] })),
+      http.get('/v1/inventories', () => HttpResponse.json({ items: [] })),
+      http.get('/v1/argocd-instances', empty),
+    )
     renderWithProviders(<AppRoutes />, path)
     expect(await screen.findByRole('heading', { level: 1 })).toBeInTheDocument()
-    expect(screen.queryByText('Read only')).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Read only/)).not.toBeInTheDocument()
   })
 
   it('unknown path shows not found', async () => {

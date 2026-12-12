@@ -45,9 +45,12 @@ export function labelOf(value: string): string {
 export function StatusBadge({
   value,
   kind,
+  label,
   className,
 }: {
   value: string
+  // label replaces the text made from value.
+  label?: string
   kind?: 'operation' | 'cluster' | 'health' | 'version'
   className?: string
 }) {
@@ -63,7 +66,7 @@ export function StatusBadge({
       )}
     >
       <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
-      {labelOf(value)}
+      {label ?? labelOf(value)}
     </span>
   )
 }
