@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 )
@@ -70,5 +71,28 @@ func TestLeaderCountsAndPurgesSessions(t *testing.T) {
 	rows.Close()
 	if len(left) != 2 || left[0] != "live-1" || left[1] != "live-2" {
 		t.Errorf("sessions left = %v, want [live-1 live-2]", left)
+	}
+}
+
+// TestSessionsGaugeResetsWhenLeadingEnds: a replica that stops leading shows
+// 0, so only the leader reports live sessions.
+func TestSessionsGaugeResetsWhenLeadingEnds(t *testing.T) {
+	e := newEnv(t, config.Reconcile{Interval: time.Hour})
+	if err := e.store.CreateSession(bg, []byte("live-1"), "user:a@example.com", nil, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	e.deps.Sessions = e.store
+	e.deps.SessionIdle = 2 * time.Hour
+	e.deps.SessionsCountInterval = 20 * time.Millisecond
+	m := reconcile.New(e.deps)
+	ctx, cancel := context.WithCancel(bg)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = m.Run(ctx) }()
+	gauge := func() float64 { return testutil.ToFloat64(e.deps.Metrics.SessionsActive) }
+	waitFor(t, 5*time.Second, "1 active session", func() bool { return gauge() == 1 })
+	cancel()
+	<-done
+	if g := gauge(); g != 0 {
+		t.Errorf("sessions_active after leading ended = %v, want 0", g)
 	}
 }

@@ -395,10 +395,15 @@ func (m *Manager) resyncInventory(ctx context.Context, name string, every time.D
 }
 
 // countSessions sets the sessions_active gauge at the start and then every
-// SessionsCountInterval, until ctx ends.
+// SessionsCountInterval, until ctx ends. Then it sets the gauge to 0: only
+// the leader reports a value, so a sum across replicas does not count the
+// sessions twice after a failover.
 func (m *Manager) countSessions(ctx context.Context) {
 	tick := time.NewTicker(m.d.SessionsCountInterval)
 	defer tick.Stop()
+	if m.d.Metrics != nil {
+		defer m.d.Metrics.SessionsActive.Set(0)
+	}
 	for {
 		n, err := m.d.Sessions.CountActiveSessions(ctx, m.d.SessionIdle)
 		switch {

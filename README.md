@@ -110,7 +110,7 @@ DELETE FROM sessions WHERE subject = 'user:<email>';
 ### Metrics
 
 - `runtime_manager_logins_total{result="ok"|"failed"}`: finished browser logins.
-- `runtime_manager_sessions_active`: live sessions. Only the leader reports this value: it counts the sessions every minute. The leader also deletes the old sessions and started logins every hour.
+- `runtime_manager_sessions_active`: live sessions. The leader counts them every minute. Only the leader counts it; other replicas show 0. Use max() across replicas. The leader also deletes the old sessions and started logins every hour.
 - `runtime_manager_oidc_ready`: 1 once this replica reached the provider, else 0. It stays 0 when login is off.
 
 ## Approval
