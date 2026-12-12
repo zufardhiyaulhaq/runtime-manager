@@ -1,0 +1,25 @@
+# Dex for the login e2e. setup.sh replaces DEX_PORT, RM_API_PORT and
+# RM_CLIENT_SECRET and runs it as the container rm-e2e-dex.
+#
+# The user comes from the mockCallback connector: at this Dex tag it is the
+# only built-in way to give the user a groups claim (staticPasswords and
+# mockPassword have no groups). It always logs in the same user,
+# kilgore@kilgore.trout with groups [authors], and shows no login form. It
+# has no password, so the password grant is not possible.
+issuer: http://127.0.0.1:DEX_PORT/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+staticClients:
+- id: rm-e2e
+  name: runtime-manager e2e
+  secret: RM_CLIENT_SECRET
+  redirectURIs:
+  - http://127.0.0.1:RM_API_PORT/auth/callback
+connectors:
+- type: mockCallback
+  id: mock
+  name: Mock

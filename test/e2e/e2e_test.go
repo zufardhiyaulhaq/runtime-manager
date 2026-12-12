@@ -25,11 +25,13 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,7 +91,8 @@ func loadEnv(t *testing.T) map[string]string {
 			env[k] = v
 		}
 	}
-	for _, k := range []string{"E2E_ARGOCD_KUBECONFIG", "E2E_TARGET1_KUBECONFIG", "E2E_TARGET2_KUBECONFIG", "E2E_TARGET1_ENDPOINT", "E2E_TARGET2_ENDPOINT", "E2E_TARGET1_IP", "E2E_CHARTS_URL"} {
+	for _, k := range []string{"E2E_ARGOCD_KUBECONFIG", "E2E_TARGET1_KUBECONFIG", "E2E_TARGET2_KUBECONFIG", "E2E_TARGET1_ENDPOINT", "E2E_TARGET2_ENDPOINT", "E2E_TARGET1_IP", "E2E_CHARTS_URL",
+		"E2E_API_PORT", "E2E_DEX_ISSUER", "E2E_DEX_CLIENT_ID", "E2E_DEX_CLIENT_SECRET", "E2E_DEX_EMAIL"} {
 		if env[k] == "" {
 			t.Fatalf("%s is missing from %s: run test/e2e/setup.sh again", k, path)
 		}
@@ -755,13 +758,19 @@ func startServer(t *testing.T, env map[string]string, urls integrations) *client
 	t.Setenv("E2E_INVENTORY_TOKEN", invToken)
 	t.Setenv("E2E_ACCESS_TOKEN", accessToken)
 	t.Setenv("E2E_HOOK_SECRET", string(hookSecret))
+	t.Setenv("E2E_DEX_CLIENT_SECRET", env["E2E_DEX_CLIENT_SECRET"])
+	// The API listens on a fixed port: the redirect URI that Dex allows
+	// names it.
+	apiAddr := "127.0.0.1:" + env["E2E_API_PORT"]
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
 	// credential_refresh is short so TestE2ERenewCA sees the refresh quickly.
 	// The test calls the approval callback itself, so callback_base_url is
 	// empty. The inventory is read every 3s and events are sent every 1s, so
 	// the M4a subtests wait seconds, not minutes. The catalog source syncs
 	// only at start and on :sync (interval 1h), so the test shows :sync works.
-	yaml := fmt.Sprintf(`reconcile:
+	// Login goes through Dex (setup.sh); its user is in the group authors.
+	yaml := fmt.Sprintf(`external_url: http://%s
+reconcile:
   interval: 2s
   operation_timeout: 5m
   credential_refresh: 3s
@@ -780,7 +789,11 @@ auth:
   static_tokens:
   - {name: e2e, token_env: E2E_ADMIN_TOKEN, groups: [admins]}
   roles:
-    admin: [admins]
+    admin: [admins, authors]
+  oidc:
+    issuer: %q
+    client_id: %s
+    client_secret_env: E2E_DEX_CLIENT_SECRET
 events:
   interval: 1s
   sinks:
@@ -791,12 +804,15 @@ access_providers:
 - {name: %s, type: http, url: %q, token_env: E2E_ACCESS_TOKEN}
 catalog_sources:
 - {name: %s, type: git, url: %q, branch: main, interval: 1h}
-`, pollInterval, gateName, urls.gate, gateName, env["E2E_ARGOCD_KUBECONFIG"], secretNS,
-		sinkName, urls.hook, invName, urls.inventory, accessName, urls.access, gitSource, urls.catalog)
+`, apiAddr, pollInterval, gateName, urls.gate, gateName, env["E2E_ARGOCD_KUBECONFIG"], secretNS,
+		env["E2E_DEX_ISSUER"], env["E2E_DEX_CLIENT_ID"], sinkName, urls.hook, invName, urls.inventory, accessName, urls.access, gitSource, urls.catalog)
 	if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	apiL, _ := net.Listen("tcp", "127.0.0.1:0")
+	apiL, err := net.Listen("tcp", apiAddr)
+	if err != nil {
+		t.Fatalf("listen on %s (E2E_API_PORT): %v", apiAddr, err)
+	}
 	opsL, _ := net.Listen("tcp", "127.0.0.1:0")
 	ctx, cancel := context.WithCancel(bg)
 	done := make(chan error, 1)
@@ -1913,6 +1929,114 @@ func TestE2E(t *testing.T) {
 				}
 			}
 		}
+	})
+	ok = ok && t.Run("TestE2ELogin", func(t *testing.T) {
+		use(t)
+		subject := "user:" + env["E2E_DEX_EMAIL"]
+		// browser keeps cookies and follows redirects, like a browser. It
+		// never sends a bearer token.
+		jar, err := cookiejar.New(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		browser := &http.Client{Jar: jar, Timeout: 30 * time.Second}
+		send := func(cl *http.Client, method, path string, body any, hdr ...string) (int, map[string]any) {
+			t.Helper()
+			var rd io.Reader
+			if body != nil {
+				b, _ := json.Marshal(body)
+				rd = bytes.NewReader(b)
+			}
+			req, _ := http.NewRequest(method, c.url+path, rd)
+			req.Header.Set("Content-Type", "application/json")
+			for i := 0; i+1 < len(hdr); i += 2 {
+				req.Header.Set(hdr[i], hdr[i+1])
+			}
+			resp, err := cl.Do(req)
+			if err != nil {
+				t.Fatalf("%s %s: %v", method, path, err)
+			}
+			defer resp.Body.Close()
+			var m map[string]any
+			_ = json.NewDecoder(resp.Body).Decode(&m)
+			return resp.StatusCode, m
+		}
+
+		if code, m := send(http.DefaultClient, "GET", "/v1/me", nil); code != 401 {
+			t.Fatalf("GET /v1/me with no login = %d, want 401: %v", code, m)
+		}
+
+		// The login: runtime-manager -> Dex -> its mock connector -> Dex ->
+		// /auth/callback -> return_to. The mock connector shows no form.
+		resp, err := browser.Get(c.url + "/auth/login?return_to=/v1/me")
+		if err != nil {
+			t.Fatalf("login: %v", err)
+		}
+		var me map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&me)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || resp.Request.URL.String() != c.url+"/v1/me" {
+			t.Fatalf("login ended at %s with %d, want %s/v1/me with 200: %v", resp.Request.URL, resp.StatusCode, c.url, me)
+		}
+		code, me := send(browser, "GET", "/v1/me", nil)
+		csrf, _ := me["csrf_token"].(string)
+		roles, _ := me["roles"].([]any)
+		groups, _ := me["groups"].([]any)
+		if code != 200 || me["subject"] != subject || csrf == "" || !slices.Contains(roles, any("admin")) || !slices.Contains(groups, any("authors")) {
+			t.Fatalf("GET /v1/me with the session = %d %v, want 200, subject %s, a csrf_token, group authors and role admin", code, me, subject)
+		}
+
+		// A change with the cookie needs X-CSRF-Token, and an Origin, when
+		// sent, must be external_url.
+		addon := map[string]any{"name": "login-check", "category": "demo", "target_namespace": "login-check"}
+		if code, m := send(browser, "POST", "/v1/addons", addon); code != 403 {
+			t.Fatalf("POST /v1/addons with no X-CSRF-Token = %d, want 403: %v", code, m)
+		}
+		if code, m := send(browser, "POST", "/v1/addons", addon, "X-CSRF-Token", csrf, "Origin", "http://evil.example"); code != 403 {
+			t.Fatalf("POST /v1/addons from Origin http://evil.example = %d, want 403: %v", code, m)
+		}
+		if code, m := send(browser, "POST", "/v1/addons", addon, "X-CSRF-Token", csrf, "Origin", c.url); code != 201 {
+			t.Fatalf("POST /v1/addons with X-CSRF-Token = %d, want 201: %v", code, m)
+		}
+		m, _ := c.must(200, "GET", "/v1/audit?object=addon/login-check", nil)
+		items, _ := m["items"].([]any)
+		var actors []any
+		for _, it := range items {
+			if e, _ := it.(map[string]any); e["action"] == "create" {
+				actors = append(actors, e["actor"])
+			}
+		}
+		if len(actors) != 1 || actors[0] != subject {
+			t.Fatalf("actors of the create audit row = %v, want [%s]", actors, subject)
+		}
+
+		// The mock connector has no password, so Dex does not allow the
+		// password grant and the test cannot get an ID token to use as a
+		// bearer. The unit tests cover bearer JWTs.
+		t.Log("bearer step skipped: the Dex mockCallback connector has no password grant")
+
+		// Log out, then the old cookie no longer works.
+		apiURL, _ := url.Parse(c.url)
+		var session string
+		for _, ck := range jar.Cookies(apiURL) {
+			if ck.Name == "rm_session" {
+				session = ck.String()
+			}
+		}
+		if session == "" {
+			t.Fatalf("no rm_session cookie after the login: %v", jar.Cookies(apiURL))
+		}
+		if code, m := send(browser, "POST", "/auth/logout", nil, "X-CSRF-Token", csrf); code != 204 {
+			t.Fatalf("POST /auth/logout = %d, want 204: %v", code, m)
+		}
+		if code, m := send(http.DefaultClient, "GET", "/v1/me", nil, "Cookie", session); code != 401 {
+			t.Fatalf("GET /v1/me with the cookie after logout = %d, want 401: %v", code, m)
+		}
+		if code, m := send(browser, "GET", "/v1/me", nil); code != 401 {
+			t.Fatalf("GET /v1/me from the browser after logout = %d, want 401: %v", code, m)
+		}
+
+		c.must(204, "DELETE", "/v1/addons/login-check", nil, "If-Match", c.etag("/v1/addons/login-check"))
 	})
 	_ = ok && t.Run("TestE2EDeleteArgoCD", func(t *testing.T) {
 		use(t)
