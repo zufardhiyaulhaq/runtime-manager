@@ -189,3 +189,42 @@ func TestBearerNotJWT(t *testing.T) {
 		}
 	}
 }
+
+// TestIDTokenVerifier checks the login's ID token verifier: the same
+// algorithms and skew as the bearer path, and aud must hold the client id.
+func TestIDTokenVerifier(t *testing.T) {
+	idp, p := readyIDP(t)
+	gp, _ := p.Get()
+	v := IDTokenVerifier(gp, "rm")
+	ctx := context.Background()
+	der, err := x509.MarshalPKIXPublicKey(idp.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	good := claimsFor(idp, nil)
+	accept := map[string]string{
+		"good":         idp.Sign(good),
+		"exp 30 s ago": idp.Sign(claimsFor(idp, func(c map[string]any) { c["exp"] = time.Now().Add(-30 * time.Second).Unix() })),
+	}
+	for name, tok := range accept {
+		if _, err := v.Verify(ctx, tok); err != nil {
+			t.Errorf("%s: %v, want accepted", name, err)
+		}
+	}
+	refuse := map[string]string{
+		"exp 2 min ago":       idp.Sign(claimsFor(idp, func(c map[string]any) { c["exp"] = time.Now().Add(-2 * time.Minute).Unix() })),
+		"another client":      idp.Sign(claimsFor(idp, func(c map[string]any) { c["aud"] = "rm-cli" })),
+		"alg none":            idp.SignWith("none", nil, good),
+		"HS256 by public key": idp.SignWith("HS256", pubPEM, good),
+	}
+	for name, tok := range refuse {
+		if _, err := v.Verify(ctx, tok); err == nil {
+			t.Errorf("%s: accepted, want an error", name)
+		}
+	}
+	// No client id is not a "skip the check": every token fails.
+	if _, err := IDTokenVerifier(gp, "").Verify(ctx, accept["good"]); err == nil {
+		t.Error("empty client id: accepted, want an error")
+	}
+}

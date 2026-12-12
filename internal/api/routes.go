@@ -24,7 +24,8 @@ const (
 // the gate's signature). Only routes that name it skip the login.
 const ActionAnonymous adapter.Action = "anonymous"
 
-// ActionSelf is the action of a route about the caller itself (GET /v1/me).
+// ActionSelf is the action of a route about the caller itself (GET /v1/me,
+// POST /auth/logout).
 // It needs a principal but no role.
 const ActionSelf adapter.Action = "self"
 
@@ -84,6 +85,12 @@ var routes = []route{
 	// NOTIFY for a configured source and reads no body.
 	{"POST", "/v1/catalog-sources/{s}:sync", "syncCatalogSource", ActionAnonymous},
 	{"GET", "/v1/me", "getMe", ActionSelf},
+	// The browser login. Login and callback come before any login; the
+	// callback checks the state cookie itself. Logout is self, so a cookie
+	// caller needs the CSRF header.
+	{"GET", "/auth/login", "authLogin", ActionAnonymous},
+	{"GET", "/auth/callback", "authCallback", ActionAnonymous},
+	{"POST", "/auth/logout", "authLogout", ActionSelf},
 }
 
 // Actions maps every operationId to the action it needs.

@@ -786,6 +786,75 @@ paths:
             Cache-Control: {description: Always no-store, schema: {type: string}}
           content: {application/json: {schema: {$ref: '#/components/schemas/Me'}}}
         default: {$ref: '#/components/responses/Problem'}
+  /auth/login:
+    get:
+      operationId: authLogin
+      tags: [auth]
+      security: []
+      description: >-
+        Starts a browser login with the configured identity provider (authorization code with PKCE S256). It sets
+        the login cookie rm_login (__Host-rm_login when external_url is https) for 10 minutes and redirects to the
+        provider. 404 when auth.oidc is not configured; 503 while the provider is not ready or when 10 000 logins
+        are pending.
+      parameters:
+        - name: return_to
+          in: query
+          description: >-
+            Where the browser goes after the login. Only a path that starts with one / and has no \ and no
+            control character is used; anything else becomes /.
+          schema: {type: string}
+      responses:
+        "302":
+          description: To the identity provider
+          headers:
+            Location: {required: true, description: The provider's authorization URL, schema: {type: string}}
+            Set-Cookie: {description: The login cookie (HttpOnly, SameSite=Lax), schema: {type: string}}
+            Cache-Control: {description: Always no-store, schema: {type: string}}
+        "404": {$ref: '#/components/responses/Problem'}
+        "503": {$ref: '#/components/responses/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
+  /auth/callback:
+    get:
+      operationId: authCallback
+      tags: [auth]
+      security: []
+      description: >-
+        The provider sends the browser here. The state must equal the login cookie; the login state is then used
+        once. On success it creates a session, sets the session cookie rm_session (__Host-rm_session when
+        external_url is https) for session_max_age, clears the login cookie and redirects to return_to. 400 for a
+        missing or wrong state or code, a used or expired login, a refused code exchange, a wrong nonce, or an error
+        from the provider (the detail names only its error code, never its description). 401 when the ID token
+        or its claims are not accepted. 503 while the provider is not ready.
+      parameters:
+        - {name: code, in: query, schema: {type: string}}
+        - {name: state, in: query, schema: {type: string}}
+        - {name: error, in: query, description: The provider's error code, schema: {type: string}}
+      responses:
+        "302":
+          description: To return_to
+          headers:
+            Location: {required: true, description: The return_to of the login, schema: {type: string}}
+            Set-Cookie: {description: The session cookie, and the cleared login cookie, schema: {type: string}}
+            Cache-Control: {description: Always no-store, schema: {type: string}}
+        "400": {$ref: '#/components/responses/Problem'}
+        "401": {$ref: '#/components/responses/Problem'}
+        "404": {$ref: '#/components/responses/Problem'}
+        "503": {$ref: '#/components/responses/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
+  /auth/logout:
+    post:
+      operationId: authLogout
+      tags: [auth]
+      description: >-
+        Ends the session of the session cookie, if the request has one, and clears the cookie. It ends nothing at
+        the identity provider. With the session cookie it needs the X-CSRF-Token header (see cookieAuth).
+      responses:
+        "204":
+          description: Logged out
+          headers:
+            Set-Cookie: {description: The cleared session cookie, schema: {type: string}}
+        "404": {$ref: '#/components/responses/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
 components:
   securitySchemes:
     bearerAuth:

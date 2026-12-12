@@ -26,6 +26,24 @@ var signingAlgs = []string{
 	gooidc.EdDSA,
 }
 
+// checks is the go-oidc config both token paths share: only signingAlgs,
+// and the skew. The caller sets the audience check.
+func checks() *gooidc.Config {
+	return &gooidc.Config{
+		SupportedSigningAlgs: signingAlgs,
+		Now:                  func() time.Time { return time.Now().Add(-skew) },
+	}
+}
+
+// IDTokenVerifier verifies the ID token of a browser login: the same
+// algorithms and skew as a bearer token, and aud must hold clientID. An
+// empty clientID makes every token fail.
+func IDTokenVerifier(p *gooidc.Provider, clientID string) *gooidc.IDTokenVerifier {
+	c := checks()
+	c.ClientID = clientID
+	return p.Verifier(c)
+}
+
 // The errors say what failed and never hold the token.
 var (
 	errNotReady = errors.New("oidc: the identity provider is not ready")
@@ -60,12 +78,9 @@ func (a *authenticator) Authenticate(r *http.Request) (adapter.Principal, bool, 
 	if !ok {
 		return adapter.Principal{}, false, errNotReady
 	}
-	v := gp.Verifier(&gooidc.Config{
-		SkipClientIDCheck:    true, // aud is checked against Audiences below
-		SupportedSigningAlgs: signingAlgs,
-		Now:                  func() time.Time { return time.Now().Add(-skew) },
-	})
-	tok, err := v.Verify(r.Context(), raw)
+	c := checks()
+	c.SkipClientIDCheck = true // aud is checked against Audiences below
+	tok, err := gp.Verifier(c).Verify(r.Context(), raw)
 	if err != nil {
 		if _, ok := errors.AsType[*gooidc.TokenExpiredError](err); ok {
 			return adapter.Principal{}, false, errExpired

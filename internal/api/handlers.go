@@ -15,6 +15,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/inventory"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -44,6 +45,9 @@ type Services struct {
 	Inventory  *inventory.Service
 	// Catalog lists the catalog sources; the leader runs their syncs.
 	Catalog *catalog.Syncer
+	// Login is the browser login. Nil means auth.oidc is not configured,
+	// and every /auth route answers 404.
+	Login *login.Flow
 }
 
 // handlers maps operationIds to their handlers; others answer 501.
@@ -100,7 +104,21 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"listCatalogSources":   s.listCatalogSources,
 		"syncCatalogSource":    s.syncCatalogSource,
 		"getMe":                s.getMe,
+		"authLogin":            s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.Start }),
+		"authCallback":         s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.Callback }),
+		"authLogout":           s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.Logout }),
 	}
+}
+
+// withLogin serves a route of the browser login, or 404 when login is not
+// configured.
+func (s *Server) withLogin(h func(*login.Flow) http.HandlerFunc) http.HandlerFunc {
+	if s.d.Login == nil {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			WriteProblem(w, http.StatusNotFound, "", "login is not configured")
+		}
+	}
+	return h(s.d.Login)
 }
 
 // page reads limit and cursor.
