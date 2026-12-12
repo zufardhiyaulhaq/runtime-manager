@@ -403,12 +403,24 @@ func wantProblem(t *testing.T, what string, a answer, code int, detail string) {
 	}
 }
 
+// loginCookie is the name of the (plain) login cookie of state.
+func loginCookie(state string) string { return session.LoginStateCookieName(false, state) }
+
 // loginState is the value of the login cookie that a /auth/login answer set.
+// The cookie's name must be the one of its state.
 func loginState(t *testing.T, a answer) string {
 	t.Helper()
-	c := a.cookie("rm_login")
+	var c *http.Cookie
+	for _, ck := range a.Cookies() {
+		if strings.HasPrefix(ck.Name, "rm_login_") {
+			c = ck
+		}
+	}
 	if a.StatusCode != http.StatusFound || c == nil {
-		t.Fatalf("login = %d with no rm_login cookie: %s", a.StatusCode, a.body)
+		t.Fatalf("login = %d with no rm_login_ cookie: %s", a.StatusCode, a.body)
+	}
+	if c.Name != loginCookie(c.Value) {
+		t.Fatalf("login cookie %s is not named for its state", c.Name)
 	}
 	return c.Value
 }
@@ -442,7 +454,8 @@ func TestLoginHappyPath(t *testing.T) {
 	if !strings.HasPrefix(a.Header.Get("Location"), e.idp.Issuer()+"/authorize?") {
 		t.Errorf("login Location = %s", a.Header.Get("Location"))
 	}
-	checkCookie(t, a.cookie("rm_login"), "rm_login", 600, false)
+	lc := loginCookie(loginState(t, a))
+	checkCookie(t, a.cookie(lc), lc, 600, false)
 	if a.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("login Cache-Control = %q", a.Header.Get("Cache-Control"))
 	}
@@ -459,7 +472,7 @@ func TestLoginHappyPath(t *testing.T) {
 		t.Fatalf("callback = %d Location %q %s", a.StatusCode, a.Header.Get("Location"), a.body)
 	}
 	checkCookie(t, a.cookie("rm_session"), "rm_session", int((12 * time.Hour).Seconds()), false)
-	checkCookie(t, a.cookie("rm_login"), "rm_login", -1, false)
+	checkCookie(t, a.cookie(lc), lc, -1, false)
 	a = b.get("/v1/me")
 	if a.StatusCode != 200 || !strings.Contains(a.body, `"subject":"user:user@example.com"`) || !strings.Contains(a.body, `"groups":["team-a"]`) ||
 		!strings.Contains(a.body, `"roles":["viewer"]`) || !strings.Contains(a.body, session.CSRFToken(b.sessionID())) {
@@ -491,11 +504,18 @@ func TestLoginSecureCookies(t *testing.T) {
 	if res.StatusCode != http.StatusFound {
 		t.Fatalf("login = %d %s", res.StatusCode, rec.Body)
 	}
-	var loginCookie *http.Cookie
+	var lc *http.Cookie
 	for _, c := range res.Cookies() {
-		loginCookie = c
+		lc = c
 	}
-	checkCookie(t, loginCookie, "__Host-rm_login", 600, true)
+	if lc == nil {
+		t.Fatal("no login cookie")
+	}
+	secureName := session.LoginStateCookieName(true, lc.Value)
+	if !strings.HasPrefix(secureName, "__Host-rm_login_") {
+		t.Errorf("secure login cookie name = %s", secureName)
+	}
+	checkCookie(t, lc, secureName, 600, true)
 	authz, _ := url.Parse(res.Header.Get("Location"))
 	if got := authz.Query().Get("redirect_uri"); got != "HTTPS://rm.example/auth/callback" {
 		t.Errorf("redirect_uri = %s", got)
@@ -507,7 +527,7 @@ func TestLoginSecureCookies(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := httptest.NewRequest("GET", "/auth/callback?"+cb.RawQuery, nil)
-	r.AddCookie(&http.Cookie{Name: "__Host-rm_login", Value: loginCookie.Value})
+	r.AddCookie(&http.Cookie{Name: secureName, Value: lc.Value})
 	rec = httptest.NewRecorder()
 	e.flow.Callback(rec, r)
 	res = rec.Result()
@@ -519,7 +539,7 @@ func TestLoginSecureCookies(t *testing.T) {
 		got[c.Name] = c
 	}
 	checkCookie(t, got["__Host-rm_session"], "__Host-rm_session", int((12 * time.Hour).Seconds()), true)
-	checkCookie(t, got["__Host-rm_login"], "__Host-rm_login", -1, true)
+	checkCookie(t, got[secureName], secureName, -1, true)
 	if !e.flow.Secure() {
 		t.Error("Secure() = false for an https external URL")
 	}
@@ -562,6 +582,7 @@ func TestCallbackStateMustMatchCookie(t *testing.T) {
 	wantProblem(t, "the attacker's callback in the victim's browser", victim.get(attackerCB), 400, badState)
 	wantProblem(t, "a callback with no login cookie", e.browser().get(attackerCB), 400, badState)
 	cb, _ := url.Parse(attackerCB)
+	wantProblem(t, "the state's cookie name with another value", victim.get(attackerCB, "Cookie", loginCookie(cb.Query().Get("state"))+"=another-value"), 400, badState)
 	q := cb.Query()
 	q.Del("state")
 	wantProblem(t, "a callback with no state", attacker.get("/auth/callback?"+q.Encode()), 400, badState)
@@ -576,13 +597,35 @@ func TestCallbackStateMustMatchCookie(t *testing.T) {
 	if n := e.count("login_states"); n != 2 {
 		t.Errorf("login_states = %d, want 2", n)
 	}
-	e.wantMetrics(0, 4)
+	e.wantMetrics(0, 5)
 	if a := attacker.get(attackerCB); a.StatusCode != http.StatusFound {
 		t.Errorf("the attacker's own callback = %d %s", a.StatusCode, a.body)
 	}
 	if n := e.count("login_states"); n != 1 {
 		t.Errorf("login_states = %d, want 1 (the victim's)", n)
 	}
+}
+
+// TestTwoLoginsInOneBrowser: 2 tabs of one browser start a login each; each
+// has its own login cookie, so both callbacks work, in any order.
+func TestTwoLoginsInOneBrowser(t *testing.T) {
+	e := newEnv(t, envOpts{})
+	b := e.browser()
+	first := b.start("/v1/me")
+	second := b.start("/v1/clusters")
+	for _, tc := range []struct{ cb, want string }{{first, "/v1/me"}, {second, "/v1/clusters"}} {
+		a := b.get(tc.cb)
+		if a.StatusCode != http.StatusFound || a.Header.Get("Location") != tc.want {
+			t.Errorf("callback to %s = %d %q %s", tc.want, a.StatusCode, a.Header.Get("Location"), a.body)
+		}
+		u, _ := url.Parse(tc.cb)
+		lc := loginCookie(u.Query().Get("state"))
+		checkCookie(t, a.cookie(lc), lc, -1, false)
+	}
+	if n := e.count("login_states"); n != 0 {
+		t.Errorf("login_states = %d, want 0", n)
+	}
+	e.wantMetrics(2, 0)
 }
 
 func TestCallbackNonceMustMatch(t *testing.T) {
@@ -618,9 +661,9 @@ func TestCallbackReplay(t *testing.T) {
 	if a := b.get(cb); a.StatusCode != http.StatusFound {
 		t.Fatalf("first callback = %d %s", a.StatusCode, a.body)
 	}
-	// The browser dropped rm_login; send it again by hand.
+	// The browser dropped the login cookie; send it again by hand.
 	again := e.browser()
-	wantProblem(t, "the same callback again", again.get(cb, "Cookie", "rm_login="+state), 400, badState)
+	wantProblem(t, "the same callback again", again.get(cb, "Cookie", loginCookie(state)+"="+state), 400, badState)
 	if n := e.count("sessions"); n != 1 {
 		t.Errorf("sessions = %d, want 1", n)
 	}
@@ -653,7 +696,7 @@ func TestLoginProviderDown(t *testing.T) {
 	e := newEnv(t, envOpts{down: true})
 	b := e.browser()
 	wantProblem(t, "login with the provider down", b.get("/auth/login"), 503, notReady)
-	wantProblem(t, "callback with the provider down", b.get("/auth/callback?code=c&state=s", "Cookie", "rm_login=s"), 503, notReady)
+	wantProblem(t, "callback with the provider down", b.get("/auth/callback?code=c&state=s", "Cookie", loginCookie("s")+"=s"), 503, notReady)
 	if n := e.count("login_states"); n != 0 {
 		t.Errorf("login_states = %d, want 0", n)
 	}
@@ -813,8 +856,10 @@ func TestNoSecretsInLogs(t *testing.T) {
 	cbURL, _ := url.Parse(cb)
 	code := cbURL.Query().Get("code")
 	b.get(cb)
-	b.get(cb, "Cookie", "rm_login="+state)                                   // replay
-	e.browser().get(e.browser().start(""), "Cookie", "rm_login=wrong-state") // mismatch
+	b.get(cb, "Cookie", loginCookie(state)+"="+state) // replay
+	other := e.browser().start("")
+	otherURL, _ := url.Parse(other)
+	e.browser().get(other, "Cookie", loginCookie(otherURL.Query().Get("state"))+"=wrong-state") // mismatch
 	id := b.sessionID()
 	secrets := map[string]string{"state": state, "nonce": nonce, "verifier": verifier, "code": code,
 		"session id": id, "CSRF token": session.CSRFToken(id), "client secret": clientSecret}

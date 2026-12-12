@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -121,6 +122,23 @@ func TestNewIDAndHash(t *testing.T) {
 	sum := sha256.Sum256([]byte(a))
 	if h := Hash(a); len(h) != 32 || string(h) != string(sum[:]) {
 		t.Errorf("Hash is not SHA-256")
+	}
+}
+
+// TestLoginStateCookieName: each pending login has its own cookie, named
+// for the first 8 hex characters of the SHA-256 of its state, so several
+// tabs can log in at once.
+func TestLoginStateCookieName(t *testing.T) {
+	sum := sha256.Sum256([]byte("some-state"))
+	suffix := hex.EncodeToString(sum[:])[:8]
+	if got := LoginStateCookieName(false, "some-state"); got != "rm_login_"+suffix {
+		t.Errorf("plain name = %q, want rm_login_%s", got, suffix)
+	}
+	if got := LoginStateCookieName(true, "some-state"); got != "__Host-rm_login_"+suffix {
+		t.Errorf("secure name = %q, want __Host-rm_login_%s", got, suffix)
+	}
+	if LoginStateCookieName(false, "a") == LoginStateCookieName(false, "b") {
+		t.Error("2 states give the same cookie name")
 	}
 }
 

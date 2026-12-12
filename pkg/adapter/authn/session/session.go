@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"net/http"
 	"time"
 
@@ -47,12 +48,21 @@ func CookieName(secure bool) string {
 	return "rm_session"
 }
 
-// LoginCookieName is the name of the cookie that holds the login state.
+// LoginCookieName is the start of the name of a login cookie; see
+// LoginStateCookieName.
 func LoginCookieName(secure bool) string {
 	if secure {
 		return "__Host-rm_login"
 	}
 	return "rm_login"
+}
+
+// LoginStateCookieName is the name of the cookie that holds one pending
+// login's state: LoginCookieName, "_" and the first 8 hex characters of the
+// SHA-256 of state. Each pending login has its own cookie, so several tabs
+// of one browser can log in at the same time.
+func LoginStateCookieName(secure bool, state string) string {
+	return LoginCookieName(secure) + "_" + hex.EncodeToString(Hash(state))[:8]
 }
 
 // Cookie builds a cookie that is HttpOnly, SameSite=Lax and on Path=/, and

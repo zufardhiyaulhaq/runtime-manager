@@ -793,9 +793,10 @@ paths:
       security: []
       description: >-
         Starts a browser login with the configured identity provider (authorization code with PKCE S256). It sets
-        the login cookie rm_login (__Host-rm_login when external_url is https) for 10 minutes and redirects to the
-        provider. At most 10 000 logins are pending; a new one ends the oldest. 404 when auth.oidc is not
-        configured; 503 while the provider is not ready.
+        a login cookie for this login, rm_login_<8 hex characters of the SHA-256 of the state> (with the __Host-
+        prefix when external_url is https), for 10 minutes and redirects to the provider. Each login has its own
+        cookie, so several tabs can log in at once. About 10 000 logins are kept pending; a new one ends the
+        oldest. 404 when auth.oidc is not configured; 503 while the provider is not ready.
       parameters:
         - name: return_to
           in: query

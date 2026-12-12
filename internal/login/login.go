@@ -115,8 +115,8 @@ func (f *Flow) oauth2Config(gp *gooidc.Provider) *oauth2.Config {
 }
 
 // Start begins a login: it stores the state, nonce, PKCE verifier and
-// return_to, sets the login cookie to the state and redirects to the
-// provider.
+// return_to, sets the login cookie of this state (see
+// session.LoginStateCookieName) and redirects to the provider.
 func (f *Flow) Start(w http.ResponseWriter, r *http.Request) {
 	f.setup()
 	w.Header().Set("Cache-Control", "no-store")
@@ -143,13 +143,13 @@ func (f *Flow) Start(w http.ResponseWriter, r *http.Request) {
 		f.fail(w, http.StatusInternalServerError, detailInternal, "store error", "error", err)
 		return
 	}
-	http.SetCookie(w, session.Cookie(session.LoginCookieName(f.secure), state, stateTTL, f.secure))
+	http.SetCookie(w, session.Cookie(session.LoginStateCookieName(f.secure, state), state, stateTTL, f.secure))
 	redirect(w, f.oauth2Config(gp).AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), gooidc.Nonce(nonce)))
 }
 
 // Callback finishes a login. The query state must equal the login cookie
-// before the login state is taken, so a callback URL from another browser
-// uses nothing. A taken login state is never put back.
+// named for it before the login state is taken, so a callback URL from
+// another browser uses nothing. A taken login state is never put back.
 func (f *Flow) Callback(w http.ResponseWriter, r *http.Request) {
 	f.setup()
 	w.Header().Set("Cache-Control", "no-store")
@@ -170,7 +170,11 @@ func (f *Flow) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state, code := q.Get("state"), q.Get("code")
-	c, err := r.Cookie(session.LoginCookieName(f.secure))
+	var c *http.Cookie
+	var err error
+	if state != "" {
+		c, err = r.Cookie(session.LoginStateCookieName(f.secure, state))
+	}
 	switch {
 	case state == "" || code == "":
 		f.fail(w, http.StatusBadRequest, detailState, "no state or code")
@@ -183,7 +187,7 @@ func (f *Flow) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The cookie is spent from here on, whatever happens.
-	http.SetCookie(w, session.Cookie(session.LoginCookieName(f.secure), "", -1, f.secure))
+	http.SetCookie(w, session.Cookie(session.LoginStateCookieName(f.secure, state), "", -1, f.secure))
 	st, ok, err := f.Store.TakeLoginState(r.Context(), session.Hash(state))
 	if err != nil {
 		f.fail(w, http.StatusInternalServerError, detailInternal, "store error", "error", err)
