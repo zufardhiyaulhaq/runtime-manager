@@ -17,7 +17,7 @@
 # that moves during the run cannot mix 2 images.
 #
 # Exit 0 when every check passes, 1 when one fails, 2 on a usage error.
-# Needs cosign v2 ($COSIGN, else bin/tools/cosign from make tools, else cosign
+# Needs cosign v2 ($COSIGN, else bin/tools/cosign from make tools-cosign, else cosign
 # on PATH), docker buildx and jq.
 set -euo pipefail
 
@@ -44,7 +44,7 @@ cosign=${COSIGN:-}
 if [ -z "$cosign" ]; then
   if [ -x "$root/bin/tools/cosign" ]; then cosign="$root/bin/tools/cosign"; else cosign=cosign; fi
 fi
-command -v "$cosign" >/dev/null || { echo "FAIL: cosign not found (run make tools)" >&2; exit 1; }
+command -v "$cosign" >/dev/null || { echo "FAIL: cosign not found (run make tools-cosign)" >&2; exit 1; }
 command -v jq >/dev/null || { echo "FAIL: jq not found" >&2; exit 1; }
 
 failed=0

@@ -87,13 +87,14 @@ jobs:
           cache-to: type=gha,mode=max
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          # The same cosign as make tools (COSIGN_VERSION in the Makefile).
+          # The same cosign as make tools-cosign (COSIGN_VERSION in the Makefile).
           cosign-release: v2.6.6
       # By digest, never by tag: the signature is for exactly what was built.
+      # --recursive also signs each platform manifest of the index.
       - name: Sign the image
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: cosign sign --yes "$IMAGE@$DIGEST"
+        run: cosign sign --yes --recursive "$IMAGE@$DIGEST"
       # The tag must point at the digest that was built and signed.
       - name: Check the tag points at the signed digest
         env:
