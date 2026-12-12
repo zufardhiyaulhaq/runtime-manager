@@ -1,0 +1,90 @@
+# M7: adopt clusters that ArgoCD already has
+
+## 1. Problem
+
+A team that already runs ArgoCD has its clusters registered there. Onboarding refuses a cluster whose name or server is already in ArgoCD (`409`, `clusterlogin.ErrNameTaken` / `ErrServerTaken`). It will not take over a record it did not create, and that is correct. So today the team cannot use runtime-manager on any cluster it already has. Removing and recreating 200 records is not an option, because every Application on those clusters would lose its destination.
+
+## 2. Goal and non-goals
+
+**Goal:** runtime-manager manages addons on a cluster whose ArgoCD cluster record already exists. It does not change that record, and it does not touch the Applications that already run there.
+
+**Non-goals:**
+- Taking over existing Applications as a side effect of cluster adoption. Each one is taken over with the existing instance adopt flow (`docs/concepts/import-and-adopt.md`), one by one, when the team chooses to.
+- Avoiding two owners of one chart (for example an ApplicationSet and runtime-manager). That is part of the team's own migration.
+- Turning an adopted cluster into an onboarded one (replacing its login). This may come later.
+- A batch endpoint. Bulk adoption is a loop over the list call and the adopt call.
+
+## 3. Two origins
+
+Every cluster has an `origin`: `onboarded` (runtime-manager created its ArgoCD record) or `adopted` (the record was already there). The origin never changes.
+
+| | onboarded | adopted |
+|---|---|---|
+| ArgoCD cluster record | created by runtime-manager | already exists; runtime-manager never writes, changes or deletes it |
+| Login (token, client cert, exec or cloud config) | made by the auth strategy | owned by whoever made the record; runtime-manager never reads or changes it |
+| `:rotate-token`, `PUT .../argocd-auth`, `PATCH .../argocd-endpoint` | allowed | `409` |
+| Hourly credential refresh | yes | skipped |
+| Kubernetes version read from the record | yes | yes |
+| AppProject `addons-<cluster>` | created | created |
+| `install_selector` auto-install | yes | no |
+| Install, upgrade, remove, adopt addon instances | yes | yes |
+| `DELETE /v1/clusters/{c}` | **offboard**: deletes instances (mode), the project, the record, and the ServiceAccount it made | **release**: deletes instances (mode) and the project; the record and its login stay |
+| Event when it becomes READY / OFFBOARDED | `cluster.onboarded` / `cluster.offboarded` | `cluster.adopted` / `cluster.released` |
+
+runtime-manager writes nothing to an adopted record, not even a marker label. The fact that a cluster is adopted lives in runtime-manager's own database. This keeps the change to the team's ArgoCD to one AppProject per cluster.
+
+## 4. API
+
+**List the records runtime-manager does not manage yet:**
+```
+GET /v1/argocd-instances/{i}/unmanaged-clusters        (read)
+→ [{name, server, server_version, connection_state, adoptable, reason}]
+```
+A record is unmanaged when no runtime-manager cluster in state ONBOARDING, READY or OFFBOARDING has its name. A cluster that was released (OFFBOARDED) is unmanaged again. `adoptable` is false, with a `reason`, when:
+- the name fails runtime-manager's cluster name rules;
+- ArgoCD has more than one record with that name;
+- the record's server is used by another runtime-manager cluster.
+
+**Adopt one record:**
+```
+POST /v1/clusters/{c}:adopt?dry_run=true|false         (admin)
+{argocd_instance, env, provider, labels}
+```
+`{c}` is the record's name. The server comes from the record. The flow:
+1. Validate the request with the same rules as onboard (name, env, labels). The ArgoCD instance must be active.
+2. Find exactly one record named `{c}` in that instance. None is `404`. More than one is `409`.
+3. With `dry_run=true`, stop here and return what would happen: the record, the project name, whether the project exists, and any Applications already in that project.
+4. Write the cluster row with `origin=adopted`, `auth_strategy=external`, empty `auth_config` and `access_config`, state ONBOARDING.
+5. Upsert the AppProject `addons-<c>`.
+6. Set state READY. The trigger emits `cluster.adopted`.
+
+The call is idempotent. A second call with the same spec returns the READY cluster. A different spec returns `409`, as with onboard. `POST /v1/clusters` (onboard) for a name that is adopted returns `409`, and so does adopt for a name that is onboarded.
+
+`GET /v1/clusters` and `GET /v1/clusters/{c}` return `origin`. A list filter `?origin=` is added.
+
+## 5. Store
+
+Migration `0006_cluster_origin.sql`:
+- `clusters.origin text NOT NULL DEFAULT 'onboarded' CHECK (origin IN ('onboarded','adopted'))`
+- `cluster_event()` is replaced: the type depends on `origin`, and the data gains `origin`.
+
+## 6. Reconciler and offboard
+
+- `refresh` skips clusters with `origin=adopted`.
+- `cluster()`, instance reconcile and the orphan scan are unchanged. They work only through the AppProject and Applications.
+- `offboard` for `origin=adopted` skips `deleteRecords` and `cleanup`. Everything else is the same, including the stray-Application check and `?mode=orphan|uninstall`.
+
+## 7. UI
+
+- The cluster list and detail pages show an `adopted` badge.
+- On an adopted cluster, the detail page hides Rotate token and the endpoint and auth actions, and names the delete action **Release**.
+- A new page, **Adopt clusters**, lists the unmanaged records of an ArgoCD instance. Each adoptable row has an Adopt form (env, provider, labels) with a dry-run preview first.
+
+## 8. Risks
+
+| Risk | Answer |
+|---|---|
+| Release deletes something the team owns | It never deletes the record. The AppProject `addons-<c>` is runtime-manager's. Instance Applications are deleted only by the chosen mode. |
+| An Application the team made in `addons-<c>` | The dry run lists it. The orphan scan reports it. Release refuses while it is there (the existing stray check). |
+| The team edits or deletes the record later | ArgoCD stops reaching the cluster, and instances show it, as with any cluster. runtime-manager does not repair a record it does not own. |
+| Two runtime-manager clusters on one server | Adopt refuses a record whose server another cluster uses. |
