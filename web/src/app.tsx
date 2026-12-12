@@ -1,5 +1,5 @@
 import { Boxes } from 'lucide-react'
-import { readConfig } from './config'
+import { readConfig } from './api/config'
 
 export function App() {
   const { version } = readConfig()

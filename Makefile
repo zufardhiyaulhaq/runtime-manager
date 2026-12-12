@@ -13,6 +13,8 @@ build: web
 
 generate:
 	go generate ./...
+	npm --prefix web ci --ignore-scripts
+	npm --prefix web run gen:api
 
 test:
 	go test -count=1 ./...

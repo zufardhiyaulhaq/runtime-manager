@@ -12,13 +12,15 @@
     "lint": "eslint . && prettier --check . && tsc -b",
     "test": "vitest run",
     "size": "node scripts/size.mjs",
-    "gen:api": "node -e \"console.log('gen:api is a stub until the API client task'); process.exit(0)\""
+    "gen:api": "openapi-typescript ../api/openapi.yaml -o src/api/schema.d.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.1",
+    "@tanstack/react-query": "^5.108.7",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.91.0",
+    "openapi-fetch": "^0.17.0",
     "radix-ui": "^1.8.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -41,11 +43,18 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.15.0",
     "jsdom": "^29.1.1",
+    "msw": "^3.0.10",
+    "openapi-typescript": "^7.13.0",
     "prettier": "^3.10.2",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.75.0",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "openapi-typescript": {
+      "typescript": "$typescript"
+    }
   }
 }

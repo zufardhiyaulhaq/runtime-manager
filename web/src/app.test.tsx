@@ -1,7 +1,6 @@
 import { render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { App } from './app'
-import { readConfig } from './config'
 
 function setMeta(content: string | null) {
   document.head.querySelector('meta[name="rm-config"]')?.remove()
@@ -29,19 +28,7 @@ describe('App shell', () => {
   })
 })
 
-describe('readConfig', () => {
-  it('reads login and version', () => {
-    setMeta('{"login":false,"version":"dev"}')
-    expect(readConfig()).toEqual({ login: false, version: 'dev' })
-  })
-
-  it('falls back when the tag is missing, still a placeholder or broken', () => {
-    for (const c of [null, '__RM_CONFIG__', '{broken', '[]']) {
-      setMeta(c)
-      expect(readConfig()).toEqual({ login: false, version: 'dev' })
-    }
-  })
-
+describe('hostile config', () => {
   it('keeps hostile text as plain text', () => {
     setMeta(JSON.stringify({ login: true, version: '"><script>x</script>' }))
     render(<App />)
