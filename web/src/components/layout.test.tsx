@@ -1,13 +1,26 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../test/msw'
 import { renderWithProviders, useUser } from '../test/utils'
 import { Layout } from './layout'
 
 vi.mock('../api/redirect', () => ({ redirectToLogin: vi.fn(), openLoginPage: vi.fn() }))
 import { openLoginPage } from '../api/redirect'
+
+function setLogin(login: boolean) {
+  document.head.querySelector('meta[name="rm-config"]')?.remove()
+  const m = document.createElement('meta')
+  m.name = 'rm-config'
+  m.content = JSON.stringify({ login, version: 'v1' })
+  document.head.appendChild(m)
+}
+
+afterEach(() => {
+  document.head.querySelector('meta[name="rm-config"]')?.remove()
+  vi.mocked(openLoginPage).mockClear()
+})
 
 describe('Layout', () => {
   it('shows the Admin section to an admin', async () => {
@@ -56,7 +69,41 @@ describe('Layout', () => {
     expect(screen.getByRole('contentinfo')).toHaveTextContent('dev')
   })
 
+  it('hides Sign out when the server has no browser login', async () => {
+    setLogin(false)
+    useUser(['viewer'])
+    renderWithProviders(<Layout>x</Layout>)
+    await screen.findByText('user:a@example.com')
+    expect(screen.queryByRole('button', { name: 'Sign out' })).not.toBeInTheDocument()
+  })
+
+  it('Sign out still goes to login when the logout call fails', async () => {
+    setLogin(true)
+    useUser(['viewer'])
+    server.use(
+      http.post('/auth/logout', () =>
+        HttpResponse.json({ title: 'x', status: 500 }, { status: 500 }),
+      ),
+    )
+    renderWithProviders(<Layout>x</Layout>)
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
+    await waitFor(() => expect(openLoginPage).toHaveBeenCalled())
+  })
+
+  it('has a skip link as the first stop that points to the main area', async () => {
+    useUser(['viewer'])
+    renderWithProviders(<Layout>x</Layout>)
+    const link = await screen.findByRole('link', { name: 'Skip to content' })
+    await userEvent.tab()
+    expect(link).toHaveFocus()
+    expect(link).toHaveAttribute('href', '#main')
+    const main = screen.getByRole('main')
+    expect(main).toHaveAttribute('id', 'main')
+    expect(main).toHaveAttribute('tabindex', '-1')
+  })
+
   it('Sign out posts /auth/logout and goes to /auth/login', async () => {
+    setLogin(true)
     useUser(['viewer'])
     let method = ''
     let csrf: string | null = null

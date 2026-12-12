@@ -34,15 +34,18 @@ function UserBlock({ me }: { me: Me | undefined }) {
         </p>
         <p className="text-muted-foreground text-xs">{highestRole(me)}</p>
       </div>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={signOut.isPending}
-        onClick={() => signOut.mutate()}
-      >
-        <LogOut aria-hidden="true" />
-        Sign out
-      </Button>
+      {/* Without a browser login there is no session to end and no login page. */}
+      {readConfig().login && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={signOut.isPending}
+          onClick={() => signOut.mutate()}
+        >
+          <LogOut aria-hidden="true" />
+          Sign out
+        </Button>
+      )}
     </div>
   )
 }
@@ -54,6 +57,12 @@ export function Layout({ children }: { children: ReactNode }) {
   const { version } = readConfig()
   return (
     <div className="flex min-h-screen">
+      <a
+        href="#main"
+        className="bg-background text-foreground focus-visible:ring-ring/50 sr-only z-50 rounded-md border px-3 py-2 text-sm font-medium focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus-visible:ring-3"
+      >
+        Skip to content
+      </a>
       <aside
         id={menuId}
         className={
@@ -81,7 +90,9 @@ export function Layout({ children }: { children: ReactNode }) {
           </Button>
           <span className="font-semibold">runtime-manager</span>
         </div>
-        <main className="mx-auto w-full max-w-6xl flex-1 p-6 md:p-8">{children}</main>
+        <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 p-6 md:p-8">
+          {children}
+        </main>
         <footer className="text-muted-foreground num border-t px-6 py-3 text-xs">{version}</footer>
       </div>
     </div>

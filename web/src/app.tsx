@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { useLocation } from 'react-router'
 import { ApiError } from '@/api/errors'
 import { readConfig } from '@/api/config'
 import { useMe } from '@/api/session'
@@ -16,6 +17,7 @@ function Splash({ children }: { children: React.ReactNode }) {
 
 export function App() {
   const me = useMe()
+  const { pathname } = useLocation()
   useEffect(() => applyTheme(), [])
 
   if (me.isPending) {
@@ -47,7 +49,8 @@ export function App() {
   }
   return (
     <Layout>
-      <ErrorBoundary>
+      {/* The key clears an error when the user goes to another page. */}
+      <ErrorBoundary key={pathname}>
         <AppRoutes />
       </ErrorBoundary>
     </Layout>
