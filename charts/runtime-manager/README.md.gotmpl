@@ -1,0 +1,89 @@
+{{ template "chart.header" . }}
+{{ template "chart.description" . }}
+
+{{ template "chart.versionBadge" . }}{{ template "chart.typeBadge" . }}{{ template "chart.appVersionBadge" . }}
+
+The chart runs the runtime-manager API, UI and reconciler. PostgreSQL is not part of it: bring your own and give its URL in a Secret. The image is built for `linux/amd64` and `linux/arm64` and runs as user 65532.
+
+## Installing
+
+1. Create the namespace and the Secret. The pod reads every key of it as an env var. `RUNTIME_MANAGER_DB_KEY` is 32 random bytes in standard base64; keep a copy, because the credentials in the database cannot be read without it.
+
+   ```console
+   kubectl create namespace runtime-manager
+   kubectl -n runtime-manager create secret generic runtime-manager-env \
+     --from-literal=DATABASE_URL='postgres://runtime-manager:CHANGE_ME@postgres.example.com:5432/runtime-manager?sslmode=require' \
+     --from-literal=RUNTIME_MANAGER_DB_KEY="$(openssl rand -base64 32)" \
+     --from-literal=RM_ADMIN_TOKEN="$(openssl rand -hex 32)"
+   ```
+
+   Add a key for every other env var your config names (`*_env`).
+
+2. Write `values.yaml`:
+
+   ```yaml
+   existingSecret: runtime-manager-env
+   config:
+     auth:
+       static_tokens:
+         - name: admin
+           token_env: RM_ADMIN_TOKEN
+           groups: [admins]
+       roles:
+         admin: [admins]
+   ```
+
+3. Install the chart:
+
+   ```console
+   helm repo add runtime-manager https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases
+   helm repo update
+   helm install runtime-manager runtime-manager/runtime-manager -n runtime-manager -f values.yaml
+   ```
+
+The chart fails with a clear message when `existingSecret` is empty, when `config.auth.oidc` is set without `config.external_url`, or when the Ingress is on with no host.
+
+## What the chart creates
+
+| Object | When |
+|---|---|
+| Deployment `<fullname>`, ConfigMap `<fullname>-config`, Service `<fullname>` (port 8080) | always |
+| ServiceAccount | `serviceAccount.create` |
+| PodDisruptionBudget | `podDisruptionBudget.enabled` and `replicaCount` more than 1 |
+| Service `<fullname>-metrics` (port 9090, `/metrics`) | `metrics.enabled` |
+| ServiceMonitor | `metrics.enabled` and `metrics.serviceMonitor.enabled` |
+| Role and RoleBinding (`get` on `secrets`) in each namespace of `config.credential_stores.k8s_secret.namespaces` | that section is set and has no `kubeconfig_path` (the store reads this cluster) |
+| Ingress | `ingress.enabled` |
+| NetworkPolicy | `networkPolicy.enabled` |
+
+Port 9090 also serves `/healthz` and `/readyz`, which the probes use.
+
+## OpenTelemetry
+
+Traces are off until the standard `OTEL_*` env vars are set. Set them with `extraEnv`:
+
+```yaml
+extraEnv:
+  - name: OTEL_EXPORTER_OTLP_ENDPOINT
+    value: http://otel-collector.example.com:4318
+  - name: OTEL_TRACES_SAMPLER
+    value: parentbased_traceidratio
+  - name: OTEL_TRACES_SAMPLER_ARG
+    value: "0.1"
+```
+
+## Verify the image
+
+Every release image is signed by the release workflow with cosign (keyless). Check the signature before you install:
+
+```console
+cosign verify ghcr.io/zufardhiyaulhaq/runtime-manager:{{ .AppVersion }} \
+  --certificate-identity https://github.com/zufardhiyaulhaq/runtime-manager/.github/workflows/release.yml@refs/tags/{{ .AppVersion }} \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+{{ template "chart.requirementsSection" . }}
+
+{{ template "chart.valuesSection" . }}
+
+{{ template "helm-docs.versionFooter" . }}

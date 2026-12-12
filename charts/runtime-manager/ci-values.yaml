@@ -1,0 +1,12 @@
+# Values for `helm lint`, the template tests and CI. The defaults alone fail
+# on purpose: existingSecret is required.
+existingSecret: runtime-manager-env
+
+config:
+  auth:
+    static_tokens:
+      - name: admin
+        token_env: RM_ADMIN_TOKEN
+        groups: [admins]
+    roles:
+      admin: [admins]

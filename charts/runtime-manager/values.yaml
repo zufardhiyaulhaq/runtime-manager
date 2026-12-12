@@ -1,0 +1,148 @@
+image:
+  # -- Image repository.
+  repository: ghcr.io/zufardhiyaulhaq/runtime-manager
+  # -- Image tag. A released chart pins its own release. Empty means the chart appVersion.
+  tag: v0.0.0
+  # -- Image pull policy.
+  pullPolicy: IfNotPresent
+
+# -- Secrets for pulling the image from a private registry.
+imagePullSecrets: []
+# -- Overrides the chart name in resource names.
+nameOverride: ""
+# -- Overrides the full resource name.
+fullnameOverride: ""
+
+# -- Number of pods. Every pod serves the API and the UI; one leader runs the reconciler.
+replicaCount: 2
+
+# -- Name of an existing Secret in the release namespace (required). The pod reads all of its keys as env vars (envFrom). It holds:
+# DATABASE_URL (the PostgreSQL connection URL);
+# RUNTIME_MANAGER_DB_KEY (32 random bytes, standard base64; it encrypts the credentials kept in the database);
+# and every env var the config names: auth.static_tokens[*].token_env, auth.oidc.client_secret_env,
+# approval.gates[*].secret_env and token_env, events.sinks[*].secret_env, inventories[*].token_env,
+# access_providers[*].token_env and catalog_sources[*].token_env.
+existingSecret: ""
+
+# -- The config file, written as it is to /etc/runtime-manager/config.yaml. The chart sets listen to ":8080" and ops_listen to ":9090" when they are absent; the container ports, Services and probes use these ports, so keep them. Secrets never go here: name an env var of existingSecret instead. With credential_stores.k8s_secret and no kubeconfig_path, the chart lets the pod read Secrets in each listed namespace. auth.oidc needs external_url.
+# @default -- `{}` (listen and ops_listen are added)
+config: {}
+# For example:
+# config:
+#   external_url: https://runtime-manager.example.com
+#   auth:
+#     static_tokens:
+#       - name: ci
+#         token_env: RM_CI_TOKEN
+#         groups: [platform]
+#     roles:
+#       admin: [platform]
+#     oidc:
+#       issuer: https://idp.example.com
+#       client_id: runtime-manager
+#       client_secret_env: RM_OIDC_CLIENT_SECRET
+#   credential_stores:
+#     k8s_secret:
+#       namespaces: [runtime-manager]
+
+serviceAccount:
+  # -- Create the ServiceAccount.
+  create: true
+  # -- ServiceAccount name. Defaults to the full name.
+  name: ""
+  # -- Annotations of the ServiceAccount.
+  annotations: {}
+
+service:
+  # -- Service type of the API and UI Service.
+  type: ClusterIP
+  # -- Port of the API and UI Service.
+  port: 8080
+
+# Prometheus metrics are served on the ops port (9090) at /metrics.
+metrics:
+  # -- Create the `<fullname>-metrics` Service (ClusterIP, port 9090).
+  enabled: false
+  serviceMonitor:
+    # -- Create a ServiceMonitor (needs the Prometheus Operator CRDs and metrics.enabled).
+    enabled: false
+    # -- Scrape interval.
+    interval: 30s
+    # -- Extra labels, for a Prometheus that selects ServiceMonitors by label.
+    labels: {}
+
+ingress:
+  # -- Create an Ingress for the API and UI.
+  enabled: false
+  # -- Ingress class name.
+  className: ""
+  # -- Annotations of the Ingress.
+  annotations: {}
+  # -- Hosts and paths. At least one host is required when the Ingress is on. A host with no paths gets `/` (Prefix).
+  hosts: []
+  #  - host: runtime-manager.example.com
+  #    paths:
+  #      - path: /
+  #        pathType: Prefix
+  # -- TLS of the Ingress.
+  tls: []
+  #  - secretName: runtime-manager-tls
+  #    hosts:
+  #      - runtime-manager.example.com
+
+networkPolicy:
+  # -- Create a NetworkPolicy for the pods. It allows port 8080 from anywhere and port 9090 only from metricsFrom. The kubelet can always reach the probes. Egress stays open.
+  enabled: false
+  # -- NetworkPolicy peers that may reach port 9090 (metrics), e.g. `[{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]`.
+  metricsFrom: []
+
+podDisruptionBudget:
+  # -- Create a PodDisruptionBudget. It is made only when replicaCount is more than 1.
+  enabled: true
+  # -- Pods that must stay up during a voluntary disruption.
+  minAvailable: 1
+
+# -- Resources of the container.
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+# -- Security context of the pod. The image runs as user 65532. The defaults meet the "restricted" Pod Security level.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+# -- Security context of the container.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# -- Extra env vars of the container, e.g. the OpenTelemetry `OTEL_*` vars.
+extraEnv: []
+# -- Extra envFrom sources of the container, read after existingSecret.
+extraEnvFrom: []
+# -- Extra volumes of the pod, e.g. a kubeconfig for credential_stores.k8s_secret.kubeconfig_path.
+extraVolumes: []
+# -- Extra volume mounts of the container.
+extraVolumeMounts: []
+
+# -- Annotations of the pod.
+podAnnotations: {}
+# -- Extra labels of the pod.
+podLabels: {}
+# -- Node selector of the pod.
+nodeSelector: {}
+# -- Tolerations of the pod.
+tolerations: []
+# -- Affinity of the pod.
+affinity: {}

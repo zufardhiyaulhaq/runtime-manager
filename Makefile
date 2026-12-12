@@ -1,6 +1,11 @@
-.PHONY: web build docker generate test vet check e2e e2e-down ci clean
+.PHONY: web build docker generate test vet check e2e e2e-down ci clean tools chart-test readme
 
 VERSION ?= dev
+
+# Pinned tool versions. `make tools` installs them into bin/tools.
+TOOLS_BIN := $(CURDIR)/bin/tools
+HELM_DOCS_VERSION ?= v1.14.2
+KUBECONFORM_VERSION ?= v0.8.0
 
 # web builds the UI into internal/ui/dist. npm runs no package scripts.
 web:
@@ -38,6 +43,21 @@ e2e: web
 
 e2e-down:
 	test/e2e/teardown.sh
+
+# tools installs helm-docs and kubeconform into bin/tools (git-ignored). The
+# helm-docs version is stamped, as in its release build, so the README footer
+# names it.
+tools:
+	GOBIN=$(TOOLS_BIN) go install -ldflags "-X main.version=$(HELM_DOCS_VERSION:v%=%)" github.com/norwoodj/helm-docs/cmd/helm-docs@$(HELM_DOCS_VERSION)
+	GOBIN=$(TOOLS_BIN) go install github.com/yannh/kubeconform/cmd/kubeconform@$(KUBECONFORM_VERSION)
+
+# readme writes charts/runtime-manager/README.md from README.md.gotmpl.
+readme:
+	$(TOOLS_BIN)/helm-docs -c ./charts/runtime-manager
+
+# chart-test renders the runtime-manager chart with helm and checks the output.
+chart-test:
+	bash charts/runtime-manager/tests/template_test.sh
 
 ci: check build
 
