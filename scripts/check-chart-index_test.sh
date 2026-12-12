@@ -11,10 +11,29 @@ trap 'rm -rf "$work"' EXIT
 pass=0
 fail=0
 
-# mkchart <dir> <name> <version> writes a minimal chart.
+# mkchart <dir> <name> <version> writes a chart with the fields a real chart
+# has: appVersion, home, sources, maintainers and annotations. So the index
+# entries hold list and map fields, not only scalars.
 mkchart() {
   mkdir -p "$1/templates"
-  printf 'apiVersion: v2\nname: %s\nversion: %s\ndescription: a test chart\n' "$2" "$3" >"$1/Chart.yaml"
+  cat >"$1/Chart.yaml" <<EOF
+apiVersion: v2
+name: $2
+version: $3
+appVersion: "v$3"
+description: a test chart
+home: https://example.com/home
+sources:
+  - https://example.com/src
+maintainers:
+  - name: Alice
+    email: alice@example.com
+annotations:
+  example.com/license: Apache-2.0
+  example.com/notes: |
+    line one
+    line two
+EOF
 }
 
 # newrepo <name> makes a git repo with one empty commit on main.
@@ -28,17 +47,32 @@ newrepo() {
   echo "$r"
 }
 
-# release <repo> <name> <version> packages one chart into charts/releases and
-# rebuilds the index with the real helm, merging the older entries.
+# release <repo> <name> <version> adds one chart to charts/releases the way
+# `make helm.create.releases` does: the index is built in a temp dir that holds
+# only the new .tgz, and --merge brings the old entries over unchanged.
 release() {
-  local r="$1" src="$work/src-$2-$3"
+  local r="$1" src="$work/src-$2-$3" t
   mkchart "$src" "$2" "$3"
-  helm package "$src" -d "$r/charts/releases" >/dev/null
+  t="$(mktemp -d "$work/rel.XXXXXX")"
+  helm package "$src" -d "$t" >/dev/null
   if [ -f "$r/charts/releases/index.yaml" ]; then
-    helm repo index "$r/charts/releases" --url https://example.com/r --merge "$r/charts/releases/index.yaml"
+    helm repo index "$t" --url https://example.com/r --merge "$r/charts/releases/index.yaml"
   else
-    helm repo index "$r/charts/releases" --url https://example.com/r
+    helm repo index "$t" --url https://example.com/r
   fi
+  cp "$t"/*.tgz "$t/index.yaml" "$r/charts/releases/"
+}
+
+# edit <repo> <old> <new> replaces the text <old> with <new> in
+# charts/releases/index.yaml. It stands for a hand edit of the index.
+edit() {
+  python3 - "$1/charts/releases/index.yaml" "$2" "$3" <<'PY'
+import sys
+p, old, new = sys.argv[1:4]
+s = open(p).read()
+assert old in s, "text to edit not found: %r" % old
+open(p, "w").write(s.replace(old, new))
+PY
 }
 
 commit() { git -C "$1" add -A && git -C "$1" commit -q -m "$2"; }
@@ -54,6 +88,7 @@ expect() {
   else
     fail=$((fail + 1))
     echo "FAIL $label (exit $rc, want $want, text '$text')"
+    # shellcheck disable=SC2001 # indent every line of the output
     echo "$out" | sed 's/^/     /'
   fi
 }
@@ -197,6 +232,85 @@ expect "duplicate in base fails" 1 "duplicate entry runtime-manager 0.1.0" "$r"
 # 19. A ref that is a well-formed but unknown sha: fails (not "no base index").
 r="$(newrepo zeros)"
 expect "unknown sha fails" 1 "base ref" "$r" 0000000000000000000000000000000000000001
+
+# 20. The url of a published entry moved to another host: fails.
+r="$(newrepo url)"
+release "$r" runtime-manager 0.1.0
+commit "$r" base
+edit "$r" "- https://example.com/r/" "- https://other.example.com/r/"
+expect "changed url fails" 1 "urls of runtime-manager 0.1.0 changed" "$r"
+
+# 21. The appVersion of a published entry changed: fails.
+r="$(newrepo appver)"
+release "$r" runtime-manager 0.1.0
+commit "$r" base
+edit "$r" "appVersion: v0.1.0" "appVersion: v9.9.9"
+expect "changed appVersion fails" 1 "appVersion of runtime-manager 0.1.0 changed" "$r"
+
+# 22. The created time of a published entry changed: fails. A plain
+# `helm repo index --merge` over the whole dir does this to old entries.
+r="$(newrepo created)"
+release "$r" runtime-manager 0.1.0
+commit "$r" base
+sleep 1
+helm repo index "$r/charts/releases" --url https://example.com/r --merge "$r/charts/releases/index.yaml"
+expect "changed created fails" 1 "created of runtime-manager 0.1.0 changed" "$r"
+
+# 23. An unchanged published entry plus a new version: passes, and the old
+# entry is byte for byte the same.
+r="$(newrepo keep)"
+release "$r" runtime-manager 0.1.0
+commit "$r" base
+sleep 1
+release "$r" runtime-manager 0.2.0
+expect "unchanged entry plus new version passes" 0 "2 entries checked" "$r"
+old_entry() { python3 -c 'import re,sys; print(re.search(r"  - annotations:\n(?:    .*\n)*?    version: 0\.1\.0\n", sys.stdin.read()).group(0))'; }
+if [ "$(git -C "$r" show main:charts/releases/index.yaml | old_entry)" = "$(old_entry <"$r/charts/releases/index.yaml")" ]; then
+  pass=$((pass + 1)); echo "ok   old entry is byte for byte the same"
+else
+  fail=$((fail + 1)); echo "FAIL old entry changed"
+fi
+
+# 24. A list of maps (maintainers) in a published entry changed: fails.
+r="$(newrepo maint)"
+release "$r" runtime-manager 0.1.0
+commit "$r" base
+edit "$r" "email: alice@example.com" "email: mallory@example.com"
+expect "changed maintainers fails" 1 "maintainers of runtime-manager 0.1.0 changed" "$r"
+
+# 25. A line inside a block scalar of an annotation changed: fails.
+r="$(newrepo annot)"
+release "$r" runtime-manager 0.1.0
+commit "$r" base
+edit "$r" "        line two" "        line 2"
+expect "changed annotation fails" 1 "annotations of runtime-manager 0.1.0 changed" "$r"
+
+# 26. A list (sources) in a published entry got one more item: fails.
+r="$(newrepo sources)"
+release "$r" runtime-manager 0.1.0
+commit "$r" base
+edit "$r" $'    - https://example.com/src\n' $'    - https://example.com/src\n    - https://example.com/extra\n'
+expect "changed sources fails" 1 "sources of runtime-manager 0.1.0 changed" "$r"
+
+# 27. A field removed from a published entry: fails.
+r="$(newrepo rmfield)"
+release "$r" runtime-manager 0.1.0
+commit "$r" base
+edit "$r" $'    home: https://example.com/home\n' ""
+expect "removed field fails" 1 "home was removed from runtime-manager 0.1.0" "$r"
+
+# 28. A field added to a published entry: fails.
+r="$(newrepo addfield)"
+release "$r" runtime-manager 0.1.0
+commit "$r" base
+edit "$r" $'    home: https://example.com/home\n' $'    home: https://example.com/home\n    icon: https://example.com/i.png\n'
+expect "added field fails" 1 "icon was added to runtime-manager 0.1.0" "$r"
+
+# 29. A line in an entry that is not a field (an unknown shape): fails.
+r="$(newrepo badline)"
+release "$r" runtime-manager 0.1.0
+edit "$r" $'    home: https://example.com/home\n' $'    home: https://example.com/home\n    not a field\n'
+expect "line that is not a field fails" 1 "unknown shape" "$r"
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
