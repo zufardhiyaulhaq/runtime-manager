@@ -59,9 +59,11 @@ var allowed = map[attribute.Key]bool{
 // OTEL_SDK_DISABLED=true or OTEL_TRACES_EXPORTER=none) it does nothing and
 // returns a shutdown that does nothing. Otherwise it sets the global tracer
 // provider, with an OTLP exporter (OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
-// by default, or grpc), and the W3C TraceContext and Baggage propagators. The
-// sampler comes from OTEL_TRACES_SAMPLER (default parentbased_always_on). The
-// caller must call shutdown on exit; it sends the spans still in the buffer.
+// by default, or grpc), and the W3C TraceContext propagator only. Baggage is
+// not propagated: a caller's baggage header must never be forwarded to
+// ArgoCD, an adapter or the OIDC provider. The sampler comes from
+// OTEL_TRACES_SAMPLER (default parentbased_always_on). The caller must call
+// shutdown on exit; it sends the spans still in the buffer.
 func Setup(ctx context.Context, version string) (shutdown func(context.Context) error, err error) {
 	noop := func(context.Context) error { return nil }
 	on, err := enabled()
@@ -84,7 +86,7 @@ func Setup(ctx context.Context, version string) (shutdown func(context.Context) 
 	}
 	tp := sdktrace.NewTracerProvider(sdktrace.WithResource(res), sdktrace.WithBatcher(allowlist{exp}))
 	otel.SetTracerProvider(tp)
-	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
+	otel.SetTextMapPropagator(propagation.TraceContext{})
 	return tp.Shutdown, nil
 }
 

@@ -201,8 +201,8 @@ func TestSetupOn(t *testing.T) {
 	if res["service.name"] != "runtime-manager" || res["service.version"] != "v9.9.9" {
 		t.Errorf("resource = %v", res)
 	}
-	if tc, ok := otel.GetTextMapPropagator().(propagation.TextMapPropagator); !ok || !contains(tc.Fields(), "traceparent") || !contains(tc.Fields(), "baggage") {
-		t.Errorf("propagator fields = %v", otel.GetTextMapPropagator().Fields())
+	if f := otel.GetTextMapPropagator().Fields(); !contains(f, "traceparent") || contains(f, "baggage") {
+		t.Errorf("propagator fields = %v, want traceparent and no baggage", f)
 	}
 }
 
@@ -434,5 +434,55 @@ func TestOutboundTraceparent(t *testing.T) {
 		if want := span.SpanContext().TraceID().String(); !strings.Contains(tp, want) {
 			t.Errorf("%s: traceparent = %q, want trace id %s", name, tp, want)
 		}
+	}
+}
+
+// TestNoBaggageForwarded: with traces on, a caller's baggage header never
+// reaches an outbound call, while the trace context does.
+func TestNoBaggageForwarded(t *testing.T) {
+	clearEnv(t)
+	keepGlobals(t)
+	coll := newCollector(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", coll.srv.URL)
+	shutdown, err := rmotel.Setup(context.Background(), "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+
+	var mu sync.Mutex
+	var gotTP, gotBaggage string
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotTP, gotBaggage = r.Header.Get("traceparent"), r.Header.Get("baggage")
+		mu.Unlock()
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer gate.Close()
+	// Built after Setup, as server.Run builds them.
+	g := approvalhttp.New(approvalhttp.Options{Name: "g", URL: gate.URL})
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /auth/callback", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = g.Status(r.Context(), "ref")
+		w.WriteHeader(http.StatusNoContent)
+	})
+	srv := httptest.NewServer(rmotel.Handler(rmotel.Route(mux)))
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/auth/callback", nil)
+	req.Header.Set("traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+	req.Header.Set("baggage", "k=s3cret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(gotTP, "0af7651916cd43dd8448eb211c80319c") {
+		t.Errorf("outbound traceparent = %q, want the caller's trace id", gotTP)
+	}
+	if gotBaggage != "" {
+		t.Errorf("outbound baggage = %q, want none", gotBaggage)
 	}
 }
