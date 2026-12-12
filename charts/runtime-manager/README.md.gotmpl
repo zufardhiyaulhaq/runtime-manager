@@ -41,7 +41,7 @@ The chart runs the runtime-manager API, UI and reconciler. PostgreSQL is not par
    helm install runtime-manager runtime-manager/runtime-manager -n runtime-manager -f values.yaml
    ```
 
-The chart fails with a clear message when `existingSecret` is empty, when `config.auth.oidc` is set without `config.external_url`, or when the Ingress is on with no host.
+The chart fails with a clear message when `existingSecret` is empty, when `config.auth.oidc` is set without `config.external_url`, when the Ingress is on with no host, when `config.listen` or `config.ops_listen` uses a port other than 8080 or 9090, or when `serviceAccount.create` is false with no `serviceAccount.name` while the k8s-secret store reads this cluster.
 
 ## What the chart creates
 

@@ -24,7 +24,7 @@ replicaCount: 2
 # access_providers[*].token_env and catalog_sources[*].token_env.
 existingSecret: ""
 
-# -- The config file, written as it is to /etc/runtime-manager/config.yaml. The chart sets listen to ":8080" and ops_listen to ":9090" when they are absent; the container ports, Services and probes use these ports, so keep them. Secrets never go here: name an env var of existingSecret instead. With credential_stores.k8s_secret and no kubeconfig_path, the chart lets the pod read Secrets in each listed namespace. auth.oidc needs external_url.
+# -- The config file, written as it is to /etc/runtime-manager/config.yaml. The chart sets listen to ":8080" and ops_listen to ":9090" when they are absent; the container ports, Services and probes use these ports, so a listen or ops_listen with another port fails the install ("0.0.0.0:8080" is fine). Secrets never go here: name an env var of existingSecret instead. With credential_stores.k8s_secret and no kubeconfig_path, the chart lets the pod read Secrets in each listed namespace. auth.oidc needs external_url.
 # @default -- `{}` (listen and ops_listen are added)
 config: {}
 # For example:
@@ -48,7 +48,7 @@ config: {}
 serviceAccount:
   # -- Create the ServiceAccount.
   create: true
-  # -- ServiceAccount name. Defaults to the full name.
+  # -- ServiceAccount name. Defaults to the full name. Required when create is false and config.credential_stores.k8s_secret reads this cluster, so the Role is never bound to "default".
   name: ""
   # -- Annotations of the ServiceAccount.
   annotations: {}

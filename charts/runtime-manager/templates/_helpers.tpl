@@ -95,4 +95,15 @@ a pod that crashes.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- /* The container ports, probes, Services and NetworkPolicy use 8080 and 9090. */ -}}
+{{- if and $cfg.listen (not (hasSuffix ":8080" (toString $cfg.listen))) -}}
+{{- fail "config.listen must use port 8080 (the chart's container port), e.g. \":8080\" or \"0.0.0.0:8080\"" -}}
+{{- end -}}
+{{- if and $cfg.ops_listen (not (hasSuffix ":9090" (toString $cfg.ops_listen))) -}}
+{{- fail "config.ops_listen must use port 9090 (the chart's ops container port), e.g. \":9090\" or \"0.0.0.0:9090\"" -}}
+{{- end -}}
+{{- /* Without its own ServiceAccount the Role would be bound to "default", and every pod that uses it could read those Secrets. */ -}}
+{{- if and (include "runtime-manager.secretNamespaces" . | trim) (not .Values.serviceAccount.create) (not .Values.serviceAccount.name) -}}
+{{- fail "serviceAccount.name is required when serviceAccount.create is false and config.credential_stores.k8s_secret is used in-cluster: the Role must not be bound to the default ServiceAccount" -}}
+{{- end -}}
 {{- end -}}

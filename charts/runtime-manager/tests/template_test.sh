@@ -168,6 +168,18 @@ fails "oidc without external_url" "config.external_url is required when config.a
 renders "oidc with external_url" --set config.auth.oidc.issuer=https://idp.example.com \
   --set config.external_url=https://rm.example.com
 fails "ingress without hosts" "ingress.hosts" --set ingress.enabled=true
+fails "listen on another port" "config.listen must use port 8080" --set config.listen=:8081
+fails "ops_listen on another port" "config.ops_listen must use port 9090" --set config.ops_listen=:9091
+renders "listen 0.0.0.0:8080" --set config.listen=0.0.0.0:8080 --set config.ops_listen=0.0.0.0:9090
+fails "in-cluster k8s_secret with the default ServiceAccount" \
+  "serviceAccount.name is required when serviceAccount.create is false and config.credential_stores.k8s_secret is used in-cluster" \
+  --set serviceAccount.create=false --set 'config.credential_stores.k8s_secret.namespaces={a}'
+rbac=$(only rbac.yaml --set serviceAccount.create=false --set serviceAccount.name=rm-reader \
+  --set 'config.credential_stores.k8s_secret.namespaces={a}')
+has "named ServiceAccount is bound" 'name: rm-reader$' "$rbac"
+renders "no ServiceAccount, k8s_secret in another cluster" --set serviceAccount.create=false \
+  --set 'config.credential_stores.k8s_secret.namespaces={a}' \
+  --set config.credential_stores.k8s_secret.kubeconfig_path=/etc/kube/config
 
 echo "== ingress"
 out=$(render)
