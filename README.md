@@ -84,28 +84,52 @@ PostgreSQL is the source of truth. If an Application is changed or deleted by ha
 
 - One or more ArgoCD instances, with a token that has [these permissions](docs/setup/argocd.md)
 - PostgreSQL
-- Go 1.26 and Node 24, to build from source
 - Addons packaged as Helm charts, in an HTTP Helm repository or an OCI registry
+- To build from source: Go 1.26 and Node 24
+
+Tested with ArgoCD v3.6.6, PostgreSQL 17 and kind v0.33.0.
 
 ## Install
 
-There is no release yet. Build the binary, with the UI inside, from source:
+Install the Helm chart. The full guide is [docs/setup/install.md](docs/setup/install.md).
 
 ```bash
-make build
+kubectl create namespace runtime-manager
+# The password comes from a prompt and the Secret from a file, so neither
+# is in your shell history. The file holds the DB key: keep it safe, not in git.
+printf 'Database password: '; read -rs DB_PASSWORD; echo
+touch runtime-manager.env && chmod 600 runtime-manager.env
+cat > runtime-manager.env <<EOF
+DATABASE_URL=postgres://runtime-manager:${DB_PASSWORD}@postgres.example.com:5432/runtime-manager?sslmode=require
+RUNTIME_MANAGER_DB_KEY=$(openssl rand -base64 32)
+RM_ADMIN_TOKEN=$(openssl rand -hex 32)
+EOF
+unset DB_PASSWORD
+kubectl -n runtime-manager create secret generic runtime-manager-env \
+  --from-env-file=runtime-manager.env
+
+cat > values.yaml <<'EOF'
+existingSecret: runtime-manager-env
+config:
+  auth:
+    static_tokens:
+      - name: admin
+        token_env: RM_ADMIN_TOKEN
+        groups: [admins]
+    roles:
+      admin: [admins]
+EOF
+
+helm repo add runtime-manager https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases
+helm install runtime-manager runtime-manager/runtime-manager -n runtime-manager -f values.yaml
 ```
 
-Then run it with a config file. `DATABASE_URL` and `RUNTIME_MANAGER_DB_KEY` (32 random bytes, base64) are read from the environment:
-
-```bash
-./bin/runtime-manager -config config.yaml
-```
-
-The API and the UI listen on `:8080`, and metrics and health checks on `:9090`.
+The image is `ghcr.io/zufardhiyaulhaq/runtime-manager`, for `linux/amd64` and `linux/arm64`. It is signed with cosign: see [how to verify it](docs/setup/install.md#verify-the-image). To build from source, run `make build` and start `./bin/runtime-manager -config config.yaml`.
 
 ## Docs
 
-- [ArgoCD permissions](docs/setup/argocd.md), [Login](docs/setup/login.md)
+- [Install](docs/setup/install.md), [ArgoCD permissions](docs/setup/argocd.md), [Login](docs/setup/login.md)
+- [Configuration reference](docs/reference/configuration.md), [Your first addon](docs/tutorials/first-addon.md), [Upgrading](docs/upgrading.md)
 - [Addon catalog](docs/concepts/addon-catalog.md), [Clusters](docs/concepts/clusters.md), [Namespaces](docs/concepts/namespaces.md), [UI](docs/concepts/ui.md)
 - [Approval](docs/concepts/approval.md), [Events](docs/concepts/events.md), [Adapters](docs/concepts/adapters.md)
 - [All docs](docs/README.md), [Develop the UI](docs/development.md), [CONTRIBUTING.md](CONTRIBUTING.md)

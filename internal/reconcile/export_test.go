@@ -34,3 +34,11 @@ func (m *Manager) AdoptStep(ctx context.Context, c *argocd.Client, inst adapter.
 // SharedAccounted reports whether the previous Applications account for a
 // SharedResourceWarning, as an adopt decides it.
 var SharedAccounted = sharedAccounted
+
+// ArgoMessage builds the cause text of an Application status.
+var ArgoMessage = argoMessage
+
+// Pass runs one reconcile pass of an ArgoCD instance.
+func (m *Manager) Pass(ctx context.Context, name string) error {
+	return m.pass(ctx, name)
+}

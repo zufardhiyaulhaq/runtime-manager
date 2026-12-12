@@ -7,20 +7,44 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
+	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
+// endSpan marks the span failed when err is set, and ends it. The error text
+// is not put on the span: it can hold anything.
+func endSpan(span trace.Span, err error) {
+	if err != nil {
+		span.SetStatus(codes.Error, "")
+	}
+	span.End()
+}
+
+// spanOperation puts the id of the Operation this step works on, if any, on
+// the instance span.
+func spanOperation(ctx context.Context, op *store.Operation) {
+	if op != nil {
+		trace.SpanFromContext(ctx).SetAttributes(rmotel.OperationID.String(op.ID))
+	}
+}
+
 // pass reconciles every READY cluster of one ArgoCD instance and moves every
 // OFFBOARDING one toward OFFBOARDED. Only a READY cluster gets the instance
 // logic, the project upsert and the credential refresh.
-func (m *Manager) pass(ctx context.Context, name string) error {
+func (m *Manager) pass(ctx context.Context, name string) (err error) {
+	ctx, span := rmotel.Tracer().Start(ctx, "reconcile.pass", trace.WithAttributes(rmotel.ArgoCDInstance.String(name)))
+	defer func() { endSpan(span, err) }()
 	inst, err := m.d.Registry.Get(ctx, name)
 	if err != nil {
 		return err
@@ -133,14 +157,17 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 		}
 	}
 	for _, i := range list {
+		ictx, span := rmotel.Tracer().Start(ctx, "reconcile.instance",
+			trace.WithAttributes(rmotel.Cluster.String(cl.Name), rmotel.Instance.String(i.Instance)))
 		var err error
 		switch i.ManagementMode {
 		case "MANAGED":
-			err = m.instance(ctx, c, inst, cl, i, healthy)
+			err = m.instance(ictx, c, inst, cl, i, healthy)
 		case "IMPORTED":
 			// Adopted when an adopt runs for it; kept manual otherwise.
-			err = m.imported(ctx, c, inst, cl, i)
+			err = m.imported(ictx, c, inst, cl, i)
 		}
+		endSpan(span, err)
 		if err != nil {
 			if workerWide(err) {
 				return err
@@ -165,6 +192,7 @@ func (m *Manager) instance(ctx context.Context, c *argocd.Client, inst adapter.A
 	if op != nil && op.TargetGeneration != i.Generation {
 		op = nil // an older operation; SupersedeRunning normally ends it
 	}
+	spanOperation(ctx, op)
 	err = m.apply(ctx, c, inst, cl, i, op, healthy)
 	if err == nil || workerWide(err) {
 		return err
@@ -323,6 +351,9 @@ func (m *Manager) progress(ctx context.Context, op *store.Operation, msg, cause 
 		}
 		return m.d.Store.FinishOperation(ctx, op.ID, store.OpFailed, final)
 	}
+	if cause != "" {
+		msg += ": " + cause
+	}
 	return m.d.Store.SetOperationMessage(ctx, op.ID, msg)
 }
 
@@ -337,14 +368,30 @@ func workerWide(err error) bool {
 	return errors.As(err, &ae) && ae.Status == http.StatusUnauthorized
 }
 
+// errorConditions are the Application condition types that mean something is
+// wrong. Warnings such as SharedResourceWarning are left out.
+var errorConditions = map[string]bool{
+	"ComparisonError":  true,
+	"InvalidSpecError": true,
+	"SyncError":        true,
+	"UnknownError":     true,
+}
+
+// argoMessage tells why an Application is not done: the health message or the
+// failed operation message, then its error conditions as "<Type>: <Message>".
 func argoMessage(st api.ApplicationStatus) string {
+	var parts []string
 	if st.Health.Message != "" {
-		return st.Health.Message
+		parts = append(parts, st.Health.Message)
+	} else if st.OperationState != nil && st.OperationState.Phase != "Succeeded" && st.OperationState.Message != "" {
+		parts = append(parts, st.OperationState.Message)
 	}
-	if st.OperationState != nil && st.OperationState.Phase != "Succeeded" {
-		return st.OperationState.Message
+	for _, c := range st.Conditions {
+		if errorConditions[c.Type] {
+			parts = append(parts, c.Type+": "+c.Message)
+		}
 	}
-	return ""
+	return strings.Join(parts, "; ")
 }
 
 func orDash(s string) string {

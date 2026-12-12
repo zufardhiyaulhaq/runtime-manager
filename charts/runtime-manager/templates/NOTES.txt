@@ -1,0 +1,19 @@
+runtime-manager is installed as {{ include "runtime-manager.fullname" . }} in namespace {{ .Release.Namespace }}.
+
+The pods read their env from the Secret "{{ .Values.existingSecret }}". It must hold DATABASE_URL, RUNTIME_MANAGER_DB_KEY and every env var the config names.
+
+Check that the pods are ready:
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+
+{{- if .Values.ingress.enabled }}
+
+Open the UI:
+{{- range .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}/
+{{- end }}
+{{- else }}
+
+Open the UI on your machine:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "runtime-manager.fullname" . }} 8080:{{ .Values.service.port }}
+  then go to http://localhost:8080/
+{{- end }}

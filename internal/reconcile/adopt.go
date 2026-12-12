@@ -41,6 +41,7 @@ func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.A
 	if op == nil || op.Kind != "adopt" || op.TargetGeneration != i.Generation {
 		return m.keepManual(ctx, c, inst, cl, i)
 	}
+	spanOperation(ctx, op)
 	err = m.adopt(ctx, c, inst, cl, i, op)
 	if err == nil || workerWide(err) {
 		return err

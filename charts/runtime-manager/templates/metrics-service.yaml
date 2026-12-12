@@ -1,0 +1,21 @@
+{{- if .Values.metrics.enabled }}
+# Always ClusterIP, whatever service.type is: the ops port is for the
+# cluster only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "runtime-manager.fullname" . }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "runtime-manager.labels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
+spec:
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: ops
+      protocol: TCP
+  selector:
+    {{- include "runtime-manager.selectorLabels" . | nindent 4 }}
+{{- end }}

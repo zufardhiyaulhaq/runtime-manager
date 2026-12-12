@@ -6,7 +6,7 @@ import { expect, request, test, type Page } from '@playwright/test'
 // it, sign out. axe checks each main page on the way.
 
 const cluster = process.env.RM_E2E_CLUSTER ?? ''
-const addon = process.env.RM_E2E_ADDON ?? 'podinfo'
+const addon = process.env.RM_E2E_ADDON ?? 'podinfo-ui'
 const field = process.env.RM_E2E_FIELD ?? 'replicaCount'
 const fieldValue = '2'
 

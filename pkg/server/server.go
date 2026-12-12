@@ -28,6 +28,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/metrics"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
+	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/registry"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -82,6 +83,18 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if err != nil {
 		return err
 	}
+	// Traces are off unless the OTEL_* env vars turn them on.
+	otelShutdown, err := rmotel.Setup(ctx, o.version)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := otelShutdown(sctx); err != nil {
+			log.Warn("otel: shutdown", "err", err.Error())
+		}
+	}()
 	gates, err := buildGates(cfg.Approval, o.gates)
 	if err != nil {
 		return err
@@ -171,7 +184,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	}
 
 	reg := registry.NewBuiltin(st, creds)
-	hc := &http.Client{Timeout: 30 * time.Second}
+	hc := &http.Client{Transport: rmotel.Transport(nil), Timeout: 30 * time.Second}
 	newArgo := func(i adapter.ArgoCDInstance) *argocd.Client { return argocd.New(i, hc) }
 	inst := &instances.Service{Store: st, Drivers: drivers, Authorizer: authz,
 		AppNamespace: func(ctx context.Context, name string) (string, error) {
@@ -220,7 +233,9 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 			return err
 		}
 	}
-	apiSrv := &http.Server{Handler: uiMux, ReadHeaderTimeout: 10 * time.Second}
+	// Only the API listener is traced; the ops listener (probes, metrics)
+	// is not.
+	apiSrv := &http.Server{Handler: rmotel.Handler(uiMux), ReadHeaderTimeout: 10 * time.Second}
 	opsSrv := &http.Server{Handler: opsH, ReadHeaderTimeout: 10 * time.Second}
 
 	rctx, rcancel := context.WithCancel(context.Background())

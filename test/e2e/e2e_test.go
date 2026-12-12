@@ -101,8 +101,9 @@ func loadEnv(t *testing.T) map[string]string {
 }
 
 type client struct {
-	t   *testing.T
-	url string
+	t     *testing.T
+	url   string
+	token string // a static token of the server, sent as a bearer token
 }
 
 func (c *client) call(method, path string, body any, hdr ...string) (int, map[string]any, http.Header) {
@@ -121,7 +122,7 @@ func (c *client) raw(method, path string, body any, hdr ...string) (int, []byte,
 		rd = bytes.NewReader(b)
 	}
 	req, _ := http.NewRequest(method, c.url+path, rd)
-	req.Header.Set("Authorization", "Bearer e2e-admin")
+	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
 	for i := 0; i+1 < len(hdr); i += 2 {
 		req.Header.Set(hdr[i], hdr[i+1])
@@ -823,7 +824,7 @@ catalog_sources:
 	for i := 0; i < 100; i++ {
 		if r, err := http.Get("http://" + opsL.Addr().String() + "/readyz"); err == nil && r.StatusCode == 200 {
 			r.Body.Close()
-			return &client{t: t, url: "http://" + apiL.Addr().String()}
+			return &client{t: t, url: "http://" + apiL.Addr().String(), token: "e2e-admin"}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -921,6 +922,152 @@ func (l *lineLog) flush() {
 	}
 }
 
+func clusterPath(name string) string { return "/v1/clusters/" + name }
+
+// podinfoGone reports whether the podinfo Deployment is gone from a cluster.
+func podinfoGone(kube kubernetes.Interface) func() bool {
+	return func() bool {
+		_, err := kube.AppsV1().Deployments("podinfo").Get(bg, "podinfo", metav1.GetOptions{})
+		return apierrors.IsNotFound(err)
+	}
+}
+
+// podinfoArtifact is the podinfo chart at version v.
+func podinfoArtifact(env map[string]string, v string) map[string]any {
+	return map[string]any{"repo_url": env["E2E_CHART_REPO"], "chart": env["E2E_CHART_NAME"], "target_revision": v}
+}
+
+// podinfoSchema is the values schema of the podinfo addon versions.
+var podinfoSchema = map[string]any{"type": "object", "properties": map[string]any{"replicaCount": map[string]any{"type": "integer"}}}
+
+// target1Spec onboards target 1 with serviceaccount-token: runtime-manager
+// reads the admin kubeconfig at kubeconfigRef and makes the ServiceAccount.
+func target1Spec(server, kubeconfigRef string) map[string]any {
+	return map[string]any{
+		"name": t1, "env": "test", "labels": map[string]string{"env": "test"}, "argocd_instance": "a1",
+		"argocd_endpoint": map[string]any{"server": server},
+		"auth":            map[string]any{"strategy": "serviceaccount-token"},
+		"access":          map[string]any{"kubeconfig_ref": kubeconfigRef},
+	}
+}
+
+// m1Target is a cluster the M1 flows onboard.
+type m1Target struct {
+	name   string
+	server string // the server URL of its ArgoCD cluster record
+	spec   map[string]any
+	kube   kubernetes.Interface
+}
+
+// m1Flows is what the M1 flows share. TestE2E runs them against the server
+// in the test process, TestE2EChart against the service the chart installed
+// in kind. targets[0] is target 1 (serviceaccount-token); the upgrade and
+// the uninstall run on it.
+type m1Flows struct {
+	c       *client
+	ad      *argo
+	env     map[string]string
+	argoURL string // the ArgoCD URL runtime-manager uses
+	targets []m1Target
+}
+
+func (f *m1Flows) use(t *testing.T) { f.c.t, f.ad.t = t, t }
+
+// flowOnboard adds ArgoCD a1, the system-namespaces and podinfo addons, and
+// onboards every target; each auto-installs podinfo.
+func flowOnboard(t *testing.T, f *m1Flows) {
+	f.use(t)
+	c, env := f.c, f.env
+	c.must(201, "POST", "/v1/argocd-instances", map[string]any{"name": "a1", "url": f.argoURL})
+	c.must(204, "PUT", "/v1/argocd-instances/a1/credentials", map[string]any{"token": env["E2E_ARGOCD_TOKEN"]})
+	c.must(201, "POST", "/v1/addons", map[string]any{"name": "system-namespaces", "category": "system", "target_namespace": "default"})
+	c.must(201, "POST", "/v1/addons/system-namespaces/versions", map[string]any{"version": "0.1.0", "status": "default",
+		"artifact": map[string]any{"repo_url": env["E2E_CHARTS_URL"], "chart": "system-namespaces", "target_revision": "0.1.0"}})
+	c.must(201, "POST", "/v1/addons", map[string]any{"name": "podinfo", "category": "demo", "target_namespace": "podinfo", "install_selector": "env=test"})
+	c.must(201, "POST", "/v1/addons/podinfo/versions", map[string]any{"version": env["E2E_CHART_OLD"], "artifact": podinfoArtifact(env, env["E2E_CHART_OLD"]), "status": "default", "values_schema": podinfoSchema})
+	c.must(201, "POST", "/v1/addons/podinfo/versions", map[string]any{"version": env["E2E_CHART_NEW"], "artifact": podinfoArtifact(env, env["E2E_CHART_NEW"]), "values_schema": podinfoSchema})
+
+	onboarded := map[string]map[string]any{}
+	for _, tg := range f.targets {
+		onboarded[tg.name], _ = c.must(201, "POST", "/v1/clusters", tg.spec)
+	}
+	for _, tg := range f.targets {
+		name, kube := tg.name, tg.kube
+		m := onboarded[name]
+		if m["state"] != "READY" {
+			t.Fatalf("%s = %v", name, m)
+		}
+		auto, _ := m["auto_installs"].([]any)
+		if len(auto) != 1 {
+			t.Fatalf("%s auto_installs = %v, want podinfo only", name, auto)
+		}
+		ai, _ := auto[0].(map[string]any)
+		id, _ := ai["operation_id"].(string)
+		if ai["addon"] != "podinfo" || id == "" || ai["error"] != nil {
+			t.Fatalf("%s auto_installs = %v", name, auto)
+		}
+		c.succeeds(id, 6*time.Minute, name+" auto-install")
+		if _, err := kube.AppsV1().Deployments("podinfo").Get(bg, "podinfo", metav1.GetOptions{}); err != nil {
+			t.Fatalf("%s: podinfo Deployment: %v", name, err)
+		}
+	}
+	if v, _ := onboarded[t1]["k8s_version"].(string); v == "" {
+		t.Fatalf("%s k8s_version is empty: %v", t1, onboarded[t1])
+	}
+	if _, err := f.targets[0].kube.CoreV1().ServiceAccounts("kube-system").Get(bg, "argocd-manager", metav1.GetOptions{}); err != nil {
+		t.Fatalf("ServiceAccount on %s: %v", t1, err)
+	}
+	for _, tg := range f.targets {
+		f.ad.wantServers(tg.name, tg.server)
+	}
+}
+
+// flowCapabilities waits until the capabilities of every target list podinfo.
+func flowCapabilities(t *testing.T, f *m1Flows) {
+	f.use(t)
+	for _, tg := range f.targets {
+		waitFor(t, 3*time.Minute, tg.name+" capabilities list podinfo", func() bool {
+			m, _ := f.c.must(200, "GET", clusterPath(tg.name)+"/capabilities", nil)
+			cats, _ := m["categories"].(map[string]any)
+			demo, _ := cats["demo"].([]any)
+			for _, e := range demo {
+				if em, _ := e.(map[string]any); em["instance"] == "podinfo" && em["addon"] == "podinfo" {
+					return true
+				}
+			}
+			return false
+		})
+	}
+}
+
+// flowUpgrade moves podinfo on target 1 to the new chart version.
+func flowUpgrade(t *testing.T, f *m1Flows) {
+	f.use(t)
+	c, env, k1 := f.c, f.env, f.targets[0].kube
+	inst := clusterPath(t1) + "/instances/podinfo"
+	m, _ := c.must(200, "PUT", inst, map[string]any{"addon": "podinfo", "version": env["E2E_CHART_NEW"]}, "If-Match", c.etag(inst))
+	c.succeeds(opID(m), 6*time.Minute, "upgrade")
+	d, err := k1.AppsV1().Deployments("podinfo").Get(bg, "podinfo", metav1.GetOptions{})
+	if err != nil || !strings.Contains(d.Spec.Template.Spec.Containers[0].Image, env["E2E_CHART_NEW"]) {
+		t.Fatalf("podinfo after upgrade: %v err %v", d, err)
+	}
+}
+
+// flowUninstallAndInstall removes podinfo from target 1, then installs it again.
+func flowUninstallAndInstall(t *testing.T, f *m1Flows) {
+	f.use(t)
+	c, env, k1 := f.c, f.env, f.targets[0].kube
+	inst := clusterPath(t1) + "/instances/podinfo"
+	m, _ := c.must(202, "DELETE", inst, nil, "If-Match", c.etag(inst))
+	c.succeeds(opID(m), 6*time.Minute, "uninstall")
+	waitFor(t, 3*time.Minute, "podinfo gone from "+t1, podinfoGone(k1))
+	m, _ = c.must(200, "PUT", inst, map[string]any{"addon": "podinfo", "version": env["E2E_CHART_NEW"]}, "If-Match", c.etag(inst))
+	c.succeeds(opID(m), 6*time.Minute, "install again")
+	if _, err := k1.AppsV1().Deployments("podinfo").Get(bg, "podinfo", metav1.GetOptions{}); err != nil {
+		t.Fatalf("podinfo Deployment: %v", err)
+	}
+}
+
 // TestE2E runs the cluster lifecycle as one chain: each step needs the state
 // the step before it left. A failed step skips the rest of the chain.
 func TestE2E(t *testing.T) {
@@ -956,13 +1103,10 @@ func TestE2E(t *testing.T) {
 	ad := &argo{t: t, url: env["E2E_ARGOCD_URL"], token: env["E2E_ARGOCD_ADMIN_TOKEN"]}
 	use := func(st *testing.T) { c.t, ad.t = st, st }
 
-	art := func(v string) map[string]any {
-		return map[string]any{"repo_url": env["E2E_CHART_REPO"], "chart": env["E2E_CHART_NAME"], "target_revision": v}
-	}
-	schema := map[string]any{"type": "object", "properties": map[string]any{"replicaCount": map[string]any{"type": "integer"}}}
+	art := func(v string) map[string]any { return podinfoArtifact(env, v) }
+	schema := podinfoSchema
 	ep1, ep2 := env["E2E_TARGET1_ENDPOINT"], env["E2E_TARGET2_ENDPOINT"]
 	ipServer := "https://" + env["E2E_TARGET1_IP"] + ":6443"
-	clusterPath := func(name string) string { return "/v1/clusters/" + name }
 	t2Spec := func(name string) map[string]any {
 		return map[string]any{
 			"name": name, "env": "test", "labels": map[string]string{"env": "test"}, "argocd_instance": "a1",
@@ -970,100 +1114,19 @@ func TestE2E(t *testing.T) {
 			"auth":            map[string]any{"strategy": "client-cert"},
 		}
 	}
-	podinfoGone := func(kube kubernetes.Interface) func() bool {
-		return func() bool {
-			_, err := kube.AppsV1().Deployments("podinfo").Get(bg, "podinfo", metav1.GetOptions{})
-			return apierrors.IsNotFound(err)
-		}
-	}
 	marker := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "rm-e2e-marker"}, Data: map[string]string{"kept": "yes"}}
 
-	ok := t.Run("TestE2EOnboardBoth", func(t *testing.T) {
-		use(t)
-		c.must(201, "POST", "/v1/argocd-instances", map[string]any{"name": "a1", "url": env["E2E_ARGOCD_URL"]})
-		c.must(204, "PUT", "/v1/argocd-instances/a1/credentials", map[string]any{"token": env["E2E_ARGOCD_TOKEN"]})
-		c.must(201, "POST", "/v1/addons", map[string]any{"name": "system-namespaces", "category": "system", "target_namespace": "default"})
-		c.must(201, "POST", "/v1/addons/system-namespaces/versions", map[string]any{"version": "0.1.0", "status": "default",
-			"artifact": map[string]any{"repo_url": env["E2E_CHARTS_URL"], "chart": "system-namespaces", "target_revision": "0.1.0"}})
-		c.must(201, "POST", "/v1/addons", map[string]any{"name": "podinfo", "category": "demo", "target_namespace": "podinfo", "install_selector": "env=test"})
-		c.must(201, "POST", "/v1/addons/podinfo/versions", map[string]any{"version": env["E2E_CHART_OLD"], "artifact": art(env["E2E_CHART_OLD"]), "status": "default", "values_schema": schema})
-		c.must(201, "POST", "/v1/addons/podinfo/versions", map[string]any{"version": env["E2E_CHART_NEW"], "artifact": art(env["E2E_CHART_NEW"]), "values_schema": schema})
-
-		onboarded := map[string]map[string]any{}
-		onboarded[t1], _ = c.must(201, "POST", "/v1/clusters", map[string]any{
-			"name": t1, "env": "test", "labels": map[string]string{"env": "test"}, "argocd_instance": "a1",
-			"argocd_endpoint": map[string]any{"server": ep1},
-			"auth":            map[string]any{"strategy": "serviceaccount-token"},
-			"access":          map[string]any{"kubeconfig_ref": ref("target1-admin", "kubeconfig")},
-		})
-		onboarded[t2], _ = c.must(201, "POST", "/v1/clusters", t2Spec(t2))
-		for name, kube := range map[string]kubernetes.Interface{t1: k1, t2: k2} {
-			m := onboarded[name]
-			if m["state"] != "READY" {
-				t.Fatalf("%s = %v", name, m)
-			}
-			auto, _ := m["auto_installs"].([]any)
-			if len(auto) != 1 {
-				t.Fatalf("%s auto_installs = %v, want podinfo only", name, auto)
-			}
-			ai, _ := auto[0].(map[string]any)
-			id, _ := ai["operation_id"].(string)
-			if ai["addon"] != "podinfo" || id == "" || ai["error"] != nil {
-				t.Fatalf("%s auto_installs = %v", name, auto)
-			}
-			c.succeeds(id, 6*time.Minute, name+" auto-install")
-			if _, err := kube.AppsV1().Deployments("podinfo").Get(bg, "podinfo", metav1.GetOptions{}); err != nil {
-				t.Fatalf("%s: podinfo Deployment: %v", name, err)
-			}
-		}
-		if v, _ := onboarded[t1]["k8s_version"].(string); v == "" {
-			t.Fatalf("%s k8s_version is empty: %v", t1, onboarded[t1])
-		}
-		if _, err := k1.CoreV1().ServiceAccounts("kube-system").Get(bg, "argocd-manager", metav1.GetOptions{}); err != nil {
-			t.Fatalf("ServiceAccount on %s: %v", t1, err)
-		}
-		ad.wantServers(t1, ep1)
-		ad.wantServers(t2, ep2)
-	})
-	ok = ok && t.Run("TestE2ECapabilities", func(t *testing.T) {
-		use(t)
-		for _, name := range []string{t1, t2} {
-			waitFor(t, 3*time.Minute, name+" capabilities list podinfo", func() bool {
-				m, _ := c.must(200, "GET", clusterPath(name)+"/capabilities", nil)
-				cats, _ := m["categories"].(map[string]any)
-				demo, _ := cats["demo"].([]any)
-				for _, e := range demo {
-					if em, _ := e.(map[string]any); em["instance"] == "podinfo" && em["addon"] == "podinfo" {
-						return true
-					}
-				}
-				return false
-			})
-		}
-	})
+	// The M1 flows, shared with TestE2EChart. The server runs on the host
+	// here, so it reaches ArgoCD and target 1 through the host addresses.
+	m1 := &m1Flows{c: c, ad: ad, env: env, argoURL: env["E2E_ARGOCD_URL"], targets: []m1Target{
+		{name: t1, server: ep1, kube: k1, spec: target1Spec(ep1, ref("target1-admin", "kubeconfig"))},
+		{name: t2, server: ep2, kube: k2, spec: t2Spec(t2)},
+	}}
+	ok := t.Run("TestE2EOnboardBoth", func(t *testing.T) { flowOnboard(t, m1) })
+	ok = ok && t.Run("TestE2ECapabilities", func(t *testing.T) { flowCapabilities(t, m1) })
 	// Upgrade and uninstall are the M1 flows; they run here on target 1.
-	ok = ok && t.Run("TestE2EUpgrade", func(t *testing.T) {
-		use(t)
-		inst := clusterPath(t1) + "/instances/podinfo"
-		m, _ := c.must(200, "PUT", inst, map[string]any{"addon": "podinfo", "version": env["E2E_CHART_NEW"]}, "If-Match", c.etag(inst))
-		c.succeeds(opID(m), 6*time.Minute, "upgrade")
-		d, err := k1.AppsV1().Deployments("podinfo").Get(bg, "podinfo", metav1.GetOptions{})
-		if err != nil || !strings.Contains(d.Spec.Template.Spec.Containers[0].Image, env["E2E_CHART_NEW"]) {
-			t.Fatalf("podinfo after upgrade: %v err %v", d, err)
-		}
-	})
-	ok = ok && t.Run("TestE2EUninstallAndInstall", func(t *testing.T) {
-		use(t)
-		inst := clusterPath(t1) + "/instances/podinfo"
-		m, _ := c.must(202, "DELETE", inst, nil, "If-Match", c.etag(inst))
-		c.succeeds(opID(m), 6*time.Minute, "uninstall")
-		waitFor(t, 3*time.Minute, "podinfo gone from "+t1, podinfoGone(k1))
-		m, _ = c.must(200, "PUT", inst, map[string]any{"addon": "podinfo", "version": env["E2E_CHART_NEW"]}, "If-Match", c.etag(inst))
-		c.succeeds(opID(m), 6*time.Minute, "install again")
-		if _, err := k1.AppsV1().Deployments("podinfo").Get(bg, "podinfo", metav1.GetOptions{}); err != nil {
-			t.Fatalf("podinfo Deployment: %v", err)
-		}
-	})
+	ok = ok && t.Run("TestE2EUpgrade", func(t *testing.T) { flowUpgrade(t, m1) })
+	ok = ok && t.Run("TestE2EUninstallAndInstall", func(t *testing.T) { flowUninstallAndInstall(t, m1) })
 	ok = ok && t.Run("TestE2ENamespacesSurvive", func(t *testing.T) {
 		use(t)
 		ns := clusterPath(t1) + "/namespaces/team-a"
@@ -2071,7 +2134,9 @@ func TestE2E(t *testing.T) {
 	})
 	// M5: the web UI in a real browser (web/e2e/ui.spec.ts). Every cluster is
 	// OFFBOARDED here, so it onboards target 1 again first. Its labels do not
-	// match env=test, so the browser installs podinfo itself. It offboards the
+	// match env=test, so the browser installs itself. It installs its own
+	// instance, podinfo-ui, in its own namespace, so it does not depend on the
+	// state the earlier subtests left in podinfo. It offboards the
 	// cluster at the end, so TestE2EDeleteArgoCD still finds every cluster
 	// OFFBOARDED. RM_E2E_SKIP_UI=1 skips it (setup.sh then installs no
 	// browser); a skip is not a pass.
@@ -2093,6 +2158,15 @@ func TestE2E(t *testing.T) {
 		if auto, _ := m["auto_installs"].([]any); m["state"] != "READY" || len(auto) != 0 {
 			t.Fatalf("onboard for the UI = %v, want READY with no auto-install", m)
 		}
+		// The UI installs its own addon, so its install is a fresh target.
+		const uiAddon = "podinfo-ui"
+		c.must(201, "POST", "/v1/addons", map[string]any{"name": uiAddon, "category": "demo", "target_namespace": uiAddon})
+		c.must(201, "POST", "/v1/addons/"+uiAddon+"/versions", map[string]any{"version": env["E2E_CHART_OLD"], "artifact": art(env["E2E_CHART_OLD"]), "status": "default", "values_schema": schema})
+		c.must(201, "POST", "/v1/addons/"+uiAddon+"/versions", map[string]any{"version": env["E2E_CHART_NEW"], "artifact": art(env["E2E_CHART_NEW"]), "values_schema": schema})
+		uiGone := func() bool {
+			l, err := k1.AppsV1().Deployments(uiAddon).List(bg, metav1.ListOptions{})
+			return apierrors.IsNotFound(err) || (err == nil && len(l.Items) == 0)
+		}
 		// A failed run still offboards (best effort), so ArgoCD keeps no record
 		// of the cluster.
 		offboarded := false
@@ -2113,7 +2187,7 @@ func TestE2E(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "npx", "--no-install", "playwright", "test")
 		cmd.Dir = web
-		cmd.Env = append(os.Environ(), "RM_BASE_URL="+c.url, "RM_E2E_CLUSTER="+t1, "RM_E2E_ADDON=podinfo", "RM_E2E_FIELD=replicaCount")
+		cmd.Env = append(os.Environ(), "RM_BASE_URL="+c.url, "RM_E2E_CLUSTER="+t1, "RM_E2E_ADDON="+uiAddon, "RM_E2E_FIELD=replicaCount")
 		out := &lineLog{t: t}
 		cmd.Stdout, cmd.Stderr = out, out
 		cmd.WaitDelay = 10 * time.Second
@@ -2121,6 +2195,16 @@ func TestE2E(t *testing.T) {
 		err = cmd.Run()
 		out.flush()
 		if err != nil {
+			// Show what ArgoCD says about the Application, because the browser
+			// only sees the Operation message.
+			if a := ad.app(t1 + "-" + uiAddon); a == nil {
+				t.Logf("ArgoCD has no Application %s-%s", t1, uiAddon)
+			} else {
+				st, _ := a["status"].(map[string]any)
+				ops, _ := st["operationState"].(map[string]any)
+				t.Logf("ArgoCD Application %s-%s: sync=%v health=%v conditions=%v operationState.message=%v",
+					t1, uiAddon, st["sync"], st["health"], st["conditions"], ops["message"])
+			}
 			t.Fatalf("playwright test: %v after %s. Traces: %s. Report: %s (open it with: npx playwright show-report e2e-results/report, in web/)",
 				err, time.Since(start).Round(time.Second), filepath.Join(web, "e2e-results", "traces"), filepath.Join(web, "e2e-results", "report"))
 		}
@@ -2132,14 +2216,14 @@ func TestE2E(t *testing.T) {
 		items, _ := ops["items"].([]any)
 		byUser := map[string]bool{}
 		for _, it := range items {
-			if op, _ := it.(map[string]any); op["actor"] == subject && op["instance"] == "podinfo" && op["state"] == "SUCCEEDED" {
+			if op, _ := it.(map[string]any); op["actor"] == subject && op["instance"] == uiAddon && op["state"] == "SUCCEEDED" {
 				byUser[fmt.Sprint(op["kind"])] = true
 			}
 		}
 		if !byUser["install"] || !byUser["uninstall"] {
-			t.Fatalf("succeeded podinfo Operations by %s = %v, want install and uninstall", subject, byUser)
+			t.Fatalf("succeeded %s Operations by %s = %v, want install and uninstall", uiAddon, subject, byUser)
 		}
-		waitFor(t, 3*time.Minute, "podinfo gone from "+t1, podinfoGone(k1))
+		waitFor(t, 3*time.Minute, uiAddon+" gone from "+t1, uiGone)
 
 		m, _ = c.must(202, "DELETE", clusterPath(t1)+"?mode=uninstall", nil, "If-Match", c.etag(clusterPath(t1)))
 		c.succeeds(opID(m), 10*time.Minute, "offboard uninstall of the UI cluster")
@@ -2173,4 +2257,123 @@ func TestE2E(t *testing.T) {
 			t.Fatalf("create in project default = %d, want 403", resp.StatusCode)
 		}
 	})
+}
+
+const (
+	// chartArgoCD is the ArgoCD URL inside rm-argocd, where the chart runs.
+	chartArgoCD = "http://argocd-server.argocd.svc"
+	// chartTarget1Admin is the Secret (in secretNS) that test/e2e/chart.sh
+	// makes: the admin kubeconfig of target 1 with the address it has on the
+	// kind network, which a pod can reach.
+	chartTarget1Admin = "target1-admin-internal"
+)
+
+// TestE2EChart runs the M1 flows against runtime-manager installed by the
+// Helm chart in rm-argocd, with the image, PostgreSQL in the cluster and the
+// documented Secret and values. Run it with make e2e-chart: test/e2e/chart.sh
+// installs the chart and sets the RM_E2E_* env.
+func TestE2EChart(t *testing.T) {
+	if os.Getenv("RM_E2E_SERVER") != "chart" {
+		t.Skip("RM_E2E_SERVER is not chart: make e2e-chart installs the chart in kind and runs this test")
+	}
+	env := loadEnv(t)
+	ce := map[string]string{}
+	for _, k := range []string{"RM_E2E_URL", "RM_E2E_OPS_URL", "RM_E2E_TOKEN", "RM_E2E_DATABASE_URL", "RM_E2E_NAMESPACE", "RM_E2E_RELEASE"} {
+		if ce[k] = os.Getenv(k); ce[k] == "" {
+			t.Fatalf("%s is not set: run make e2e-chart (test/e2e/chart.sh sets it)", k)
+		}
+	}
+	c := &client{t: t, url: ce["RM_E2E_URL"], token: ce["RM_E2E_TOKEN"]}
+	ad := &argo{t: t, url: env["E2E_ARGOCD_URL"], token: env["E2E_ARGOCD_ADMIN_TOKEN"]}
+	kArgo := kubeClient(t, env["E2E_ARGOCD_KUBECONFIG"])
+
+	// Review Focus 1: an install that never used the chart before.
+	ok := t.Run("TestE2EChartInstall", func(t *testing.T) {
+		chartInstalled(t, kArgo, ce)
+	})
+	// The server runs in rm-argocd, so it reaches ArgoCD by its Service and
+	// target 1 by its address on the kind network. The kubeconfig is read
+	// through the k8s-secret store in the cluster (no kubeconfig_path).
+	ep1 := env["E2E_TARGET1_ENDPOINT"]
+	m1 := &m1Flows{c: c, ad: ad, env: env, argoURL: chartArgoCD, targets: []m1Target{
+		{name: t1, server: ep1, kube: kubeClient(t, env["E2E_TARGET1_KUBECONFIG"]), spec: target1Spec(ep1, ref(chartTarget1Admin, "kubeconfig"))},
+	}}
+	ok = ok && t.Run("TestE2EOnboard", func(t *testing.T) { flowOnboard(t, m1) })
+	ok = ok && t.Run("TestE2ECapabilities", func(t *testing.T) { flowCapabilities(t, m1) })
+	ok = ok && t.Run("TestE2EUpgrade", func(t *testing.T) { flowUpgrade(t, m1) })
+	_ = ok && t.Run("TestE2EUninstallAndInstall", func(t *testing.T) { flowUninstallAndInstall(t, m1) })
+}
+
+// chartInstalled checks the install chart.sh made: the Deployment has the
+// chart's 2 replicas and every pod is Ready and never restarted, /readyz is
+// 200, the UI answers on the API port, and every migration ran once.
+func chartInstalled(t *testing.T, kube kubernetes.Interface, ce map[string]string) {
+	t.Helper()
+	ns, sel := ce["RM_E2E_NAMESPACE"], "app.kubernetes.io/name=runtime-manager,app.kubernetes.io/instance="+ce["RM_E2E_RELEASE"]
+	deps, err := kube.AppsV1().Deployments(ns).List(bg, metav1.ListOptions{LabelSelector: sel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deps.Items) != 1 || deps.Items[0].Spec.Replicas == nil || *deps.Items[0].Spec.Replicas != 2 {
+		t.Fatalf("Deployments %q in %s = %d, want 1 with 2 replicas: %v", sel, ns, len(deps.Items), deps.Items)
+	}
+	pods, err := kube.CoreV1().Pods(ns).List(bg, metav1.ListOptions{LabelSelector: sel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pods.Items) != 2 {
+		t.Fatalf("pods %q in %s = %d, want 2", sel, ns, len(pods.Items))
+	}
+	for _, p := range pods.Items {
+		ready := false
+		for _, cond := range p.Status.Conditions {
+			if cond.Type == corev1.PodReady && cond.Status == corev1.ConditionTrue {
+				ready = true
+			}
+		}
+		restarts := int32(0)
+		for _, cs := range p.Status.ContainerStatuses {
+			restarts += cs.RestartCount
+		}
+		// A restart would mean a pod failed at start, for example on the
+		// migrations the other pod was running.
+		if !ready || restarts != 0 {
+			t.Fatalf("pod %s: ready %v, restarts %d, want ready with no restart: %v", p.Name, ready, restarts, p.Status)
+		}
+	}
+
+	r, err := http.Get(ce["RM_E2E_OPS_URL"] + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != 200 {
+		t.Fatalf("/readyz = %d, want 200", r.StatusCode)
+	}
+	r, err = http.Get(ce["RM_E2E_URL"] + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	if r.StatusCode != 200 || !strings.Contains(r.Header.Get("Content-Type"), "text/html") || !bytes.Contains(page, []byte(`id="root"`)) {
+		t.Fatalf("GET / = %d %q, want the built UI: %.300s", r.StatusCode, r.Header.Get("Content-Type"), page)
+	}
+
+	files, err := filepath.Glob(filepath.Join("..", "..", "internal", "store", "migrations", "*.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("migration files: %v %v", files, err)
+	}
+	conn, err := pgx.Connect(bg, ce["RM_E2E_DATABASE_URL"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(bg)
+	var rows, versions int
+	if err := conn.QueryRow(bg, `SELECT count(*), count(DISTINCT version) FROM schema_migrations`).Scan(&rows, &versions); err != nil {
+		t.Fatal(err)
+	}
+	if rows != len(files) || versions != len(files) {
+		t.Fatalf("schema_migrations has %d rows (%d versions), want %d, one per file in internal/store/migrations", rows, versions, len(files))
+	}
 }

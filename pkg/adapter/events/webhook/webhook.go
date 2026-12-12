@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/internal/hmacsig"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/internal/safeurl"
@@ -68,6 +69,7 @@ func New(o Options) (*Sink, error) {
 	}
 	if o.Client == nil {
 		o.Client = &http.Client{
+			Transport:     rmotel.Transport(nil),
 			Timeout:       Timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}

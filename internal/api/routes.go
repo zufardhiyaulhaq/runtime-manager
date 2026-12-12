@@ -148,6 +148,9 @@ func (d *dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			r.SetPathValue(d.param, v[:i])
+			// The span name and http.route show the action too. The
+			// action is a key of the route table, never request text.
+			r.Pattern += ":" + v[i+1:]
 			h.ServeHTTP(w, r)
 			return
 		}
