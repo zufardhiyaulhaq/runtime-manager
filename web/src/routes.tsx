@@ -10,7 +10,7 @@ import Overview from '@/pages/overview'
 
 const Clusters = lazyPage(() => import('@/pages/clusters'))
 const Cluster = lazyPage(() => import('@/pages/cluster'))
-const Instance = lazyPage(() => import('@/pages/instance'))
+// One page does install, upgrade and change values.
 const Install = lazyPage(() => import('@/pages/install'))
 const Operations = lazyPage(() => import('@/pages/operations'))
 const Operation = lazyPage(() => import('@/pages/operation'))
@@ -53,7 +53,7 @@ export function AppRoutes() {
               </Need>
             }
           />
-          <Route path="clusters/:c/instances/:n" element={<Instance />} />
+          <Route path="clusters/:c/instances/:n" element={<Install />} />
           <Route path="operations" element={<Operations />} />
           <Route path="operations/:id" element={<Operation />} />
           {/* Admin pages open for every role. They show read-only to non-admins. */}

@@ -2,6 +2,9 @@
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
 
+/* The form theme of the install page ships its own class names. */
+@source '../node_modules/@rjsf/shadcn/lib/**/*.js';
+
 /* Numbers in tables and stat cards line up in columns. */
 @utility num {
   font-variant-numeric: tabular-nums;

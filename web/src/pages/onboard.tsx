@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, X } from 'lucide-react'
-import { useId, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
+import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { api } from '@/api/client'
 import type { components } from '@/api/schema'
+import { NativeSelect } from '@/components/native-select'
 import { Problem } from '@/components/problem'
 import { Button } from '@/components/ui/button'
 import {
@@ -15,7 +16,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { cn } from '@/lib/utils'
 
 type OnboardRequest = components['schemas']['OnboardRequest']
 type Inventory = components['schemas']['InventoryStatus']
@@ -44,19 +44,6 @@ function Field({
       {children(id)}
       {hint && <p className="text-muted-foreground text-xs">{hint}</p>}
     </div>
-  )
-}
-
-function NativeSelect({ className, ...props }: ComponentProps<'select'>) {
-  return (
-    <select
-      {...props}
-      className={cn(
-        'border-input bg-background h-9 w-full rounded-md border px-3 text-sm shadow-xs',
-        'focus-visible:ring-ring/50 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:outline-none',
-        className,
-      )}
-    />
   )
 }
 
