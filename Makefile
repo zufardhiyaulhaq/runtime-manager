@@ -1,4 +1,4 @@
-.PHONY: web build docker generate test vet check e2e e2e-chart e2e-down ci clean tools chart-test chart-index-test readme helm.create.releases
+.PHONY: web build docker generate test vet check e2e e2e-chart e2e-down ci clean tools chart-test chart-index-test verify-image-test readme helm.create.releases
 
 VERSION ?= dev
 
@@ -6,6 +6,7 @@ VERSION ?= dev
 TOOLS_BIN := $(CURDIR)/bin/tools
 HELM_DOCS_VERSION ?= v1.14.2
 KUBECONFORM_VERSION ?= v0.8.0
+COSIGN_VERSION ?= v2.6.6
 
 # web builds the UI into internal/ui/dist. npm runs no package scripts.
 web:
@@ -57,12 +58,14 @@ e2e-chart:
 e2e-down:
 	test/e2e/teardown.sh
 
-# tools installs helm-docs and kubeconform into bin/tools (git-ignored). The
-# helm-docs version is stamped, as in its release build, so the README footer
-# names it.
+# tools installs helm-docs, kubeconform and cosign into bin/tools
+# (git-ignored). The helm-docs version is stamped, as in its release build, so
+# the README footer names it. cosign is the version the release workflow uses
+# (scripts/verify-image.sh picks bin/tools/cosign first).
 tools:
 	GOBIN=$(TOOLS_BIN) go install -ldflags "-X main.version=$(HELM_DOCS_VERSION:v%=%)" github.com/norwoodj/helm-docs/cmd/helm-docs@$(HELM_DOCS_VERSION)
 	GOBIN=$(TOOLS_BIN) go install github.com/yannh/kubeconform/cmd/kubeconform@$(KUBECONFORM_VERSION)
+	GOBIN=$(TOOLS_BIN) go install github.com/sigstore/cosign/v2/cmd/cosign@$(COSIGN_VERSION)
 
 # readme writes charts/runtime-manager/README.md from README.md.gotmpl.
 readme:
@@ -75,6 +78,11 @@ chart-test:
 # chart-index-test tests the Helm repo guard, scripts/check-chart-index.sh.
 chart-index-test:
 	bash scripts/check-chart-index_test.sh
+
+# verify-image-test tests scripts/verify-image.sh against unsigned images in a
+# local registry:2 container. It needs docker and cosign (make tools).
+verify-image-test:
+	bash scripts/verify-image_test.sh
 
 # helm.create.releases packages both charts into charts/releases and updates
 # index.yaml. A version that is already published is never rewritten: its .tgz
