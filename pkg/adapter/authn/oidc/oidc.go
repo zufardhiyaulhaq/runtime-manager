@@ -14,7 +14,9 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
-// skew is how far the provider's clock may be ahead of ours.
+// skew is the clock difference allowed. The checks use a clock set this far
+// back, so a token up to 1 minute past its exp is still accepted. This helps
+// when the provider's clock is behind ours.
 const skew = time.Minute
 
 // signingAlgs are the asymmetric algorithms go-oidc supports. "none" and

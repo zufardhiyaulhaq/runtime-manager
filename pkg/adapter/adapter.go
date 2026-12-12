@@ -192,7 +192,9 @@ type Principal struct {
 }
 
 // Authenticator recognises a caller. ok=false means "not mine": the next
-// Authenticator in the chain is tried.
+// Authenticator in the chain is tried. An error ends the chain with a 401,
+// and the server logs the error at warn level, so an error must never hold
+// the request's credential (a token, a cookie value or a part of one).
 type Authenticator interface {
 	Name() string
 	Authenticate(r *http.Request) (p Principal, ok bool, err error)
