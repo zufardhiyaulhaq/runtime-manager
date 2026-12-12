@@ -92,23 +92,46 @@ chart-index-test:
 verify-image-test: tools-cosign
 	bash scripts/verify-image_test.sh
 
-# helm.create.releases packages both charts into charts/releases and updates
-# index.yaml. A version that is already published is never rewritten: its .tgz
-# stays as it is, and --merge keeps its index entry. Bump the chart version to
-# publish a change. Then run scripts/check-chart-index.sh.
+# helm.create.releases packages both charts and adds the new versions to
+# charts/releases. A version that is already published is never rewritten:
+# its .tgz stays as it is, and its index entry comes through byte for byte.
+#
+# `helm repo index DIR --merge FILE` builds a fresh entry (with a new created
+# time) for every .tgz in DIR, and a fresh entry wins over the one in FILE. So
+# the index is built in a temp dir that holds only the new .tgz files, and
+# --merge copies the old entries from the published index.yaml unchanged.
+# Bump the chart version to publish a change. Then run
+# scripts/check-chart-index.sh.
+#
+# The temp dir is removed at the end with `rm -r` on the mktemp path. If a step
+# fails, the recipe stops first and the dir stays in $TMPDIR.
 RELEASES_DIR := charts/releases
 RELEASES_URL ?= https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases
 helm.create.releases:
-	tmp="$$(mktemp -d)" && \
-	helm package charts/runtime-manager charts/system-namespaces -d "$$tmp" && \
-	for f in "$$tmp"/*.tgz; do \
-		[ -e "$(RELEASES_DIR)/$$(basename "$$f")" ] || cp "$$f" "$(RELEASES_DIR)/"; \
-	done
-	if [ -f $(RELEASES_DIR)/index.yaml ]; then \
-		helm repo index $(RELEASES_DIR) --url $(RELEASES_URL) --merge $(RELEASES_DIR)/index.yaml; \
+	@set -eu; \
+	tmp="$$(mktemp -d)"; \
+	mkdir "$$tmp/pkg" "$$tmp/new"; \
+	helm package charts/runtime-manager charts/system-namespaces -d "$$tmp/pkg"; \
+	for f in "$$tmp"/pkg/*.tgz; do \
+		b="$$(basename "$$f")"; \
+		if [ -e "$(RELEASES_DIR)/$$b" ]; then \
+			echo "$$b is already published; skipped. Bump the chart version to publish a change."; \
+		else \
+			cp "$$f" "$$tmp/new/"; \
+		fi; \
+	done; \
+	if [ -z "$$(ls "$$tmp/new")" ]; then \
+		echo "nothing new to publish; $(RELEASES_DIR) is unchanged"; \
 	else \
-		helm repo index $(RELEASES_DIR) --url $(RELEASES_URL); \
-	fi
+		if [ -f "$(RELEASES_DIR)/index.yaml" ]; then \
+			helm repo index "$$tmp/new" --url "$(RELEASES_URL)" --merge "$(RELEASES_DIR)/index.yaml"; \
+		else \
+			helm repo index "$$tmp/new" --url "$(RELEASES_URL)"; \
+		fi; \
+		cp "$$tmp"/new/*.tgz "$$tmp/new/index.yaml" "$(RELEASES_DIR)/"; \
+		echo "added to $(RELEASES_DIR):" "$$(cd "$$tmp/new" && echo *.tgz)"; \
+	fi; \
+	rm -r "$$tmp"
 
 ci: check build
 
