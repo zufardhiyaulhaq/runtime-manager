@@ -1,22 +1,55 @@
-import { Boxes } from 'lucide-react'
-import { readConfig } from './api/config'
+import { useEffect } from 'react'
+import { ApiError } from '@/api/errors'
+import { readConfig } from '@/api/config'
+import { useMe } from '@/api/session'
+import { ErrorBoundary } from '@/components/error-boundary'
+import { Layout } from '@/components/layout'
+import { Problem } from '@/components/problem'
+import { Skeleton } from '@/components/ui/skeleton'
+import { applyTheme } from '@/lib/theme'
+import LoginOff from '@/pages/login-off'
+import { AppRoutes } from './routes'
+
+function Splash({ children }: { children: React.ReactNode }) {
+  return <div className="flex min-h-screen items-center justify-center p-6">{children}</div>
+}
 
 export function App() {
-  const { version } = readConfig()
-  return (
-    <div className="flex min-h-screen">
-      <nav aria-label="Main" className="bg-sidebar text-sidebar-foreground w-60 border-r p-4">
-        <div className="flex items-center gap-2 font-semibold">
-          <Boxes aria-hidden="true" className="size-5" />
-          <span>runtime-manager</span>
+  const me = useMe()
+  useEffect(() => applyTheme(), [])
+
+  if (me.isPending) {
+    return (
+      <Splash>
+        <Skeleton aria-busy="true" className="h-8 w-48" />
+      </Splash>
+    )
+  }
+  if (me.error) {
+    const unauthorized = me.error instanceof ApiError && me.error.status === 401
+    if (unauthorized) {
+      // With a login, the client is already sending the browser there.
+      return readConfig().login ? (
+        <Splash>
+          <p className="text-muted-foreground text-sm">Taking you to sign in…</p>
+        </Splash>
+      ) : (
+        <LoginOff />
+      )
+    }
+    return (
+      <Splash>
+        <div className="w-full max-w-md">
+          <Problem error={me.error} onRetry={() => void me.refetch()} />
         </div>
-      </nav>
-      <div className="flex flex-1 flex-col">
-        <main className="flex-1 p-6">
-          <h1 className="text-xl font-semibold">Overview</h1>
-        </main>
-        <footer className="text-muted-foreground num border-t px-6 py-3 text-xs">{version}</footer>
-      </div>
-    </div>
+      </Splash>
+    )
+  }
+  return (
+    <Layout>
+      <ErrorBoundary>
+        <AppRoutes />
+      </ErrorBoundary>
+    </Layout>
   )
 }

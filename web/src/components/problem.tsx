@@ -1,0 +1,35 @@
+import { TriangleAlert } from 'lucide-react'
+import { ApiError } from '@/api/errors'
+import { Button } from '@/components/ui/button'
+
+// message turns an error into the text the user reads.
+export function problemMessage(error: unknown): { text: string; network: boolean } {
+  if (error instanceof ApiError) {
+    if (error.status === 403) return { text: 'Your role does not allow this.', network: false }
+    return { text: error.detail || 'Something went wrong.', network: false }
+  }
+  if (error instanceof TypeError) {
+    return { text: 'Cannot reach the server. Check your network and try again.', network: true }
+  }
+  return { text: error instanceof Error ? error.message : 'Something went wrong.', network: false }
+}
+
+export function Problem({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+  const { text, network } = problemMessage(error)
+  return (
+    <div
+      role="alert"
+      className="border-destructive/30 bg-destructive/5 flex items-start gap-3 rounded-lg border p-4 text-sm"
+    >
+      <TriangleAlert aria-hidden="true" className="text-destructive mt-0.5 size-4 shrink-0" />
+      <div className="flex-1">
+        <p>{text}</p>
+      </div>
+      {network && onRetry && (
+        <Button variant="outline" size="sm" onClick={onRetry}>
+          Retry
+        </Button>
+      )}
+    </div>
+  )
+}
