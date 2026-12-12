@@ -34,12 +34,22 @@ Known limits:
 
 ## Releasing (for maintainers)
 
-The release workflow runs when a `vX.Y.Z` tag is pushed. It builds and signs the image, then runs an acceptance install, and then it makes the GitHub Release.
+The release PR adds chart `X.Y.Z` to `charts/releases` on `main`, and GitHub Pages serves it. Then a `vX.Y.Z` tag starts the release workflow. Its `image` job builds and signs the image. Its `acceptance` job installs the published chart with that image in kind. The workflow does not make the GitHub Release. Make it by hand after both jobs pass.
 
-If a release run fails after the image was pushed:
+Once chart `X.Y.Z` is in the Helm index on GitHub Pages, it never changes. If a release run fails:
 
-1. Delete that image version from the GHCR package `runtime-manager`.
-2. Fix the cause, and tag again.
+- A bug in the chart needs a new version, `X.Y.(Z+1)`, with its own release PR and tag.
+- Only a cause outside the chart (the image build, the workflow, a test outside the chart) may reuse `X.Y.Z`. Then:
+  1. Delete that image version from the GHCR package `runtime-manager`, if it was pushed.
+  2. Fix the cause on `main`.
+  3. Delete the git tag and create it again on the fixed commit:
+
+     ```console
+     git push origin :refs/tags/vX.Y.Z
+     git tag -d vX.Y.Z
+     git tag vX.Y.Z <fixed-commit>
+     git push origin vX.Y.Z
+     ```
 
 Do not re-tag with the image still in GHCR: the signature of the first push would stay with the old digest.
 
