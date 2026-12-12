@@ -65,13 +65,14 @@ const columns: Column<Operation>[] = [
     cell: (o) => o.message,
     className: 'max-w-sm break-words whitespace-normal',
   },
-  { id: 'created', header: 'Started', cell: (o) => <RelativeTime at={o.created_at} /> },
+  { id: 'created', header: 'Created', cell: (o) => <RelativeTime at={o.created_at} /> },
 ]
 
 export default function Operations() {
   const [params, setParams] = useSearchParams()
   const cluster = params.get('cluster') ?? ''
-  const state = params.get('state') ?? ''
+  const rawState = params.get('state') ?? ''
+  const state = (STATES as readonly string[]).includes(rawState) ? rawState : ''
   const list = useCursorList<Operation>('/v1/operations', {
     limit: 50,
     cluster: cluster || undefined,

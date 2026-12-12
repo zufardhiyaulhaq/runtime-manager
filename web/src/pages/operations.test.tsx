@@ -69,6 +69,21 @@ describe('Operations list', () => {
     expect(screen.getByLabelText('State')).toHaveValue('FAILED')
   })
 
+  it('ignores an unknown state in the URL', async () => {
+    const seen: URLSearchParams[] = []
+    server.use(
+      http.get('/v1/operations', ({ request }) => {
+        seen.push(new URL(request.url).searchParams)
+        return HttpResponse.json({ items: [op('op-1')] })
+      }),
+    )
+    show('/operations?state=bogus')
+    await screen.findByRole('link', { name: 'install' })
+    expect(seen[0].has('state')).toBe(false)
+    expect(screen.getByLabelText('State')).toHaveValue('')
+    expect(screen.getByRole('columnheader', { name: 'Created' })).toBeInTheDocument()
+  })
+
   it('puts a changed filter in the URL and asks the server again', async () => {
     const seen: URLSearchParams[] = []
     server.use(
