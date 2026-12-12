@@ -96,3 +96,25 @@ func TestSessionsGaugeResetsWhenLeadingEnds(t *testing.T) {
 		t.Errorf("sessions_active after leading ended = %v, want 0", g)
 	}
 }
+
+// TestSessionIdleDefaultsTo2h: with Sessions set and SessionIdle 0, the
+// leader uses 2 h, so the purge does not delete every session.
+func TestSessionIdleDefaultsTo2h(t *testing.T) {
+	e := newEnv(t, config.Reconcile{Interval: time.Hour})
+	st := e.store
+	if err := st.CreateSession(bg, []byte("live-1"), "user:a@example.com", nil, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, st, `INSERT INTO sessions (id_hash, subject, last_seen_at, expires_at) VALUES ('idle', 'user:b', now() - interval '3 hours', now() + interval '1 hour')`)
+	storetest.Exec(t, st, `INSERT INTO login_states (state_hash, nonce, verifier, return_to, expires_at) VALUES ('old', 'n', 'v', '/', now() - interval '1 minute')`)
+	e.deps.Sessions = st // SessionIdle stays 0
+	e.deps.SessionsCountInterval = 20 * time.Millisecond
+	e.start()
+	// The purge deletes sessions and login states in one transaction, so
+	// once the expired login state is gone the sessions are purged too.
+	waitFor(t, 5*time.Second, "the first purge", func() bool { return count(t, st, "login_states") == 0 })
+	if n := count(t, st, "sessions"); n != 1 {
+		t.Errorf("sessions after the purge = %d, want 1 (the live one)", n)
+	}
+	waitFor(t, 5*time.Second, "1 active session", func() bool { return testutil.ToFloat64(e.deps.Metrics.SessionsActive) == 1 })
+}

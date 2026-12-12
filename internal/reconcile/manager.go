@@ -64,7 +64,9 @@ type Deps struct {
 	// the live ones (seen within SessionIdle) into the sessions_active
 	// gauge every SessionsCountInterval (0 means 1 minute), and deletes the
 	// expired sessions and login states every SessionsPurgeInterval (0
-	// means 1 hour). Both run once at the start too.
+	// means 1 hour). Both run once at the start too. SessionIdle must be
+	// the idle timeout of the login; 0 means 2 hours (the login's default),
+	// because with 0 the purge would delete every session.
 	Sessions              SessionStore
 	SessionIdle           time.Duration
 	SessionsCountInterval time.Duration
@@ -133,6 +135,9 @@ func New(d Deps) *Manager {
 	}
 	if d.CatalogMinGap <= 0 {
 		d.CatalogMinGap = 10 * time.Second
+	}
+	if d.Sessions != nil && d.SessionIdle <= 0 {
+		d.SessionIdle = 2 * time.Hour
 	}
 	if d.SessionsCountInterval <= 0 {
 		d.SessionsCountInterval = time.Minute
