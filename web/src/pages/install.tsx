@@ -35,9 +35,16 @@ type Preview = components['schemas']['Preview']
 type InstancePut = components['schemas']['InstancePut']
 
 const NAME_PATTERN = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/
-const HIDDEN = new Set(['blocked', 'missing'])
+// The server takes a write only on these versions, for a new instance and
+// for an existing one.
+const INSTALLABLE = new Set(['available', 'default'])
 const EMPTY: Values = {}
 const MAX_PAGES = 20
+// The base waits this long after the last key press in the name box.
+const NAME_WAIT_MS = 400
+
+const validName = (n: string) => n.length <= 63 && NAME_PATTERN.test(n)
+const installable = (v: AddonVersion) => INSTALLABLE.has(v.status ?? 'available')
 
 const opHref = (id: string) => `/operations/${encodeURIComponent(id)}`
 
@@ -226,6 +233,7 @@ function Field({
 }
 
 // VersionPicker shows each version with its status badge (D14).
+// A version the server refuses (only the current one is shown) cannot be picked.
 function VersionPicker({
   versions,
   value,
@@ -259,6 +267,7 @@ function VersionPicker({
               name={group}
               value={v.version}
               checked={value === v.version}
+              disabled={!installable(v)}
               onChange={() => onChange(v.version)}
             />
             <span className="font-mono">{v.version}</span>
@@ -273,9 +282,9 @@ function VersionPicker({
   )
 }
 
-// shownVersions hides blocked and missing versions, except the one in use.
+// shownVersions hides the versions the server refuses, except the one in use.
 function shownVersions(all: AddonVersion[], current?: string): AddonVersion[] {
-  const out = all.filter((v) => !HIDDEN.has(v.status ?? '') || v.version === current)
+  const out = all.filter((v) => installable(v) || v.version === current)
   if (current && !out.some((v) => v.version === current)) {
     out.unshift({ version: current, status: 'missing' } as AddonVersion)
   }
@@ -364,6 +373,11 @@ function Editor({
   const [addonName, setAddonName] = useState(instance?.addon ?? draft?.addon ?? '')
   const [version, setVersion] = useState(draft?.version ?? instance?.version ?? '')
   const [name, setName] = useState<string | null>(draft?.name ?? null)
+  // baseTyped is the typed name the base uses: the last valid one, after
+  // the user stops typing.
+  const [baseTyped, setBaseTyped] = useState<string | null>(() =>
+    draft?.name && validName(draft.name) ? draft.name : null,
+  )
   const [freeform, setFreeform] = useState(draft?.freeform ?? '')
   const [dirty, setDirty] = useState(false)
   const [nothing, setNothing] = useState(false)
@@ -418,14 +432,30 @@ function Editor({
     () => shownVersions(versionsQ.data ?? [], instance?.version),
     [versionsQ.data, instance?.version],
   )
-  const chosen = versions.find((v) => v.version === version) ?? defaultVersion(versions)
+  const choices = useMemo(() => versions.filter(installable), [versions])
+  // current is the version the instance runs now. If the server refuses it,
+  // the editor starts on the default version instead.
+  const current = versions.find((v) => v.version === instance?.version)
+  const stuck = current !== undefined && !installable(current)
+  const chosen = canWrite
+    ? (choices.find((v) => v.version === version) ?? defaultVersion(choices))
+    : current
   const chosenVersion = chosen?.version ?? ''
-  const schema: unknown = chosen?.values_schema
+  // shownVersion gives the schema for the values on the page.
+  const shownVersion = chosen ?? current
+  const schema: unknown = shownVersion?.values_schema
   const namespace = instance ? (instance.namespace ?? '') : (addon?.target_namespace ?? '')
   const target = instanceName ?? name ?? addonName
-  // The base does not depend on the name, so it uses a fixed one: a new
-  // name on each key press must not load the base again.
-  const baseName = instanceName ?? addonName
+
+  // The server reads the row with the instance name, so the base must use
+  // the name the user typed: another instance may have the addon name. Wait
+  // until the user stops typing, and skip names the server would refuse.
+  useEffect(() => {
+    if (name === baseTyped || (name !== null && !validName(name))) return
+    const t = setTimeout(() => setBaseTyped(name), NAME_WAIT_MS)
+    return () => clearTimeout(t)
+  }, [name, baseTyped])
+  const baseName = instanceName ?? baseTyped ?? addonName
 
   // The base is what the catalog gives this cluster: a preview with no values (D10).
   const baseQ = useQuery({
@@ -452,7 +482,12 @@ function Editor({
     setFallbackText(null)
   }
 
-  const shown = canWrite ? formData : existingValues
+  // The form is ready once a base came. Until then an existing instance
+  // shows its values read-only when no base can come: the base failed, or no
+  // version takes changes.
+  const editing = canWrite && formData !== null
+  const readOnly = existing && (!canWrite || (formData === null && (baseQ.isError || !chosen)))
+  const shown = editing ? formData : readOnly ? existingValues : null
   const usable = hasSchema(schema)
   const problem = useMemo(() => (hasSchema(schema) ? formProblem(schema) : ''), [schema])
   const fallback = !usable || problem !== '' || broken === formGen
@@ -593,7 +628,7 @@ function Editor({
   if (!existing && addons.isPending) return <Skeleton aria-busy="true" className="h-40" />
 
   const nameShown = name ?? addonName
-  const nameBad = nameShown !== '' && (nameShown.length > 63 || !NAME_PATTERN.test(nameShown))
+  const nameBad = nameShown !== '' && !validName(nameShown)
   const busy = put.isPending || preview.isPending
   // The instance changed after the edits began (a draft made on an older rv).
   const changed = existing && etag !== undefined && seenEtag !== etag
@@ -682,18 +717,21 @@ function Editor({
                 </dd>
               </dl>
             ))}
-          {canWrite && chosen?.status === 'deprecated' && (
+          {canWrite && versionsQ.data && (stuck || choices.length === 0) && (
             <p
               role="status"
               className="self-start rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-600/25 ring-inset dark:bg-amber-500/10 dark:text-amber-200"
             >
-              This version is deprecated. Pick a newer one if you can.
+              {stuck && instance?.version ? `Version ${instance.version} takes no changes. ` : ''}
+              {choices.length > 0
+                ? 'Pick a version to change values.'
+                : 'No version of this addon takes changes now.'}
             </p>
           )}
         </div>
       )}
 
-      {chosen && (
+      {shownVersion && (
         <section aria-labelledby={valuesTitle} className="flex flex-col gap-4">
           <h2 id={valuesTitle} className="text-lg font-semibold">
             Values
@@ -715,7 +753,7 @@ function Editor({
                   value={fallbackText ?? toYaml(shown)}
                   error={fallbackError}
                   onChange={changeFallback}
-                  disabled={!canWrite}
+                  disabled={!editing}
                 />
               </>
             ) : (
@@ -725,7 +763,7 @@ function Editor({
                 value={shown}
                 onChange={changeValues}
                 onBroken={() => setBroken(formGen)}
-                disabled={!canWrite}
+                disabled={!editing}
               />
             ))}
 

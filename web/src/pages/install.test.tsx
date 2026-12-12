@@ -85,7 +85,7 @@ type Opts = {
   versions?: unknown[]
   instance?: Record<string, unknown>
   put?: () => Response
-  preview?: (body: Body) => Response | undefined
+  preview?: (body: Body, name: string) => Response | undefined
 }
 
 function merged(base: Record<string, unknown>, values: Record<string, unknown>) {
@@ -97,17 +97,26 @@ function merged(base: Record<string, unknown>, values: Record<string, unknown>) 
   return out
 }
 
+// refuse answers like the server: a write needs an available or default
+// version, for a new instance and for an existing one.
+function refuse(list: unknown[], body: Body): Response | undefined {
+  const v = (list as { version: string; status: string }[]).find((x) => x.version === body.version)
+  if (v?.status === 'available' || v?.status === 'default') return undefined
+  const detail = `version ${body.version} of ${body.addon} is ${v?.status ?? 'missing'}; it takes no new installs`
+  return HttpResponse.json({ title: 'x', status: 422, detail }, { status: 422 })
+}
+
 function mock(o: Opts = {}) {
   const previews: Body[] = []
+  const previewNames: string[] = []
   const puts: Put[] = []
+  const list = o.versions ?? VERSIONS
   server.use(
     http.get('/v1/addons', () =>
       HttpResponse.json({ items: [addon('podinfo'), addon('demo', true)], next_cursor: '' }),
     ),
     http.get('/v1/addons/:a', ({ params }) => HttpResponse.json(addon(String(params.a)))),
-    http.get('/v1/addons/:a/versions', () =>
-      HttpResponse.json({ items: o.versions ?? VERSIONS, next_cursor: '' }),
-    ),
+    http.get('/v1/addons/:a/versions', () => HttpResponse.json({ items: list, next_cursor: '' })),
     http.get('/v1/clusters/c1/instances/podinfo', () =>
       HttpResponse.json(o.instance ?? instance, { headers: { ETag: '"5"' } }),
     ),
@@ -115,10 +124,13 @@ function mock(o: Opts = {}) {
     http.get('/v1/clusters/c1/instances/:n', () =>
       HttpResponse.json({ title: 'x', status: 404, detail: 'not found' }, { status: 404 }),
     ),
-    http.post('/v1/clusters/c1/instances/:n\\:preview', async ({ request }) => {
+    http.post('/v1/clusters/c1/instances/:n\\:preview', async ({ request, params }) => {
       const body = (await request.json()) as Body
       previews.push(body)
-      const custom = o.preview?.(body)
+      previewNames.push(String(params.n))
+      const refused = refuse(list, body)
+      if (refused) return refused
+      const custom = o.preview?.(body, String(params.n))
       if (custom) return custom
       const base = body.version === '1.2.0' ? NEW_BASE : BASE
       const values = body.values ?? {}
@@ -133,11 +145,14 @@ function mock(o: Opts = {}) {
       })
     }),
     http.put('/v1/clusters/c1/instances/:n', async ({ request }) => {
+      const body = (await request.json()) as Body
       puts.push({
         url: new URL(request.url).pathname,
         ifMatch: request.headers.get('If-Match'),
-        body: (await request.json()) as Body,
+        body,
       })
+      const refused = refuse(list, body)
+      if (refused) return refused
       if (o.put) return o.put()
       return HttpResponse.json(
         { instance, operation: { id: 'op-9', state: 'RUNNING', kind: 'install' } },
@@ -145,7 +160,7 @@ function mock(o: Opts = {}) {
       )
     }),
   )
-  return { previews, puts }
+  return { previews, previewNames, puts }
 }
 
 function OperationPage() {
@@ -184,7 +199,7 @@ async function setReplicas(user: ReturnType<typeof userEvent.setup>, value: stri
 
 describe('Install a new addon', () => {
   it('picks the addon, then the version, with badges', async () => {
-    show(['operator'])
+    const { previews } = show(['operator'])
     const user = userEvent.setup()
     expect(await screen.findByRole('heading', { name: 'Install' })).toBeInTheDocument()
     await pickAddon(user)
@@ -193,14 +208,24 @@ describe('Install a new addon', () => {
     expect(within(versions).getByRole('radio', { name: /^1\.1\.0/ })).toBeChecked()
     expect(within(versions).getByRole('radio', { name: /^1\.2\.0/ })).not.toBeChecked()
     expect(within(versions).getByText('Default')).toBeInTheDocument()
-    expect(within(versions).getByText('Deprecated')).toBeInTheDocument()
-    expect(within(versions).queryByRole('radio', { name: /^0\.9\.0/ })).not.toBeInTheDocument()
-    expect(within(versions).queryByRole('radio', { name: /^0\.8\.0/ })).not.toBeInTheDocument()
-    expect(screen.queryByText(/This version is deprecated/)).not.toBeInTheDocument()
-
-    await user.click(within(versions).getByRole('radio', { name: /^1\.0\.0/ }))
-    expect(await screen.findByText(/This version is deprecated/)).toBeInTheDocument()
     expect(screen.getByLabelText('Name')).toHaveValue('podinfo')
+    expect(await screen.findByLabelText('Replicas')).toHaveValue(1)
+    expect(previews.every((p) => p.version === '1.1.0')).toBe(true)
+  })
+
+  it('offers only the versions the server takes for a new install', async () => {
+    show(['operator'])
+    const user = userEvent.setup()
+    await pickAddon(user)
+    const versions = await screen.findByRole('radiogroup', { name: 'Version' })
+    expect(
+      within(versions)
+        .getAllByRole('radio')
+        .map((r) => r.getAttribute('value')),
+    ).toEqual(['1.2.0', '1.1.0'])
+    expect(within(versions).queryByText('Deprecated')).not.toBeInTheDocument()
+    expect(within(versions).queryByText('Blocked')).not.toBeInTheDocument()
+    expect(within(versions).queryByText('Missing')).not.toBeInTheDocument()
   })
 
   it('gets the base from :preview with empty values, again when the version changes', async () => {
@@ -321,6 +346,73 @@ describe('Install a new addon', () => {
     await user.click(screen.getByRole('button', { name: 'Install' }))
     expect(await screen.findByText('operation op-9')).toBeInTheDocument()
     expect(puts[0]?.url).toBe('/v1/clusters/c1/instances/podinfo-two')
+  })
+
+  it('gets the base under the typed name when an instance has the addon name', async () => {
+    const { previewNames, puts } = show(['operator'], '/clusters/c1/install', {
+      preview: (_body, name) =>
+        name === 'podinfo'
+          ? HttpResponse.json(
+              { title: 'x', status: 409, detail: 'instance podinfo is IMPORTED; adopt first' },
+              { status: 409 },
+            )
+          : undefined,
+    })
+    const user = userEvent.setup()
+    await pickAddon(user)
+    expect(await screen.findByText('instance podinfo is IMPORTED; adopt first')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Replicas')).not.toBeInTheDocument()
+
+    const name = screen.getByLabelText('Name')
+    await user.clear(name)
+    await user.type(name, 'podinfo-two')
+    expect(await screen.findByLabelText('Replicas', {}, { timeout: 2000 })).toHaveValue(1)
+    expect(screen.queryByText(/adopt first/)).not.toBeInTheDocument()
+    // One base per settled name, not one per key press.
+    expect(previewNames).toEqual(['podinfo', 'podinfo-two'])
+
+    await setReplicas(user, '3')
+    await user.click(screen.getByRole('button', { name: 'Install' }))
+    expect(await screen.findByText('operation op-9')).toBeInTheDocument()
+    expect(puts[0]?.url).toBe('/v1/clusters/c1/instances/podinfo-two')
+    expect(puts[0]?.body.values).toEqual({ replicas: 3 })
+  })
+
+  it('shows the conflict of the typed name, and gets no base for a bad name', async () => {
+    const { previewNames } = show(['operator'], '/clusters/c1/install', {
+      preview: (_body, name) =>
+        name === 'taken'
+          ? HttpResponse.json(
+              {
+                title: 'x',
+                status: 409,
+                detail: 'instance taken runs addon demo in namespace demo; uninstall first',
+              },
+              { status: 409 },
+            )
+          : undefined,
+    })
+    const user = userEvent.setup()
+    await pickAddon(user)
+    await screen.findByLabelText('Replicas')
+
+    const name = screen.getByLabelText('Name')
+    await user.clear(name)
+    await user.type(name, 'Bad_Name')
+    await new Promise((r) => setTimeout(r, 600))
+    expect(previewNames).toEqual(['podinfo'])
+
+    await user.clear(name)
+    await user.type(name, 'taken')
+    expect(
+      await screen.findByText(
+        'instance taken runs addon demo in namespace demo; uninstall first',
+        {},
+        { timeout: 2000 },
+      ),
+    ).toBeInTheDocument()
+    expect(previewNames).toEqual(['podinfo', 'taken'])
+    expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled()
   })
 
   it('goes to the waiting Operation on a 202', async () => {
@@ -485,13 +577,69 @@ describe('Update an existing instance', () => {
   })
 
   it('shows a blocked version only as the current one', async () => {
-    show(['operator'], route, { instance: { ...instance, version: '0.9.0' } })
+    const { previews } = show(['operator'], route, { instance: { ...instance, version: '0.9.0' } })
     const versions = await screen.findByRole('radiogroup', { name: 'Version' })
     const current = await within(versions).findByRole('radio', { name: /^0\.9\.0/ })
-    expect(current).toBeChecked()
+    expect(current).not.toBeChecked()
+    expect(current).toBeDisabled()
     expect(within(versions).getByText('Current')).toBeInTheDocument()
     expect(within(versions).getByText('Blocked')).toBeInTheDocument()
     expect(within(versions).queryByRole('radio', { name: /^0\.8\.0/ })).not.toBeInTheDocument()
+    expect(within(versions).queryByRole('radio', { name: /^1\.0\.0/ })).not.toBeInTheDocument()
+    expect(within(versions).getByRole('radio', { name: /^1\.1\.0/ })).toBeChecked()
+    expect(
+      screen.getByText('Version 0.9.0 takes no changes. Pick a version to change values.'),
+    ).toBeInTheDocument()
+    expect(await screen.findByLabelText('Replicas')).toHaveValue(1)
+    expect(previews.every((p) => p.version === '1.1.0')).toBe(true)
+  })
+
+  it('moves an instance on a deprecated version to the default when it changes', async () => {
+    const { puts, previews } = show(['operator'], route, {
+      instance: { ...instance, version: '1.0.0', values: { replicas: 3 } },
+    })
+    const versions = await screen.findByRole('radiogroup', { name: 'Version' })
+    const current = within(versions).getByRole('radio', { name: /^1\.0\.0/ })
+    expect(current).toBeDisabled()
+    expect(current.closest('label')).toHaveTextContent('Current')
+    expect(within(versions).getByText('Deprecated')).toBeInTheDocument()
+    expect(within(versions).getByRole('radio', { name: /^1\.1\.0/ })).toBeChecked()
+    expect(
+      screen.getByText('Version 1.0.0 takes no changes. Pick a version to change values.'),
+    ).toBeInTheDocument()
+
+    const user = userEvent.setup()
+    const replicas = await screen.findByLabelText('Replicas')
+    expect(replicas).toHaveValue(3)
+    expect(replicas).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    expect(await screen.findByText('operation op-9')).toBeInTheDocument()
+    expect(previews.some((p) => p.version === '1.0.0')).toBe(false)
+    expect(puts[0]?.ifMatch).toBe('"5"')
+    expect(puts[0]?.body).toEqual({
+      addon: 'podinfo',
+      version: '1.1.0',
+      namespace: 'podinfo',
+      values: { replicas: 3 },
+    })
+  })
+
+  it('shows the instance values read-only when the base fails', async () => {
+    show(['operator'], route, {
+      instance: { ...instance, values: { replicas: 4 } },
+      preview: (body) =>
+        body.values && Object.keys(body.values).length === 0
+          ? HttpResponse.json(
+              { title: 'x', status: 422, detail: 'overlay prod: bad selector' },
+              { status: 422 },
+            )
+          : undefined,
+    })
+    expect(await screen.findByText('overlay prod: bad selector')).toBeInTheDocument()
+    const replicas = await screen.findByLabelText('Replicas')
+    expect(replicas).toHaveValue(4)
+    expect(replicas).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled()
   })
 
   it('upgrades with If-Match and keeps the pinned value', async () => {
