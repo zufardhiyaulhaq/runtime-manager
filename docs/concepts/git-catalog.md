@@ -1,0 +1,82 @@
+# Git catalog
+
+The catalog of addons, versions and overlays can live in git instead of in API calls. runtime-manager reads it and writes it to the database. Git changes are not gated, like API catalog changes.
+
+```yaml
+catalog_sources:
+  - name: platform
+    type: git
+    url: https://git.example.com/platform/catalog.git
+    branch: main            # default main
+    path: catalog           # the folder in the repository; default "" (the root)
+    token_env: CATALOG_TOKEN  # optional; sent as the basic-auth password
+    interval: 5m            # default 5m
+```
+
+A source name is a DNS label and is used once; `builtin`, `inline` and `api` are reserved. `url` is `https://` or `file://`. `file://` is for tests and local use: it runs the `git` binary, so git must be installed (the container image has no git). A private build can add its own source with `server.WithCatalogSource`; a config entry uses it by putting the source's `Name()` in `type`.
+
+## Layout
+
+```
+<path>/addons/<addon>/addon.yaml
+<path>/addons/<addon>/versions/<version>.yaml
+<path>/addons/<addon>/overlays/<overlay>.yaml
+```
+
+Each file is the body of the matching API call in YAML: `POST /v1/addons`, `POST /v1/addons/{a}/versions` and `POST /v1/addons/{a}/overlays`. The name comes from the path. A `name` (or `version`) field may be left out; when it is there, it must match the path.
+
+```yaml
+# addons/ingress/addon.yaml
+target_namespace: ingress
+category: networking
+---
+# addons/ingress/versions/4.11.0.yaml
+artifact: {repo_url: https://charts.example.com, chart: ingress, target_revision: 4.11.0}
+status: default
+default_values: {replicas: 2}
+---
+# addons/ingress/overlays/prod.yaml
+selector: env=prod
+priority: 10
+values: {replicas: 3}
+```
+
+(The `---` lines only split the example; each file holds one document.)
+
+A version may use status `available`, `default`, `deprecated` or `blocked`. `missing` is set only by runtime-manager. Files outside `addons/<addon>/` are ignored.
+
+## How a sync applies the files
+
+Each addon is applied on its own, all or nothing:
+
+- **A broken addon folder** keeps its last good state, and its error shows in `errors` of the source status. A broken folder has any of: bad YAML, a YAML anchor or alias (`&x`, `*x`), an unknown field, an unknown file (for example `notes.txt` or `x.yml`), a name that does not match the path, status `missing`, 2 default versions, no `addon.yaml`, or a value the API would refuse with `422`. The other addons still apply.
+- **An addon that the API or another configured source owns** is skipped, and its error says `owned by <owner>`.
+- **An addon of a source that is no longer in the config** (you removed or renamed the source) is taken over: its source, and the source of its overlays, become this source. The audit row of the sync names it under `taken_over`, with the old owner. So renaming a source in the config moves its addons to the new name on the first sync.
+- **Present files** are written when they differ from the database. A file that did not change is not written again, so its ETag stays.
+- **A version that is gone from git** becomes `missing`. Its row stays, so running instances keep working and render as before. A `missing` version takes no new installs. When the file comes back, the version gets its status from the file again.
+- **An overlay that is gone from git** is deleted.
+- **An addon folder that is gone from git** keeps its addon row and its overlays; all its versions become `missing`.
+
+A sync never changes an instance row and never uninstalls anything. But an overlay is part of the values of every running Application it matches: changing or removing an overlay file changes the values of those Applications at their next render. A removed addon folder keeps its overlays, so its running Applications keep their values. Each sync that changed rows writes one audit row (actor `catalog:<source>`, action `sync`, object `catalog_source/<source>`, with the revision and the changed addons) and one `catalog.synced` event.
+
+An addon that a configured source owns can only change in git. The API answers `PATCH` or `DELETE` on the addon, and any write to its versions or overlays, with `409`: `addon <a> is owned by catalog source <s>; change it in git`. 2 deletes are allowed, to clean up what git removed:
+
+- `DELETE` of a version whose status is `missing`.
+- `DELETE` of the addon when all its versions are `missing` (for example, its folder is gone from git) or it has no versions. Its versions and overlays go with it.
+
+Both still answer `409` while an instance uses what they would delete.
+
+An addon of a source that is no longer in the config is released: the API may change it. The first API write to it (to the addon, a version or an overlay) makes `api` its source, and the source of its overlays, in the same transaction. From then on it is an API addon, and a source that later holds the same addon folder skips it.
+
+## When it syncs
+
+The leader syncs each source when it starts to lead, then every `interval`. The first sync after it starts to lead reads the whole source, so a change of the source config (a new `path`, or a `url` of a mirror with the same commits) or of the file rules after an upgrade is applied at once, not only at the next commit. Rows that did not change are not written. Later syncs ask only for what changed since the last revision. To sync sooner, point a git webhook at:
+
+```
+POST https://<runtime-manager>/v1/catalog-sources/<source>:sync
+```
+
+It needs no token and ignores the body: the content always comes from git. It answers `202`, or `404` for an unknown source. The leader runs at most one sync of a source every 10 seconds; calls in between merge into one sync at the end of the 10 seconds.
+
+A failed fetch changes no catalog row. An empty or missing catalog folder (or branch) is a failed fetch too, and so is a folder that has files but no `addons/<addon>/` folder (error `no addons/<addon>/ folder under the source path`). So a wrong `path`, or a commit that moves the folder, cannot mark the whole catalog `missing` or delete its overlays: the last good state stays. `GET /v1/catalog-sources` shows each source with `type`, `revision` (the last one applied), `last_attempt_at`, `last_success_at`, `error` (empty after a good sync) and `errors` (per addon). A failed fetch keeps `errors` from the last good sync. A `catalog.sync_failed` event is written when the error or the addon errors change and something fails, not on every attempt.
+

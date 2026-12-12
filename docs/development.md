@@ -1,0 +1,18 @@
+# Develop the UI
+
+The UI is in `web/` (React, Vite, TypeScript). It needs Node 24 (`web/.node-version`). npm never runs package scripts here: use `npm ci --ignore-scripts`.
+
+1. Run the server on `:8080` with `external_url: http://localhost:5173` and `auth.oidc`, so the login returns to Vite. Add `http://localhost:5173/auth/callback` as a redirect URI at the provider.
+2. In `web/`, run `npm ci --ignore-scripts`, then `npm run dev`. Vite serves the UI on `http://localhost:5173` and sends `/v1` and `/auth` to `http://localhost:8080`.
+
+Other commands:
+
+| Command | What it does |
+|---|---|
+| `make web` | Builds the UI into `internal/ui/dist` (git ignored). |
+| `make build` | `make web`, then `go build -tags ui`: one binary with the UI in it. |
+| `npm test` (in `web/`) | The unit tests (Vitest). |
+| `npm run lint` (in `web/`) | ESLint, the Prettier check and `tsc`. |
+| `npm run gen:api` (in `web/`) | Makes `web/src/api/schema.d.ts` from `api/openapi.yaml`. `make generate` runs it, and CI fails when the file is not up to date. |
+| `make e2e` | The kind e2e. It builds the UI and runs a browser test (Playwright, Chromium, with an axe check) as the subtest `TestE2EUI`. Set `RM_E2E_SKIP_UI=1` to skip only that subtest. On a failure, the traces and the report are in `web/e2e-results/`. |
+
