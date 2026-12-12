@@ -7,7 +7,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Problem } from '@/components/problem'
 
 // MutationError shows why a write failed. A 412 means the object changed.
-function MutationError({ error }: { error: unknown }) {
+export function MutationError({ error }: { error: unknown }) {
   if (error instanceof ApiError && error.status === 412) {
     return (
       <p role="alert" className="text-destructive text-sm">
