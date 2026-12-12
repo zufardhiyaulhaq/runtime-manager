@@ -102,19 +102,27 @@ else
       tries=${RM_E2E_CHART_WAIT_TRIES:-60}
       pause=${RM_E2E_CHART_WAIT_SLEEP:-10}
       found=""
+      # The stderr of the helm command that failed last. It is printed if
+      # every try fails, so the log shows a 404, a network error or a
+      # missing version.
+      err="$WORK/helm/poll.err"
       # repo add --force-update reads index.yaml again on every try. It
       # fails while the repo is not served yet (404, host not reachable),
       # which is what a new release looks like at first.
       for i in $(seq "$tries"); do
-        if helm repo add rm-e2e "$CHART" --force-update >/dev/null 2>&1 \
-          && helm show chart rm-e2e/runtime-manager --version "$CHART_VERSION" >/dev/null 2>&1; then
+        if helm repo add rm-e2e "$CHART" --force-update >/dev/null 2>"$err" \
+          && helm show chart rm-e2e/runtime-manager --version "$CHART_VERSION" >/dev/null 2>"$err"; then
           found=1
           break
         fi
         echo "waiting for runtime-manager $CHART_VERSION in $CHART/index.yaml (try $i of $tries)"
         if [ "$i" -lt "$tries" ]; then sleep "$pause"; fi
       done
-      [ -n "$found" ] || { echo "runtime-manager $CHART_VERSION is not in $CHART/index.yaml after $tries tries, $pause s apart" >&2; exit 1; }
+      if [ -z "$found" ]; then
+        echo "runtime-manager $CHART_VERSION is not in $CHART/index.yaml after $tries tries, $pause s apart. The last helm error:" >&2
+        sed 's/^/  /' "$err" >&2
+        exit 1
+      fi
       CHART=rm-e2e/runtime-manager
       ;;
     */*) helm repo update "${CHART%%/*}" >/dev/null ;;
