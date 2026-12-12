@@ -84,6 +84,7 @@ var routes = []route{
 	// A git webhook calls it with no token. The handler only sends one
 	// NOTIFY for a configured source and reads no body.
 	{"POST", "/v1/catalog-sources/{s}:sync", "syncCatalogSource", ActionAnonymous},
+	{"GET", "/v1/summary", "getSummary", read},
 	{"GET", "/v1/me", "getMe", ActionSelf},
 	// The browser login. Login and callback come before any login; the
 	// callback checks the state cookie itself. Logout is self, so a cookie

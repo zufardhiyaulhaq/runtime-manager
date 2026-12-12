@@ -104,6 +104,7 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"listCatalogSources":   s.listCatalogSources,
 		"syncCatalogSource":    s.syncCatalogSource,
 		"getMe":                s.getMe,
+		"getSummary":           s.getSummary,
 		"authLogin":            s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.Start }),
 		"authCallback":         s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.Callback }),
 		"authLogout":           s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.Logout }),

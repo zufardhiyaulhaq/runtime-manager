@@ -770,6 +770,22 @@ paths:
         "202": {description: The sync is asked for}
         "404": {$ref: '#/components/responses/Problem'}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/summary:
+    get:
+      operationId: getSummary
+      tags: [summary]
+      description: >-
+        Counts for the overview page. clusters counts every cluster by state (OFFBOARDED too). instances counts
+        every instance, on any cluster and in any state, by health; an empty health counts as "unknown".
+        operations counts the Operations in state RUNNING and WAITING_APPROVAL, and the FAILED ones that
+        finished in the last 24 hours (database clock). Both maps are {} when there is nothing to count.
+      responses:
+        "200":
+          description: The counts
+          headers:
+            Cache-Control: {description: Always no-store, schema: {type: string}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/Summary'}}}
+        default: {$ref: '#/components/responses/Problem'}
   /v1/me:
     get:
       operationId: getMe
@@ -991,6 +1007,27 @@ components:
         groups: {type: array, items: {type: string}}
         roles: {type: array, items: {type: string, enum: [viewer, operator, admin]}}
         csrf_token: {type: [string, "null"]}
+    Summary:
+      type: object
+      required: [clusters, instances, operations]
+      additionalProperties: false
+      properties:
+        clusters:
+          type: object
+          description: Number of clusters by state
+          additionalProperties: {type: integer, format: int64}
+        instances:
+          type: object
+          description: Number of instances by health; "unknown" when the health is empty
+          additionalProperties: {type: integer, format: int64}
+        operations:
+          type: object
+          required: [running, waiting_approval, failed_24h]
+          additionalProperties: false
+          properties:
+            running: {type: integer, format: int64}
+            waiting_approval: {type: integer, format: int64}
+            failed_24h: {type: integer, format: int64}
     Problem:
       type: object
       required: [title, status]
