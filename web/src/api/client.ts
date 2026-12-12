@@ -2,7 +2,7 @@ import createClient, { type Middleware } from 'openapi-fetch'
 import type { paths } from './schema'
 import { getCsrfToken, setCsrfToken } from './csrf'
 import { errorFromResponse } from './errors'
-import { goToLogin } from './redirect'
+import { redirectToLogin } from './redirect'
 
 const CSRF_DETAIL = 'missing or wrong X-CSRF-Token header'
 const CHANGE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
@@ -56,7 +56,7 @@ const middleware: Middleware = {
     if (res.status === 401) {
       // The session is gone. A 401 on logout means we are logged out.
       if (url.pathname === '/auth/logout') return new Response(null, { status: 204 })
-      goToLogin(window.location.pathname + window.location.search)
+      redirectToLogin(window.location.pathname + window.location.search)
     }
     throw await errorFromResponse(res)
   },

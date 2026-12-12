@@ -7,7 +7,7 @@ import { server } from '../test/msw'
 import { getCsrfToken } from './csrf'
 import { useMe } from './session'
 
-vi.mock('./redirect', () => ({ goToLogin: vi.fn() }))
+vi.mock('./redirect', () => ({ redirectToLogin: vi.fn() }))
 
 function wrapper() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -26,15 +26,19 @@ describe('useMe', () => {
           subject: 'user:a@example.com',
           groups: ['g'],
           roles: ['viewer'],
-          csrf_token: 'tok',
+          csrf_token: 'csrf-sentinel-7f3a9',
         })
       }),
     )
     const { result } = renderHook(() => useMe(), { wrapper: wrapper() })
     await waitFor(() => expect(result.current.data?.subject).toBe('user:a@example.com'))
-    expect(getCsrfToken()).toBe('tok')
+    expect(getCsrfToken()).toBe('csrf-sentinel-7f3a9')
     expect(calls).toBe(1)
-    expect(JSON.stringify({ ...localStorage })).not.toContain('tok')
-    expect(JSON.stringify({ ...sessionStorage })).not.toContain('tok')
+    for (const store of [localStorage, sessionStorage]) {
+      for (const key of Object.keys(store)) {
+        expect(key).not.toContain('csrf-sentinel-7f3a9')
+        expect(store.getItem(key) ?? '').not.toContain('csrf-sentinel-7f3a9')
+      }
+    }
   })
 })

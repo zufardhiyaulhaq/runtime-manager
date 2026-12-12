@@ -4,9 +4,9 @@ import { server } from '../test/msw'
 import { api } from './client'
 import { ApiError } from './errors'
 import { getCsrfToken } from './csrf'
-import { goToLogin } from './redirect'
+import { redirectToLogin } from './redirect'
 
-vi.mock('./redirect', () => ({ goToLogin: vi.fn() }))
+vi.mock('./redirect', () => ({ redirectToLogin: vi.fn() }))
 
 const CSRF_DETAIL = 'missing or wrong X-CSRF-Token header'
 const csrfProblem = () =>
@@ -31,7 +31,7 @@ const call = (method: string, url: string, init?: object) =>
   )
 
 beforeEach(() => {
-  vi.mocked(goToLogin).mockClear()
+  vi.mocked(redirectToLogin).mockClear()
 })
 
 describe('api client', () => {
@@ -161,7 +161,7 @@ describe('api client', () => {
     )
     const err = await api.GET('/v1/clusters', {}).catch((e) => e)
     expect(err).toBeInstanceOf(ApiError)
-    expect(goToLogin).toHaveBeenCalledWith('/clusters?x=1')
+    expect(redirectToLogin).toHaveBeenCalledWith('/clusters?x=1')
     window.history.pushState({}, '', '/')
   })
 
@@ -173,6 +173,6 @@ describe('api client', () => {
     const res = await api.POST('/auth/logout')
     expect(res.error).toBeUndefined()
     expect(res.response.status).toBe(204)
-    expect(goToLogin).not.toHaveBeenCalled()
+    expect(redirectToLogin).not.toHaveBeenCalled()
   })
 })
