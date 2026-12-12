@@ -111,6 +111,10 @@ function mock(o: Opts = {}) {
     http.get('/v1/clusters/c1/instances/podinfo', () =>
       HttpResponse.json(o.instance ?? instance, { headers: { ETag: '"5"' } }),
     ),
+    // No other instance exists.
+    http.get('/v1/clusters/c1/instances/:n', () =>
+      HttpResponse.json({ title: 'x', status: 404, detail: 'not found' }, { status: 404 }),
+    ),
     http.post('/v1/clusters/c1/instances/:n\\:preview', async ({ request }) => {
       const body = (await request.json()) as Body
       previews.push(body)
@@ -256,6 +260,51 @@ describe('Install a new addon', () => {
       namespace: 'podinfo',
       values: { replicas: 3 },
     })
+  })
+
+  it('sends no If-Match when no instance has the name', async () => {
+    const { puts } = show(['operator'])
+    server.use(
+      http.get('/v1/clusters/c1/instances/podinfo', () =>
+        HttpResponse.json({ title: 'x', status: 404, detail: 'not found' }, { status: 404 }),
+      ),
+    )
+    const user = userEvent.setup()
+    await pickAddon(user)
+    await setReplicas(user, '3')
+    await user.click(screen.getByRole('button', { name: 'Install' }))
+    expect(await screen.findByText('operation op-9')).toBeInTheDocument()
+    expect(puts[0]?.ifMatch).toBeNull()
+  })
+
+  it('installs over an uninstalled instance with its rv', async () => {
+    const { puts } = show(['operator'], '/clusters/c1/install', {
+      instance: { ...instance, desired: false, state: 'DISABLED', health: '' },
+    })
+    const user = userEvent.setup()
+    await pickAddon(user)
+    await setReplicas(user, '3')
+    await user.click(screen.getByRole('button', { name: 'Install' }))
+    expect(await screen.findByText('operation op-9')).toBeInTheDocument()
+    expect(puts).toHaveLength(1)
+    expect(puts[0]?.ifMatch).toBe('"5"')
+    expect(puts[0]?.body.values).toEqual({ replicas: 3 })
+  })
+
+  it('does not install over a live instance with the same name', async () => {
+    const { puts } = show(['operator'], '/clusters/c1/install', {
+      instance: { ...instance, desired: true },
+    })
+    const user = userEvent.setup()
+    await pickAddon(user)
+    await setReplicas(user, '3')
+    await user.click(screen.getByRole('button', { name: 'Install' }))
+    expect(
+      await screen.findByText(
+        'An instance named podinfo already exists on this cluster. Open it to change it.',
+      ),
+    ).toBeInTheDocument()
+    expect(puts).toHaveLength(0)
   })
 
   it('uses the name the user typed', async () => {

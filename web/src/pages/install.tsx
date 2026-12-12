@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { api } from '@/api/client'
+import { ApiError } from '@/api/errors'
 import type { components } from '@/api/schema'
 import { useMe } from '@/api/session'
 import { NativeSelect } from '@/components/native-select'
@@ -301,6 +302,31 @@ function removalText(paths: string[]): string {
   return `This removes ${n} ${n === 1 ? 'key' : 'keys'}: ${list}${more}`
 }
 
+// uninstalledEtag reads the row a new install would write. An uninstalled
+// instance keeps its row (desired false), and the server installs over it
+// only with that row's rv in If-Match. A live instance with the name is
+// refused here, with a clear text.
+async function uninstalledEtag(cluster: string, name: string): Promise<string | undefined> {
+  let row: Instance | undefined
+  let etag: string | undefined
+  try {
+    const { data, response } = await api.GET('/v1/clusters/{c}/instances/{n}', {
+      params: { path: { c: cluster, n: name } },
+    })
+    row = data
+    etag = response.headers.get('ETag') ?? undefined
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return undefined
+    throw err
+  }
+  if (row?.desired === true) {
+    throw new Error(
+      `An instance named ${name} already exists on this cluster. Open it to change it.`,
+    )
+  }
+  return row?.desired === false ? etag : undefined
+}
+
 function defaultVersion(versions: AddonVersion[]): AddonVersion | undefined {
   return versions.find((v) => v.status === 'default') ?? versions[0]
 }
@@ -485,11 +511,13 @@ function Editor({
 
   const put = useMutation({
     mutationFn: async (b: InstancePut) => {
+      // An existing instance sends the rv it was read with. A new one has no
+      // rv, unless an uninstalled instance with the name left its row.
+      const ifMatch = existing ? etag : await uninstalledEtag(cluster, target)
       const { data } = await api.PUT('/v1/clusters/{c}/instances/{n}', {
         params: {
           path: { c: cluster, n: target },
-          // A new instance has no rv. An existing one sends the rv it was read with.
-          header: existing && etag ? { 'If-Match': etag } : {},
+          header: ifMatch ? { 'If-Match': ifMatch } : {},
         },
         body: b,
       })
