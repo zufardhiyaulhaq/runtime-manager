@@ -11,6 +11,8 @@ Every commit must carry a `Signed-off-by` line, which certifies the
 make check
 ```
 
+`make docker` builds the container image, and `scripts/check-image.sh runtime-manager:dev` checks it.
+
 Database tests read `RUNTIME_MANAGER_TEST_DATABASE_URL`. Without it they are skipped locally; CI always sets it.
 
 ```bash

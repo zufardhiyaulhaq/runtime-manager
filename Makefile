@@ -1,4 +1,4 @@
-.PHONY: web build generate test vet check e2e e2e-down ci clean
+.PHONY: web build docker generate test vet check e2e e2e-down ci clean
 
 VERSION ?= dev
 
@@ -10,6 +10,10 @@ web:
 # build embeds the UI (the ui tag). Plain `go build` makes a binary without it.
 build: web
 	go build -tags ui -ldflags "-X main.version=$(VERSION)" -o bin/runtime-manager ./cmd/runtime-manager
+
+# docker builds the image (UI included). It does not need `make web` first.
+docker:
+	docker build --build-arg VERSION=$(VERSION) -t runtime-manager:$(VERSION) .
 
 generate:
 	go generate ./...

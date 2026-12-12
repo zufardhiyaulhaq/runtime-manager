@@ -1,0 +1,9 @@
+.git
+.github
+.superpowers
+node_modules
+web/node_modules
+bin
+internal/ui/dist
+test/e2e/.work
+web/e2e-results
