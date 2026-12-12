@@ -15,4 +15,5 @@ Other commands:
 | `npm run lint` (in `web/`) | ESLint, the Prettier check and `tsc`. |
 | `npm run gen:api` (in `web/`) | Makes `web/src/api/schema.d.ts` from `api/openapi.yaml`. `make generate` runs it, and CI fails when the file is not up to date. |
 | `make e2e` | The kind e2e. It builds the UI and runs a browser test (Playwright, Chromium, with an axe check) as the subtest `TestE2EUI`. Set `RM_E2E_SKIP_UI=1` to skip only that subtest. On a failure, the traces and the report are in `web/e2e-results/`. |
+| `make e2e-chart` | The M1 e2e flows against the Helm chart installed in kind: it builds the image, runs PostgreSQL in the cluster and installs the chart with the Secret and values of the chart README. `RM_E2E_CHART`, `RM_E2E_CHART_VERSION` and `RM_E2E_IMAGE` choose a published chart and image instead; see `test/e2e/chart.sh`. `make e2e-down` deletes the clusters. |
 

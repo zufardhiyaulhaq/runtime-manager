@@ -1,0 +1,21 @@
+# Values of the chart e2e (test/e2e/chart.sh): the install of the chart
+# README, plus the k8s_secret store that reads the Secrets of the e2e
+# (namespace rm-e2e) in this cluster. chart.sh sets the image and makes the
+# Secret runtime-manager-env (DATABASE_URL, RUNTIME_MANAGER_DB_KEY,
+# RM_ADMIN_TOKEN).
+existingSecret: runtime-manager-env
+
+config:
+  # Only to make the test faster; the default is 60s.
+  reconcile:
+    interval: 5s
+  credential_stores:
+    k8s_secret:
+      namespaces: [rm-e2e]
+  auth:
+    static_tokens:
+      - name: admin
+        token_env: RM_ADMIN_TOKEN
+        groups: [admins]
+    roles:
+      admin: [admins]

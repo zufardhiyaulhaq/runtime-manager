@@ -1,4 +1,4 @@
-.PHONY: web build docker generate test vet check e2e e2e-down ci clean tools chart-test chart-index-test readme helm.create.releases
+.PHONY: web build docker generate test vet check e2e e2e-chart e2e-down ci clean tools chart-test chart-index-test readme helm.create.releases
 
 VERSION ?= dev
 
@@ -40,6 +40,19 @@ check: generate vet test
 e2e: web
 	test/e2e/setup.sh
 	go test -count=1 -v -tags e2e,ui -timeout 45m ./test/e2e/...
+
+# e2e-chart runs the M1 flows (TestE2EChart) against the chart installed in
+# the rm-argocd kind cluster. RM_E2E_CHART is a chart path, or with
+# RM_E2E_CHART_VERSION a Helm repo URL or <repo>/<chart>. RM_E2E_IMAGE is
+# built from the tree when its name has no "/", else pulled. See
+# test/e2e/chart.sh.
+RM_E2E_CHART ?= charts/runtime-manager
+RM_E2E_CHART_VERSION ?=
+RM_E2E_IMAGE ?= runtime-manager:e2e
+e2e-chart:
+	RM_E2E_SKIP_UI=1 test/e2e/setup.sh
+	RM_E2E_CHART='$(RM_E2E_CHART)' RM_E2E_CHART_VERSION='$(RM_E2E_CHART_VERSION)' RM_E2E_IMAGE='$(RM_E2E_IMAGE)' \
+		test/e2e/chart.sh go test -count=1 -v -tags e2e -timeout 30m -run '^TestE2EChart$$' ./test/e2e/...
 
 e2e-down:
 	test/e2e/teardown.sh
