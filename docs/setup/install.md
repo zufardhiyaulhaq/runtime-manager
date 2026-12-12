@@ -60,6 +60,8 @@ config:
 - `config.listen` does not end in `:8080`, or `config.ops_listen` does not end in `:9090`.
 - `serviceAccount.create` is false, `serviceAccount.name` is empty, and `config.credential_stores.k8s_secret` reads this cluster.
 
+If you turn on `config.credential_stores.k8s_secret`, list only namespaces that hold kubeconfig Secrets, such as `runtime-manager-kubeconfigs`. Never list the release namespace `runtime-manager`: the pod would then read `runtime-manager-env`, with the database key and the admin token.
+
 For browser login, add `config.external_url` and `config.auth.oidc`. See [Login](login.md). To get traces, set the `OTEL_*` env vars with `extraEnv`. See the [OpenTelemetry section](../reference/configuration.md#opentelemetry).
 
 Roles are global in this release: `viewer`, `operator` and `admin`, from groups. There is no scope per team or per cluster. The owner left that for a later release.

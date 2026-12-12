@@ -41,7 +41,7 @@ The `db` store is always on. Its key is `db_key_env`.
 | `credential_stores` | object | empty | Extra credential stores. A store is on only when its section is present. |
 | `credential_stores.k8s_secret` | object | off | Read refs `k8s-secret://<namespace>/<name>/<key>` from Kubernetes Secrets. |
 | `credential_stores.k8s_secret.kubeconfig_path` | string | empty | A kubeconfig for the cluster that holds the Secrets. Empty means the cluster the service runs in. The chart then gives the pod read access to Secrets. |
-| `credential_stores.k8s_secret.namespaces` | list of strings | none | The namespaces a ref may use. Required, at least one. A ref in any other namespace is refused. |
+| `credential_stores.k8s_secret.namespaces` | list of strings | none | The namespaces a ref may use. Required, at least one. A ref in any other namespace is refused. Never list the release namespace: the pod would then read the Secret with the database key and the tokens. |
 
 ## Auth
 

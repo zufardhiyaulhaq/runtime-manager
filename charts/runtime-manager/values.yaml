@@ -43,7 +43,9 @@ config: {}
 #       client_secret_env: RM_OIDC_CLIENT_SECRET
 #   credential_stores:
 #     k8s_secret:
-#       namespaces: [runtime-manager]
+#       # A namespace of its own. Never the release namespace: the pod
+#       # would then read existingSecret (the DB key and the tokens).
+#       namespaces: [runtime-manager-kubeconfigs]
 
 serviceAccount:
   # -- Create the ServiceAccount.
