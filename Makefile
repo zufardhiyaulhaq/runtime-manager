@@ -26,9 +26,11 @@ vet:
 check: generate vet test
 	git diff --exit-code
 
-e2e:
+# e2e builds the UI first: the server in the test embeds it (the ui tag), and
+# TestE2EUI drives it with Playwright. RM_E2E_SKIP_UI=1 skips only that subtest.
+e2e: web
 	test/e2e/setup.sh
-	go test -count=1 -v -tags e2e -timeout 45m ./test/e2e/...
+	go test -count=1 -v -tags e2e,ui -timeout 45m ./test/e2e/...
 
 e2e-down:
 	test/e2e/teardown.sh
@@ -36,4 +38,4 @@ e2e-down:
 ci: check build
 
 clean:
-	rm -rf bin/
+	rm -rf bin/ internal/ui/dist/ web/e2e-results/

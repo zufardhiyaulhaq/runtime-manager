@@ -2,3 +2,4 @@ node_modules
 package-lock.json
 ../internal/ui/dist
 src/api/schema.d.ts
+e2e-results

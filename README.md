@@ -115,6 +115,49 @@ DELETE FROM sessions WHERE subject = 'user:<email>';
 - `runtime_manager_sessions_active`: live sessions. The leader counts them every minute. Only the leader counts it; other replicas show 0. Use max() across replicas. The leader also deletes the old sessions and started logins every hour.
 - `runtime_manager_oidc_ready`: 1 once this replica reached the provider, else 0. It stays 0 when login is off.
 
+## UI
+
+The service has a web UI at `/` when it is built with it (`make build`; a plain `go build` gives a page that says "UI not built: run make web"). The UI uses the same API and the same roles. It runs in the browser with the session cookie only: it never asks for a token, a kubeconfig, a key or a password.
+
+| Page | What it does |
+|---|---|
+| Overview (`/`) | Counts of clusters, instances and operations, the last operations and the last audit rows. |
+| Clusters (`/clusters`) | The list of clusters. Admins onboard a cluster here, from an inventory or by hand with credential refs. |
+| Cluster (`/clusters/<c>`) | Tabs: Instances, Namespaces (read only), Capabilities, Operations, Activity, Orphans. Operators install and uninstall here. Admins rotate the token and offboard. |
+| Install (`/clusters/<c>/install`, `/clusters/<c>/instances/<n>`) | A form made from the version's values schema. Preview shows the merged values, the ArgoCD Application and the Secrets it needs. The same page upgrades an instance and changes its values. |
+| Operations (`/operations`, `/operations/<id>`) | The operations, with filters. One operation shows its state, gate and message. A waiting one can be cancelled. |
+| Admin: Catalog, ArgoCD, Sources (`/admin/...`) | Admins change the addons that came from the API (git addons are read only), add an ArgoCD instance, reset its delete breaker, and see the catalog sources and inventories. |
+
+Roles come from `auth.roles`, as for the API:
+
+- **viewer** sees every page, with no write button.
+- **operator** also installs, upgrades, changes values, uninstalls and cancels operations.
+- **admin** gets everything, and the Admin section.
+
+The server checks every call; the UI only hides what would fail.
+
+Login: the UI needs browser login, so set `auth.oidc` and `external_url` (see [Login](#login)). `external_url` must be the address people open in the browser. Without `auth.oidc`, the UI says "Browser login is not configured on this server".
+
+These stay API only: login material pasted in the browser (the UI sends refs only), onboarding with `client-cert` or `exec` auth, ArgoCD credentials, delete and drain of an ArgoCD instance, endpoint change, `argocd-auth` changes, import and adopt, and namespace edits.
+
+## Develop the UI
+
+The UI is in `web/` (React, Vite, TypeScript). It needs Node 24 (`web/.node-version`). npm never runs package scripts here: use `npm ci --ignore-scripts`.
+
+1. Run the server on `:8080` with `external_url: http://localhost:5173` and `auth.oidc`, so the login returns to Vite. Add `http://localhost:5173/auth/callback` as a redirect URI at the provider.
+2. In `web/`, run `npm ci --ignore-scripts`, then `npm run dev`. Vite serves the UI on `http://localhost:5173` and sends `/v1` and `/auth` to `http://localhost:8080`.
+
+Other commands:
+
+| Command | What it does |
+|---|---|
+| `make web` | Builds the UI into `internal/ui/dist` (git ignored). |
+| `make build` | `make web`, then `go build -tags ui`: one binary with the UI in it. |
+| `npm test` (in `web/`) | The unit tests (Vitest). |
+| `npm run lint` (in `web/`) | ESLint, the Prettier check and `tsc`. |
+| `npm run gen:api` (in `web/`) | Makes `web/src/api/schema.d.ts` from `api/openapi.yaml`. `make generate` runs it, and CI fails when the file is not up to date. |
+| `make e2e` | The kind e2e. It builds the UI and runs a browser test (Playwright, Chromium, with an axe check) as the subtest `TestE2EUI`. Set `RM_E2E_SKIP_UI=1` to skip only that subtest. On a failure, the traces and the report are in `web/e2e-results/`. |
+
 ## Approval
 
 A change can wait for a person to approve it before it runs. You set this in the config file. Onboarding is never gated, and neither are the installs it queues from `install_selector`.

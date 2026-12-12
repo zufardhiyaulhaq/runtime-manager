@@ -2,12 +2,24 @@
 # Creates 3 kind clusters: rm-argocd runs ArgoCD and a Helm chart server,
 # rm-target-1 and rm-target-2 receive addons. Also an ArgoCD account scoped
 # like spec section 11, the Secrets the k8s-secret credential store reads,
-# a Postgres container and a Dex container (the login provider). Writes
+# a Postgres container and a Dex container (the login provider). Also the
+# Playwright browser for the UI e2e (not with RM_E2E_SKIP_UI=1). Writes
 # test/e2e/.work/env for e2e_test.go. Uses its own kubeconfig files. .work
 # is git-ignored and only its owner can read it.
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./versions.env
+# The browser e2e (TestE2EUI) runs Playwright from web/. npm runs no package
+# scripts; the Chromium download is Playwright's own command, not a script.
+# In CI it also installs the system libraries that Chromium needs.
+if [ "${RM_E2E_SKIP_UI:-}" != "1" ]; then
+  npm --prefix ../../web ci --ignore-scripts
+  if [ -n "${CI:-}" ]; then
+    (cd ../../web && npx --no-install playwright install --with-deps chromium)
+  else
+    (cd ../../web && npx --no-install playwright install chromium)
+  fi
+fi
 WORK="$PWD/.work"
 umask 077
 mkdir -p "$WORK"

@@ -890,6 +890,37 @@ func splitPEM(b []byte) (cert, key []byte) {
 	}
 }
 
+// lineLog writes the output of a command to the test log, one line at a
+// time, as it comes.
+type lineLog struct {
+	t   *testing.T
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (l *lineLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf = append(l.buf, p...)
+	for {
+		i := bytes.IndexByte(l.buf, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		l.t.Log(string(l.buf[:i]))
+		l.buf = l.buf[i+1:]
+	}
+}
+
+func (l *lineLog) flush() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.buf) > 0 {
+		l.t.Log(string(l.buf))
+		l.buf = nil
+	}
+}
+
 // TestE2E runs the cluster lifecycle as one chain: each step needs the state
 // the step before it left. A failed step skips the rest of the chain.
 func TestE2E(t *testing.T) {
@@ -2037,6 +2068,83 @@ func TestE2E(t *testing.T) {
 		}
 
 		c.must(204, "DELETE", "/v1/addons/login-check", nil, "If-Match", c.etag("/v1/addons/login-check"))
+	})
+	// M5: the web UI in a real browser (web/e2e/ui.spec.ts). Every cluster is
+	// OFFBOARDED here, so it onboards target 1 again first. Its labels do not
+	// match env=test, so the browser installs podinfo itself. It offboards the
+	// cluster at the end, so TestE2EDeleteArgoCD still finds every cluster
+	// OFFBOARDED. RM_E2E_SKIP_UI=1 skips it (setup.sh then installs no
+	// browser); a skip is not a pass.
+	ok = ok && t.Run("TestE2EUI", func(t *testing.T) {
+		use(t)
+		if os.Getenv("RM_E2E_SKIP_UI") == "1" {
+			t.Skip("RM_E2E_SKIP_UI=1: the browser e2e did not run")
+		}
+		code, page, _ := c.raw("GET", "/", nil)
+		if code != 200 || bytes.Contains(page, []byte("UI not built")) || !bytes.Contains(page, []byte(`name="rm-config"`)) {
+			t.Fatalf("GET / = %d: the server does not serve the built UI. Run make web, then go test -tags e2e,ui (make e2e does both)", code)
+		}
+		m, _ := c.must(201, "POST", "/v1/clusters", map[string]any{
+			"name": t1, "env": "test", "labels": map[string]string{"team": "ui"}, "argocd_instance": "a1",
+			"argocd_endpoint": map[string]any{"server": ep1},
+			"auth":            map[string]any{"strategy": "serviceaccount-token"},
+			"access":          map[string]any{"kubeconfig_ref": ref("target1-admin", "kubeconfig")},
+		})
+		if auto, _ := m["auto_installs"].([]any); m["state"] != "READY" || len(auto) != 0 {
+			t.Fatalf("onboard for the UI = %v, want READY with no auto-install", m)
+		}
+		// A failed run still offboards (best effort), so ArgoCD keeps no record
+		// of the cluster.
+		offboarded := false
+		t.Cleanup(func() {
+			if offboarded {
+				return
+			}
+			if code, m, _ := c.call("DELETE", clusterPath(t1)+"?mode=uninstall", nil, "If-Match", c.etag(clusterPath(t1))); code == http.StatusAccepted {
+				c.waitOp(opID(m), 10*time.Minute)
+			}
+		})
+
+		web, err := filepath.Abs(filepath.Join("..", "..", "web"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(bg, 25*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "npx", "--no-install", "playwright", "test")
+		cmd.Dir = web
+		cmd.Env = append(os.Environ(), "RM_BASE_URL="+c.url, "RM_E2E_CLUSTER="+t1, "RM_E2E_ADDON=podinfo", "RM_E2E_FIELD=replicaCount")
+		out := &lineLog{t: t}
+		cmd.Stdout, cmd.Stderr = out, out
+		cmd.WaitDelay = 10 * time.Second
+		start := time.Now()
+		err = cmd.Run()
+		out.flush()
+		if err != nil {
+			t.Fatalf("playwright test: %v after %s. Traces: %s. Report: %s (open it with: npx playwright show-report e2e-results/report, in web/)",
+				err, time.Since(start).Round(time.Second), filepath.Join(web, "e2e-results", "traces"), filepath.Join(web, "e2e-results", "report"))
+		}
+		t.Logf("playwright test passed in %s", time.Since(start).Round(time.Second))
+
+		// The browser made the changes: both Operations name the login user.
+		subject := "user:" + env["E2E_DEX_EMAIL"]
+		ops, _ := c.must(200, "GET", "/v1/operations?limit=500&cluster="+t1, nil)
+		items, _ := ops["items"].([]any)
+		byUser := map[string]bool{}
+		for _, it := range items {
+			if op, _ := it.(map[string]any); op["actor"] == subject && op["instance"] == "podinfo" && op["state"] == "SUCCEEDED" {
+				byUser[fmt.Sprint(op["kind"])] = true
+			}
+		}
+		if !byUser["install"] || !byUser["uninstall"] {
+			t.Fatalf("succeeded podinfo Operations by %s = %v, want install and uninstall", subject, byUser)
+		}
+		waitFor(t, 3*time.Minute, "podinfo gone from "+t1, podinfoGone(k1))
+
+		m, _ = c.must(202, "DELETE", clusterPath(t1)+"?mode=uninstall", nil, "If-Match", c.etag(clusterPath(t1)))
+		c.succeeds(opID(m), 10*time.Minute, "offboard uninstall of the UI cluster")
+		offboarded = true
+		ad.wantServers(t1)
 	})
 	_ = ok && t.Run("TestE2EDeleteArgoCD", func(t *testing.T) {
 		use(t)

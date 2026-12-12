@@ -5,3 +5,4 @@
 /test/e2e/.work/
 /internal/ui/dist/
 /web/node_modules/
+/web/e2e-results/
