@@ -17,9 +17,15 @@
 #                         Set: install this published version. RM_E2E_CHART
 #                         is then either a Helm repo URL (http:// or https://;
 #                         the script adds it under a private Helm config and
-#                         waits up to 10 minutes for the version to be in its
-#                         index.yaml), or <repo>/<chart> of a repo that
-#                         `helm repo add` already added.
+#                         tries again until the version is in its index.yaml,
+#                         by default 60 tries 10 s apart; a repo that is not
+#                         served yet counts as a failed try), or
+#                         <repo>/<chart> of a repo that `helm repo add`
+#                         already added.
+#   RM_E2E_CHART_WAIT_TRIES, RM_E2E_CHART_WAIT_SLEEP  The tries (60) and the
+#                         seconds between them (10) of that wait.
+#   RM_E2E_CHART_ONLY=1   Only find the chart (and wait for the published
+#                         version), print it and exit. It needs no cluster.
 #   RM_E2E_IMAGE          The image, <repository>:<tag>. Default
 #                         runtime-manager:e2e. A name with no "/" is a local
 #                         image: it is built from this tree. Any other name is
@@ -35,7 +41,6 @@ cd "$(dirname "$0")"
 source ./versions.env
 ROOT=$(cd ../.. && pwd)
 WORK="$PWD/.work"
-[ -f "$WORK/env" ] || { echo "run test/e2e/setup.sh first" >&2; exit 1; }
 umask 077
 export KUBECONFIG="$WORK/kubeconfig"
 KIND=(go run "sigs.k8s.io/kind@$KIND_VERSION")
@@ -56,6 +61,27 @@ SECRET_NS=rm-e2e
 
 k() { kubectl --context "kind-$CLUSTER" "$@"; }
 
+diagnose() {
+  echo "--- pods in $NS" >&2
+  k -n "$NS" get pods -o wide >&2 || true
+  k -n "$NS" describe pods -l "app.kubernetes.io/instance=$RELEASE" >&2 || true
+  echo "--- logs of $RELEASE" >&2
+  k -n "$NS" logs -l "app.kubernetes.io/instance=$RELEASE" --all-containers --prefix --tail=50 >&2 || true
+}
+
+# On every exit: the pods and logs when the install or the command failed,
+# then stop the port-forwards and remove the files that hold secrets.
+DIAGNOSE=""
+PIDS=()
+cleanup() {
+  local rc=$?
+  if [ $rc -ne 0 ] && [ -n "$DIAGNOSE" ]; then diagnose; fi
+  for p in ${PIDS[@]+"${PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
+  rm -f "$WORK/chart-secret.env" "$WORK/target1-internal-kubeconfig" "$WORK/chart-image.tar"
+  exit $rc
+}
+trap cleanup EXIT
+
 # The image: <repository>:<tag>, the tag after the last ":" of the last part.
 case "${IMAGE##*/}" in
   *:*) IMAGE_REPO=${IMAGE%:*} IMAGE_TAG=${IMAGE##*:} ;;
@@ -73,15 +99,22 @@ else
       # A private Helm config: the user's repo list is not changed.
       export HELM_REPOSITORY_CONFIG="$WORK/helm/repositories.yaml" HELM_REPOSITORY_CACHE="$WORK/helm/cache"
       mkdir -p "$WORK/helm"
-      helm repo add rm-e2e "$CHART" --force-update >/dev/null
+      tries=${RM_E2E_CHART_WAIT_TRIES:-60}
+      pause=${RM_E2E_CHART_WAIT_SLEEP:-10}
       found=""
-      for _ in $(seq 60); do
-        helm repo update rm-e2e >/dev/null 2>&1 || true
-        if helm show chart rm-e2e/runtime-manager --version "$CHART_VERSION" >/dev/null 2>&1; then found=1; break; fi
-        echo "waiting for runtime-manager $CHART_VERSION in $CHART/index.yaml"
-        sleep 10
+      # repo add --force-update reads index.yaml again on every try. It
+      # fails while the repo is not served yet (404, host not reachable),
+      # which is what a new release looks like at first.
+      for i in $(seq "$tries"); do
+        if helm repo add rm-e2e "$CHART" --force-update >/dev/null 2>&1 \
+          && helm show chart rm-e2e/runtime-manager --version "$CHART_VERSION" >/dev/null 2>&1; then
+          found=1
+          break
+        fi
+        echo "waiting for runtime-manager $CHART_VERSION in $CHART/index.yaml (try $i of $tries)"
+        if [ "$i" -lt "$tries" ]; then sleep "$pause"; fi
       done
-      [ -n "$found" ] || { echo "runtime-manager $CHART_VERSION is not in $CHART/index.yaml after 10 minutes" >&2; exit 1; }
+      [ -n "$found" ] || { echo "runtime-manager $CHART_VERSION is not in $CHART/index.yaml after $tries tries, $pause s apart" >&2; exit 1; }
       CHART=rm-e2e/runtime-manager
       ;;
     */*) helm repo update "${CHART%%/*}" >/dev/null ;;
@@ -89,6 +122,11 @@ else
   esac
   CHART_ARGS=("$CHART" --version "$CHART_VERSION")
 fi
+if [ "${RM_E2E_CHART_ONLY:-}" = 1 ]; then
+  echo "chart: ${CHART_ARGS[*]}"
+  exit 0
+fi
+[ -f "$WORK/env" ] || { echo "run test/e2e/setup.sh first" >&2; exit 1; }
 
 # Load an image into rm-argocd. docker save with --platform keeps only the
 # platform of the node, so a multi-platform image loads too.
@@ -128,41 +166,26 @@ k -n "$NS" rollout status deployment postgres --timeout=300s
 # admin token. Written to a file only the owner can read, not to the command
 # line.
 TOKEN=$(openssl rand -hex 32)
+DB_KEY=$(openssl rand -base64 32)
 cat > "$WORK/chart-secret.env" <<SECRET
 DATABASE_URL=postgres://postgres:postgres@postgres.$NS.svc:5432/runtime_manager?sslmode=disable
-RUNTIME_MANAGER_DB_KEY=$(openssl rand -base64 32)
+RUNTIME_MANAGER_DB_KEY=$DB_KEY
 RM_ADMIN_TOKEN=$TOKEN
 SECRET
 k -n "$NS" create secret generic runtime-manager-env --from-env-file="$WORK/chart-secret.env" >/dev/null
 rm -f "$WORK/chart-secret.env"
 
-diagnose() {
-  echo "--- pods in $NS" >&2
-  k -n "$NS" get pods -o wide >&2 || true
-  k -n "$NS" describe pods -l "app.kubernetes.io/instance=$RELEASE" >&2 || true
-  echo "--- logs of $RELEASE" >&2
-  k -n "$NS" logs -l "app.kubernetes.io/instance=$RELEASE" --all-containers --prefix --tail=50 >&2 || true
-}
-if ! helm --kube-context "kind-$CLUSTER" -n "$NS" install "$RELEASE" "${CHART_ARGS[@]}" \
+# From here on, a failure prints the pods and their logs (cleanup).
+DIAGNOSE=1
+helm --kube-context "kind-$CLUSTER" -n "$NS" install "$RELEASE" "${CHART_ARGS[@]}" \
   -f chart/values-e2e.yaml --set "image.repository=$IMAGE_REPO" --set "image.tag=$IMAGE_TAG" \
-  --wait --timeout 5m; then
-  diagnose
-  exit 1
-fi
+  --wait --timeout 5m
 echo "installed $RELEASE (${CHART_ARGS[*]}, image $IMAGE) in $NS"
 
 [ $# -gt 0 ] || exit 0
 
 # Port-forwards: the API Service, the ops port of one pod (the Service has
-# only the API port) and PostgreSQL. They stop when this script ends.
-PIDS=()
-stop() {
-  local rc=$?
-  [ $rc -eq 0 ] || diagnose
-  for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
-  exit $rc
-}
-trap stop EXIT
+# only the API port) and PostgreSQL. cleanup stops them when this script ends.
 LOG="$WORK/chart-port-forward.log"
 : > "$LOG"
 # kubectl itself, not the k function: $! of a function is a subshell, and
