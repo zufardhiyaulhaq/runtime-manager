@@ -239,6 +239,15 @@ func (f *Flow) Callback(w http.ResponseWriter, r *http.Request) {
 		f.fail(w, http.StatusInternalServerError, detailInternal, "no random session id", "error", err)
 		return
 	}
+	// A browser that logs in again ends its old session first, so the old
+	// row does not stay until it expires. Only the row of this browser's
+	// own cookie is deleted; an unknown id deletes nothing.
+	if c, err := r.Cookie(session.CookieName(f.secure)); err == nil && c.Value != "" {
+		if err := f.Store.DeleteSession(r.Context(), session.Hash(c.Value)); err != nil {
+			f.fail(w, http.StatusInternalServerError, detailInternal, "store error", "error", err)
+			return
+		}
+	}
 	if err := f.Store.CreateSession(r.Context(), session.Hash(id), p.Subject, p.Groups, f.MaxAge); err != nil {
 		f.fail(w, http.StatusInternalServerError, detailInternal, "store error", "error", err)
 		return

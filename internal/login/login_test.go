@@ -628,6 +628,34 @@ func TestTwoLoginsInOneBrowser(t *testing.T) {
 	e.wantMetrics(2, 0)
 }
 
+// TestLoginAgainEndsOldSession: a browser that logs in again while its
+// session is live ends the old session, so its id no longer works. Another
+// browser's session is not touched.
+func TestLoginAgainEndsOldSession(t *testing.T) {
+	e := newEnv(t, envOpts{})
+	other := e.browser()
+	other.loginOK("")
+	b := e.browser()
+	b.loginOK("")
+	old := b.sessionID()
+	b.loginOK("")
+	if b.sessionID() == "" || b.sessionID() == old {
+		t.Fatal("the second login did not set a new session cookie")
+	}
+	if n := e.count("sessions"); n != 2 {
+		t.Errorf("sessions = %d, want 2 (one per browser)", n)
+	}
+	if a := e.browser().get("/v1/me", "Cookie", "rm_session="+old); a.StatusCode != 401 {
+		t.Errorf("/v1/me with the old session = %d %s", a.StatusCode, a.body)
+	}
+	for name, br := range map[string]*browser{"this": b, "the other": other} {
+		if a := br.get("/v1/me"); a.StatusCode != 200 {
+			t.Errorf("/v1/me in %s browser = %d %s", name, a.StatusCode, a.body)
+		}
+	}
+	e.wantMetrics(3, 0)
+}
+
 func TestCallbackNonceMustMatch(t *testing.T) {
 	e := newEnv(t, envOpts{})
 	e.idp.SetClaims(map[string]any{"sub": "u1", "email": "user@example.com", "email_verified": true, "nonce": "another-nonce"})
