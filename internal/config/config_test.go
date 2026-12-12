@@ -444,3 +444,81 @@ func TestConfigCatalogSourceErrors(t *testing.T) {
 		}
 	}
 }
+
+func oidcLoad(t *testing.T, body string) (Config, error) {
+	t.Helper()
+	baseEnv(t)
+	return Load(writeFile(t, body))
+}
+
+const oidcMin = "external_url: https://rm.example.com/\nauth:\n  oidc:\n    issuer: https://idp.example.com\n    client_id: rm\n"
+
+func TestOIDCDefaults(t *testing.T) {
+	c, err := oidcLoad(t, oidcMin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := c.Auth.OIDC
+	if o == nil {
+		t.Fatal("oidc is nil")
+	}
+	if c.ExternalURL != "https://rm.example.com" {
+		t.Errorf("external_url = %q", c.ExternalURL)
+	}
+	if strings.Join(o.Scopes, ",") != "openid,email,profile,groups" || strings.Join(o.Audiences, ",") != "rm" {
+		t.Errorf("scopes = %v audiences = %v", o.Scopes, o.Audiences)
+	}
+	if o.SubjectClaim != "email" || o.GroupsClaim != "groups" {
+		t.Errorf("claims = %q %q", o.SubjectClaim, o.GroupsClaim)
+	}
+	if o.SessionMaxAge != 12*time.Hour || o.SessionIdleTimeout != 2*time.Hour {
+		t.Errorf("session = %s %s", o.SessionMaxAge, o.SessionIdleTimeout)
+	}
+}
+
+func TestOIDCAbsent(t *testing.T) {
+	c, err := oidcLoad(t, "{}\n")
+	if err != nil || c.Auth.OIDC != nil {
+		t.Fatalf("oidc = %v err = %v", c.Auth.OIDC, err)
+	}
+}
+
+func TestOIDCNeedsExternalURL(t *testing.T) {
+	_, err := oidcLoad(t, "auth:\n  oidc:\n    issuer: https://idp.example.com\n    client_id: rm\n")
+	if err == nil || !strings.Contains(err.Error(), "external_url") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestOIDCSecretFromEnv(t *testing.T) {
+	baseEnv(t)
+	t.Setenv("OIDC_SECRET", "hunter2")
+	c, err := Load(writeFile(t, oidcMin+"    client_secret_env: OIDC_SECRET\n"))
+	if err != nil || c.Auth.OIDC.ClientSecret != "hunter2" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestOIDCValidation(t *testing.T) {
+	cases := []struct{ name, body, want string }{
+		{"issuer not http", "external_url: https://rm.example.com\nauth:\n  oidc:\n    issuer: ftp://idp\n    client_id: rm\n", "issuer"},
+		{"no issuer", "external_url: https://rm.example.com\nauth:\n  oidc:\n    client_id: rm\n", "issuer"},
+		{"no client_id", "external_url: https://rm.example.com\nauth:\n  oidc:\n    issuer: https://idp.example.com\n", "client_id"},
+		{"no openid", oidcMin + "    scopes: [email]\n", "openid"},
+		{"idle over max", oidcMin + "    session_max_age: 1h\n    session_idle_timeout: 2h\n", "session_idle_timeout"},
+		{"zero max", oidcMin + "    session_max_age: 0s\n", "session_max_age"},
+		{"path in external_url", "external_url: https://rm.example.com/app\nauth:\n  oidc:\n    issuer: https://idp.example.com\n    client_id: rm\n", "external_url"},
+		{"query in external_url", "external_url: https://rm.example.com?x=1\nauth:\n  oidc:\n    issuer: https://idp.example.com\n    client_id: rm\n", "external_url"},
+		{"external_url not http", "external_url: rm.example.com\nauth:\n  oidc:\n    issuer: https://idp.example.com\n    client_id: rm\n", "external_url"},
+		{"secret env empty", oidcMin + "    client_secret_env: OIDC_EMPTY\n", "OIDC_EMPTY"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OIDC_EMPTY", "")
+			_, err := oidcLoad(t, tc.body)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.HasPrefix(err.Error(), "config: ") {
+				t.Fatalf("err = %v, want mention of %q", err, tc.want)
+			}
+		})
+	}
+}

@@ -21,8 +21,11 @@ import (
 
 // Config is the loaded configuration with defaults applied and secrets resolved.
 type Config struct {
-	Listen      string      `yaml:"listen"`
-	OpsListen   string      `yaml:"ops_listen"`
+	Listen    string `yaml:"listen"`
+	OpsListen string `yaml:"ops_listen"`
+	// ExternalURL is how users reach the server: scheme://host[:port], no
+	// path. It builds the login callback and decides the cookie flags.
+	ExternalURL string      `yaml:"external_url"`
 	DatabaseURL string      `yaml:"-"`
 	Reconcile   Reconcile   `yaml:"reconcile"`
 	Credentials Credentials `yaml:"-"`
@@ -175,6 +178,28 @@ type Credentials struct {
 type Auth struct {
 	StaticTokens []StaticToken `yaml:"static_tokens"`
 	Roles        Roles         `yaml:"roles"`
+	// OIDC turns on browser login. It is nil when the section is absent.
+	OIDC *OIDC `yaml:"oidc"`
+}
+
+// OIDC configures login with an OpenID Connect provider. Issuer is used
+// exactly as written (it must equal the iss claim). The client secret comes
+// from the env var named in ClientSecretEnv.
+type OIDC struct {
+	Issuer          string   `yaml:"issuer"`
+	ClientID        string   `yaml:"client_id"`
+	ClientSecretEnv string   `yaml:"client_secret_env"`
+	Scopes          []string `yaml:"scopes"`
+	Audiences       []string `yaml:"audiences"`
+	SubjectClaim    string   `yaml:"subject_claim"`
+	GroupsClaim     string   `yaml:"groups_claim"`
+	// SessionMaxAgeSet and SessionIdleTimeoutSet are the values as written;
+	// nil means "use the default".
+	SessionMaxAgeSet      *time.Duration `yaml:"session_max_age"`
+	SessionIdleTimeoutSet *time.Duration `yaml:"session_idle_timeout"`
+	ClientSecret          string         `yaml:"-"`
+	SessionMaxAge         time.Duration  `yaml:"-"`
+	SessionIdleTimeout    time.Duration  `yaml:"-"`
 }
 
 // StaticToken is a bearer token for scripts and services.
@@ -275,6 +300,12 @@ func Load(path string) (Config, error) {
 	}
 	if len(c.Credentials.DBKey) != 32 {
 		return Config{}, fmt.Errorf("config: %s must decode to 32 bytes, got %d", f.DBKeyEnv, len(c.Credentials.DBKey))
+	}
+	if err := c.resolveExternalURL(); err != nil {
+		return Config{}, err
+	}
+	if err := c.Auth.resolveOIDC(c.ExternalURL); err != nil {
+		return Config{}, err
 	}
 	for i := range c.Auth.StaticTokens {
 		st := &c.Auth.StaticTokens[i]
@@ -537,6 +568,82 @@ func (c *Config) resolveCatalogSources() error {
 				return fmt.Errorf("config: catalog source %q: %w", v.Name, err)
 			}
 		}
+	}
+	return nil
+}
+
+// resolveExternalURL checks external_url, if set, and trims a trailing "/".
+func (c *Config) resolveExternalURL() error {
+	if c.ExternalURL == "" {
+		return nil
+	}
+	u := strings.TrimRight(c.ExternalURL, "/")
+	p, err := url.Parse(u)
+	if err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" ||
+		p.User != nil || p.Path != "" || p.RawQuery != "" || p.ForceQuery || p.Fragment != "" {
+		return errors.New("config: external_url must be scheme://host[:port] with an http or https scheme, no path and no query")
+	}
+	c.ExternalURL = u
+	return nil
+}
+
+// resolveOIDC checks auth.oidc, applies the defaults and reads the client
+// secret from the environment. An error never holds the secret.
+func (a *Auth) resolveOIDC(externalURL string) error {
+	o := a.OIDC
+	if o == nil {
+		return nil
+	}
+	if externalURL == "" {
+		return errors.New("config: auth.oidc needs external_url")
+	}
+	if p, err := url.Parse(o.Issuer); err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" {
+		return errors.New("config: auth.oidc.issuer must be an http or https URL with a host")
+	}
+	if o.ClientID == "" {
+		return errors.New("config: auth.oidc.client_id is required")
+	}
+	if len(o.Scopes) == 0 {
+		o.Scopes = []string{"openid", "email", "profile", "groups"}
+	}
+	hasOpenID := false
+	for _, sc := range o.Scopes {
+		hasOpenID = hasOpenID || sc == "openid"
+	}
+	if !hasOpenID {
+		return errors.New(`config: auth.oidc.scopes must include "openid"`)
+	}
+	if len(o.Audiences) == 0 {
+		o.Audiences = []string{o.ClientID}
+	}
+	if o.SubjectClaim == "" {
+		o.SubjectClaim = "email"
+	}
+	if o.GroupsClaim == "" {
+		o.GroupsClaim = "groups"
+	}
+	o.SessionMaxAge, o.SessionIdleTimeout = 12*time.Hour, 2*time.Hour
+	if o.SessionMaxAgeSet != nil {
+		o.SessionMaxAge = *o.SessionMaxAgeSet
+	}
+	if o.SessionIdleTimeoutSet != nil {
+		o.SessionIdleTimeout = *o.SessionIdleTimeoutSet
+	}
+	if o.SessionMaxAge <= 0 {
+		return fmt.Errorf("config: auth.oidc.session_max_age must be greater than 0, got %s", o.SessionMaxAge)
+	}
+	if o.SessionIdleTimeout <= 0 {
+		return fmt.Errorf("config: auth.oidc.session_idle_timeout must be greater than 0, got %s", o.SessionIdleTimeout)
+	}
+	if o.SessionIdleTimeout > o.SessionMaxAge {
+		return fmt.Errorf("config: auth.oidc.session_idle_timeout (%s) must not be longer than session_max_age (%s)", o.SessionIdleTimeout, o.SessionMaxAge)
+	}
+	if o.ClientSecretEnv != "" {
+		sec, err := mustEnv(o.ClientSecretEnv)
+		if err != nil {
+			return fmt.Errorf("config: auth.oidc.client_secret_env: %w", err)
+		}
+		o.ClientSecret = sec
 	}
 	return nil
 }
