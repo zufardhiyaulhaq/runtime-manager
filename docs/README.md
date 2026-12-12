@@ -23,6 +23,7 @@
 
 - [HTTP API (OpenAPI)](../api/openapi.yaml)
 - [Design](design/2026-12-08-runtime-manager-design.md)
+- [Logo guide](assets/brand/README.md)
 
 ## Contribute
 

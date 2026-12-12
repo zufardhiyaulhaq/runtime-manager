@@ -1,5 +1,10 @@
 <div align="center">
-  <h1>runtime-manager</h1>
+  <h1>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/runtime-manager-horizontal-white.svg">
+      <img src="docs/assets/brand/runtime-manager-horizontal-black.svg" alt="runtime-manager" width="420">
+    </picture>
+  </h1>
 
   <p><strong>A managed add-on catalog for your own Kubernetes fleet: onboard clusters to ArgoCD, then install, upgrade and remove approved addons with one API call or a click.</strong></p>
 
