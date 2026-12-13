@@ -106,6 +106,7 @@ func TestRecordServersAfterReady(t *testing.T) {
 	s := storetest.New(t)
 	upsertOrigin(t, s, "c1", "", store.ClusterOnboarding)
 	set := func(servers ...string) error { return s.SetRecordServers(ctx, "c1", servers) }
+	forget := func(servers ...string) error { return s.SetRecordServersOffboarding(ctx, "c1", servers) }
 	if err := set("https://10.0.0.1:6443"); err != nil {
 		t.Fatal(err)
 	}
@@ -114,13 +115,22 @@ func TestRecordServersAfterReady(t *testing.T) {
 		if c, _ := s.GetCluster(ctx, "c1"); len(c.RecordServers) != 1 {
 			t.Errorf("%s: record_servers = %v, want it kept", state, c.RecordServers)
 		}
-		if err := set("https://10.0.0.1:6443"); (err == nil) != (state != store.ClusterOffboarded) {
+		// A push may write it only while the cluster lives, and an offboard
+		// only while it runs.
+		if err := set("https://10.0.0.1:6443"); (err == nil) != (state == store.ClusterReady) {
 			t.Errorf("%s: set: %v", state, err)
+		}
+		if err := forget("https://10.0.0.1:6443"); (err == nil) != (state == store.ClusterOffboarding) {
+			t.Errorf("%s: set by an offboard: %v", state, err)
 		}
 	}
 	upsertOrigin(t, s, "c1", "adopted", store.ClusterReady)
 	if err := set("https://10.0.0.1:6443"); err == nil {
 		t.Error("an adopted cluster got a list")
+	}
+	upsertOrigin(t, s, "c1", "adopted", store.ClusterOffboarding)
+	if err := forget("https://10.0.0.1:6443"); err == nil {
+		t.Error("an adopted cluster got a list from its release")
 	}
 }
 

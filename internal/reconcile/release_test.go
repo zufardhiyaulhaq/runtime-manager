@@ -28,7 +28,7 @@ func TestDeleteRecordsRefusesAdopted(t *testing.T) {
 		t.Errorf("calls = %v, want none", calls)
 	}
 
-	storetest.Exec(t, e.store, `UPDATE clusters SET origin = 'onboarded', record_servers = '{https://10.0.0.10:6443}' WHERE name = 'c1'`)
+	storetest.Exec(t, e.store, `UPDATE clusters SET origin = 'onboarded', state = 'OFFBOARDING', record_servers = '{https://10.0.0.10:6443}' WHERE name = 'c1'`)
 	if kept, err := m.DeleteRecords(bg, client, "c1"); err != nil || len(kept) != 0 || len(e.argo.ClustersNamed("c1")) != 0 {
 		t.Errorf("onboarded: err %v, records %v, want the record deleted", err, e.argo.ClustersNamed("c1"))
 	}

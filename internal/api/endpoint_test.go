@@ -1,9 +1,12 @@
 package api_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	argoapi "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -313,4 +316,33 @@ func TestEndpointRowSaveFails(t *testing.T) {
 	if g := h.argo.ClustersNamed("c1"); len(g) != 1 || g[0].Server != newServer {
 		t.Errorf("argocd = %+v", g)
 	}
+}
+
+// offboardDuringLogin is materialStrategy, and an offboard starts while it runs.
+type offboardDuringLogin struct {
+	materialStrategy
+	start func()
+}
+
+func (s offboardDuringLogin) Login(ctx context.Context, in adapter.LoginInput) (argoapi.ClusterConfig, error) {
+	s.start()
+	return s.materialStrategy.Login(ctx, in)
+}
+
+// The cluster lock is lost when its database connection dies. An offboard can
+// then start in the middle of a move: the move must not make a record that the
+// offboard does not see.
+func TestMoveStopsWhenOffboardStarted(t *testing.T) {
+	h := newHarness(t)
+	cur := endpointCluster(t, h, "c1")
+	n := h.upserts()
+	h.rdeps.Login.Strategies[testMaterialStrategy] = offboardDuringLogin{start: func() { h.setState("c1", store.ClusterOffboarding) }}
+	r := h.patchEndpoint("c1", map[string]any{"server": newServer}, cur)
+	if r.Code < 500 {
+		t.Errorf("move: %d %s", r.Code, r.Body)
+	}
+	if got := h.upserts(); got != n {
+		t.Errorf("the move sent %d creates to ArgoCD, want none", got-n)
+	}
+	h.wantRecordServers(argoServer)
 }

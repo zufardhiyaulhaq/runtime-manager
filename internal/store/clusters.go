@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -121,19 +122,32 @@ func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 	return one[Cluster](rows, err)
 }
 
-// SetRecordServers replaces record_servers of an onboarded cluster that is not
-// OFFBOARDED. Any other cluster is an error: the caller must then not write to
-// ArgoCD. It does not bump rv: nothing a caller sees changed.
+// SetRecordServers replaces record_servers of an onboarded cluster that is
+// ONBOARDING or READY, for a push. Any other cluster is an error: the caller
+// must then not write to ArgoCD. So a push that lost the cluster lock makes no
+// record after an offboard started. It does not bump rv: nothing a caller sees
+// changed.
 func (s *Store) SetRecordServers(ctx context.Context, name string, servers []string) error {
+	return s.setRecordServers(ctx, name, servers, ClusterOnboarding, ClusterReady)
+}
+
+// SetRecordServersOffboarding is SetRecordServers for the offboard, which takes
+// out the server of each record that it deleted. The cluster must be
+// OFFBOARDING.
+func (s *Store) SetRecordServersOffboarding(ctx context.Context, name string, servers []string) error {
+	return s.setRecordServers(ctx, name, servers, ClusterOffboarding)
+}
+
+func (s *Store) setRecordServers(ctx context.Context, name string, servers []string, states ...string) error {
 	if servers == nil {
 		servers = []string{}
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state <> 'OFFBOARDED' AND origin = 'onboarded'`, name, servers)
+	tag, err := s.pool.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state = ANY ($3) AND origin = 'onboarded'`, name, servers, states)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("store: cluster %s is OFFBOARDED or was not onboarded", name)
+		return fmt.Errorf("store: cluster %s is not %s or was not onboarded", name, strings.Join(states, " or "))
 	}
 	return nil
 }
