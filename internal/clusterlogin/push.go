@@ -124,16 +124,20 @@ type Mine struct {
 	Save func(servers []string) error
 }
 
-// saveTimeout bounds one write of record_servers. It has its own deadline: the
-// push may have used up the one of the call, and the write after it decides
-// whether a retry knows its own record.
-const saveTimeout = 10 * time.Second
+// RowTimeout bounds a write of a cluster row that must not get lost, because
+// ArgoCD has the change already or gets it next. The reconciler holds the row
+// while ArgoCD works on an Application of the cluster, up to
+// argocd.TargetTimeout, so the write has to wait longer than that.
+const RowTimeout = argocd.TargetTimeout + 15*time.Second
 
 // MineOf is what the row cl says about its ArgoCD records. The servers of an
 // OFFBOARDED cluster prove nothing: its next life starts with none.
+//
+// Each Save has its own deadline: the push may have used up the one of the call,
+// and the write after it decides whether a retry knows its own record.
 func MineOf(ctx context.Context, st *store.Store, cl store.Cluster) *Mine {
 	m := &Mine{Save: func(servers []string) error {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), RowTimeout)
 		defer cancel()
 		return st.SetRecordServers(ctx, cl.Name, servers)
 	}}

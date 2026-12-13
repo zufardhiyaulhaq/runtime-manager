@@ -9,9 +9,13 @@ import (
 )
 
 // maxPushes is how many cluster locks the workers hold at the same time, with up
-// to 4 workers. The store has 8 connections for these locks, and the calls of
-// users need them too.
+// to 4 workers. The store has store.LockConnections for these locks, and the calls
+// of users need them too.
 const maxPushes = 4
+
+// maxAllPushes is the same with more workers, where each one still has a slot: at
+// least 2 connections stay free for the calls of users.
+const maxAllPushes = store.LockConnections - 2
 
 // clusterLimit is how many clusters one pass works on at the same time. Each
 // one uses at most one connection of the database pool, and holds it while it
@@ -27,21 +31,30 @@ func (m *Manager) clusterLimit() int {
 
 // pushSlots limits the cluster locks that one pass holds at the same time. Each
 // ArgoCD instance has its own, so a slow one does not hold up the pushes to
-// another.
-type pushSlots chan struct{}
+// another. Only with more than maxAllPushes instances can they wait for each other.
+type pushSlots struct {
+	own chan struct{}
+	all chan struct{} // of the Manager, for every instance
+}
 
 // newPushSlots gives the worker its equal part of maxPushes, at least 1.
 func (m *Manager) newPushSlots() pushSlots {
-	return make(pushSlots, max(1, maxPushes/max(1, int(m.workers.Load()))))
+	return pushSlots{own: make(chan struct{}, max(1, maxPushes/max(1, int(m.workers.Load())))), all: m.pushes}
 }
 
 // take waits for a slot. Take one before a cluster lock, and call release after
 // the lock is free.
 func (s pushSlots) take(ctx context.Context) (release func(), err error) {
 	select {
-	case s <- struct{}{}:
-		return func() { <-s }, nil
+	case s.own <- struct{}{}:
 	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case s.all <- struct{}{}:
+		return func() { <-s.all; <-s.own }, nil
+	case <-ctx.Done():
+		<-s.own
 		return nil, ctx.Err()
 	}
 }

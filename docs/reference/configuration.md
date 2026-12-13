@@ -20,7 +20,7 @@ There are 3 global roles: `viewer`, `operator` and `admin`. They come from group
 | `database_url_env` | string | `DATABASE_URL` | Name of the env var that holds the PostgreSQL URL. A file-only key: you rarely change it. |
 | `db_key_env` | string | `RUNTIME_MANAGER_DB_KEY` | Name of the env var that holds the key for stored credentials: 32 random bytes in standard base64. A file-only key. Keep a copy of the key: the credentials in the database cannot be read without it. |
 
-Both listeners close a connection that is too slow: 10 seconds for the headers of a request, 30 seconds for the whole request, and 2 minutes with no request. These limits are fixed. The answer has no limit, because an onboard call can take more than 2 minutes. A load balancer in front must close its idle backend connections sooner than 120 seconds, or some requests can fail when both sides close at the same time.
+Both listeners close a connection that is too slow: 10 seconds for the headers of a request, 30 seconds for the whole request, and 2 minutes with no request. These limits are fixed. The answer has no limit, because an onboard call can take more than 2 minutes, and a change of a cluster that does not answer [can wait](../concepts/clusters.md#argocd-instances). A load balancer in front must close its idle backend connections sooner than 120 seconds, or some requests can fail when both sides close at the same time.
 
 ## Reconcile
 

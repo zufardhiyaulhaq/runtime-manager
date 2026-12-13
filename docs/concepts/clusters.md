@@ -335,6 +335,10 @@ A failure stops as little as it can:
 
 ArgoCD can wait a long time for a cluster that drops packets. So after the first such wait, or an error of ArgoCD that took more than 10 seconds, runtime-manager sends no more creates or updates to that cluster until the next check. The other instances of the cluster that need one show the same error. The next check starts with the instance after the one that waited.
 
+An `IMPORTED` instance is different. An adopt shows the error only on its Operation, and not in `last_error`. When runtime-manager turns auto-sync off for an instance that no adopt works on, the error is only in the log, and the next check tries again.
+
+While ArgoCD waits for such a cluster, a change of its address, a token rotation, a change of its login or an offboard can wait too, up to about 45 seconds. It then goes on and does not fail because of the wait. This is on purpose: no Application is written after an offboard or a move started. When a proxy or a load balancer is in front of runtime-manager, give it a longer read timeout, for example 240 seconds. If the proxy ends the call too early, read the cluster and its Operations before you send the call again: the change of an address or a login goes on without the caller.
+
 An instance leaves `UNKNOWN` by itself when ArgoCD works again.
 
 Each instance has a **delete breaker**. When too many cascade deletes happen in a short time (`reconcile.max_cascade_deletes_per_minute`, default 10), runtime-manager stops sending them until an admin resets the breaker. This keeps one bad change from removing addons from many clusters at once.

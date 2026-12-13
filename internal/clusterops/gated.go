@@ -173,7 +173,7 @@ func (s *Service) RunEndpoint(ctx context.Context, op store.Operation) error {
 	ctx, cancel := s.detach(ctx)
 	defer cancel()
 	failOp := func(msg string) error {
-		fctx, cancel := finishCtx(ctx)
+		fctx, cancel := s.finishCtx(ctx)
 		defer cancel()
 		return s.Store.FinishOperation(fctx, op.ID, store.OpFailed, msg)
 	}

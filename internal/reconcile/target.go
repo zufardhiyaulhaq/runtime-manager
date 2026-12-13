@@ -3,9 +3,12 @@ package reconcile
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -63,6 +66,31 @@ func (m *Manager) targetCall(ctx context.Context, c *argocd.Client, w *clusterWo
 	return w.stopped
 }
 
+// stop is where the calls of a cluster stopped, and the ArgoCD instance of it.
+type stop struct{ argocd, step string }
+
+// setStopped remembers where the calls of the cluster stopped, or forgets it when
+// step is "".
+func (m *Manager) setStopped(cl store.Cluster, step string) {
+	m.stopMu.Lock()
+	defer m.stopMu.Unlock()
+	if step == "" {
+		delete(m.stoppedAt, cl.Name)
+		return
+	}
+	m.stoppedAt[cl.Name] = stop{cl.ArgoCDInstance, step}
+}
+
+// forgetStopped forgets the clusters of an ArgoCD instance that are not READY any
+// more.
+func (m *Manager) forgetStopped(argocd string, ready []string) {
+	m.stopMu.Lock()
+	defer m.stopMu.Unlock()
+	maps.DeleteFunc(m.stoppedAt, func(cluster string, s stop) bool {
+		return s.argocd == argocd && !slices.Contains(ready, cluster)
+	})
+}
+
 // firstStep returns the place in steps where the pass starts. It is the one after
 // the step that stopped the last pass, so an Application that never gets an
 // answer does not keep the others of its cluster from their turn.
@@ -70,7 +98,7 @@ func (m *Manager) firstStep(cluster string, steps []string) int {
 	m.stopMu.Lock()
 	defer m.stopMu.Unlock()
 	for n, s := range steps {
-		if s == m.stoppedAt[cluster] {
+		if s == m.stoppedAt[cluster].step {
 			return (n + 1) % len(steps)
 		}
 	}

@@ -96,6 +96,13 @@ func (e *Error) Denied() bool {
 // with such a token a list can be 200 and leave them out.
 func (e *Error) NoAccess() bool { return e.Denied() || e.Status == http.StatusUnauthorized }
 
+// TargetTimeout is how long a call in which ArgoCD can wait for a target cluster
+// may take (see WithTargetTimeout). ArgoCD itself stops after about 30 s, and its
+// error tells what is wrong. The reconciler holds the row of the cluster during
+// such a write, so a limit on a write of that row must be longer: see
+// clusterlogin.RowTimeout.
+const TargetTimeout = 45 * time.Second
+
 // Client talks to one ArgoCD instance with its token.
 type Client struct {
 	inst adapter.ArgoCDInstance

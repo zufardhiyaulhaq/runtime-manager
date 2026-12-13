@@ -104,6 +104,9 @@ type Manager struct {
 
 	// workers is how many ArgoCD instances have a worker (see clusterLimit).
 	workers atomic.Int32
+	// pushes has one element for each cluster lock that a worker holds or is
+	// about to take (see pushSlots).
+	pushes chan struct{}
 
 	// mu guards the map breakers, not what is in it: the delete breaker
 	// window of each ArgoCD instance, kept in leader memory (see deleteApp).
@@ -131,7 +134,7 @@ type Manager struct {
 	// stopMu guards stoppedAt: the instance at which the calls of a cluster
 	// stopped in the last pass, kept in leader memory (see firstStep).
 	stopMu    sync.Mutex
-	stoppedAt map[string]string
+	stoppedAt map[string]stop
 }
 
 // New returns a Manager.
@@ -176,7 +179,7 @@ func New(d Deps) *Manager {
 		d.Config.ClusterConcurrency = 10
 	}
 	return &Manager{d: d, breakers: map[string]*breaker{}, scans: map[string]time.Time{}, recordChecks: map[string]time.Time{}, errTimes: map[string]time.Time{},
-		lateAnswer: lateAnswer, stoppedAt: map[string]string{}}
+		pushes: make(chan struct{}, maxAllPushes), lateAnswer: lateAnswer, stoppedAt: map[string]stop{}}
 }
 
 // IsLeader reports whether this replica runs the workers now.

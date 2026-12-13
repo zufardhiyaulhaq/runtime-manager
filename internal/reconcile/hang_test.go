@@ -3,6 +3,7 @@ package reconcile_test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,8 +129,9 @@ func TestHangingUpdateAndAdopt(t *testing.T) {
 			if got := e.op(op.ID); got.State != store.OpRunning || got.Message != noAnswer {
 				t.Errorf("operation = %s %q", got.State, got.Message)
 			}
-			if got := e.instance("legacy").ManagementMode; got != "IMPORTED" {
-				t.Errorf("mode = %s", got)
+			// An adopt shows its errors only on the Operation.
+			if got := e.instance("legacy"); got.ManagementMode != "IMPORTED" || got.LastError != "" {
+				t.Errorf("instance = %s %q", got.ManagementMode, got.LastError)
 			}
 			if e.argo.Hung() != 1 {
 				t.Errorf("%d calls without an answer", e.argo.Hung())
@@ -303,5 +305,24 @@ func TestTimeoutCheckHoldsNoConnection(t *testing.T) {
 	e.pass(reconcile.New(e.deps))
 	if n := <-held; n != 0 {
 		t.Errorf("%d connections held during the check (-1: there was no check)", n)
+	}
+}
+
+// A cluster that is not in the pass any more leaves nothing in memory. The
+// clusters of another ArgoCD are not in this pass either, and theirs stays.
+func TestStoppedClusterIsForgotten(t *testing.T) {
+	e, _ := hangEnv(t)
+	m := reconcile.New(e.deps)
+	m.SetStopped("another", "c9", "a")
+	e.argo.Hang("POST", "c1-a")
+	e.put("a", nil)
+	e.pass(m)
+	if got := m.Stopped(); !slices.Equal(got, []string{"c1", "c9"}) {
+		t.Fatalf("stopped clusters = %v, want c1 and c9", got)
+	}
+	storetest.Exec(t, e.store, `UPDATE clusters SET state = 'OFFBOARDED' WHERE name = 'c1'`)
+	e.pass(m)
+	if got := m.Stopped(); !slices.Equal(got, []string{"c9"}) {
+		t.Errorf("stopped clusters = %v, want only c9", got)
 	}
 }

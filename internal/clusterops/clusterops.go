@@ -48,8 +48,11 @@ type Service struct {
 	NewArgoCD func(adapter.ArgoCDInstance) *argocd.Client
 	Log       *slog.Logger // optional
 	// DetachTimeout bounds the work after the cluster lock is held
-	// (optional; 0 means 2 minutes).
+	// (optional; 0 means 3 minutes).
 	DetachTimeout time.Duration
+	// RowTimeout bounds the writes that end such work (optional; 0 means
+	// clusterlogin.RowTimeout).
+	RowTimeout time.Duration
 	// Approval decides which offboards and endpoint changes wait for
 	// approval. nil: none waits.
 	Approval *approval.Service
@@ -84,16 +87,19 @@ func DecodeInput(material json.RawMessage, kubeconfig string) (clusterlogin.Inpu
 	return in, nil
 }
 
-// detachTimeout is the default Service.DetachTimeout.
-const detachTimeout = 2 * time.Minute
+// detachTimeout is the default Service.DetachTimeout: the calls to ArgoCD, and one
+// wait for the cluster row between them.
+const detachTimeout = 2*time.Minute + clusterlogin.RowTimeout
 
-// finishTimeout bounds the writes that end an Operation. They get their own
-// context, so work that used up the detach deadline still ends its record.
-const finishTimeout = 10 * time.Second
-
-// finishCtx returns a fresh context for the writes that end an Operation.
-func finishCtx(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+// finishCtx returns a fresh context, bounded by s.RowTimeout, for the writes that
+// save a login that ArgoCD has and that end an Operation. So work that used up
+// the detach deadline still ends its record.
+func (s *Service) finishCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	d := s.RowTimeout
+	if d <= 0 {
+		d = clusterlogin.RowTimeout
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), d)
 }
 
 // detach returns a context that the caller going away does not cancel,
@@ -208,8 +214,10 @@ func loginErr(err error) error {
 
 // save stores the new login and the audit row, if the cluster did not change
 // since target read it. lastError replaces last_error; nil clears an error and
-// leaves a note.
+// leaves a note. ArgoCD has the login already, so save has its own time.
 func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluster, authConfig json.RawMessage, hash string, lastError *string, action string) (store.Cluster, error) {
+	ctx, cancel := s.finishCtx(ctx)
+	defer cancel()
 	var out store.Cluster
 	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
 		cur, err := tx.GetClusterForUpdate(cl.Name)

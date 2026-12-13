@@ -83,7 +83,7 @@ func open(ctx context.Context, url, schema string) (*Store, error) {
 		}
 	}
 	lcfg := cfg.Copy()
-	lcfg.MaxConns, lcfg.MinConns = lockPoolSize, 0
+	lcfg.MaxConns, lcfg.MinConns = LockConnections, 0
 	lockPool, err := pgxpool.NewWithConfig(ctx, lcfg)
 	if err != nil {
 		pool.Close()
@@ -100,8 +100,9 @@ const clusterLockClass = 1919773548
 // hash of the schema and the name.
 const clusterLockKey = `1919773548, hashtext(current_schema() || '/' || $1)`
 
-// lockPoolSize is the most cluster operations that run at once per replica.
-const lockPoolSize = 8
+// LockConnections is the most cluster operations that run at once per replica:
+// each one holds a connection of the pool for cluster locks.
+const LockConnections = 8
 
 // lockWait is how long LockCluster waits for a free lock connection.
 const lockWait = 2 * time.Second

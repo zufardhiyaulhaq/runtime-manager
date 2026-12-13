@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
@@ -555,5 +556,12 @@ func TestForeignIsSorted(t *testing.T) {
 	recs := []api.Cluster{rec("c1", "https://c", ""), rec("c1", "https://a", ""), rec("c2", "https://0", ""), rec("c1", "https://b", "")}
 	if got := clusterlogin.Foreign(recs, "c1", []string{"https://b"}); !reflect.DeepEqual(got, []string{"https://a", "https://c"}) {
 		t.Errorf("foreign = %v", got)
+	}
+}
+
+// The reconciler holds the cluster row for up to argocd.TargetTimeout.
+func TestRowTimeoutIsLongerThanACreate(t *testing.T) {
+	if clusterlogin.RowTimeout < argocd.TargetTimeout+10*time.Second {
+		t.Errorf("a write of the row waits %s, and a create can hold it for %s", clusterlogin.RowTimeout, argocd.TargetTimeout)
 	}
 }

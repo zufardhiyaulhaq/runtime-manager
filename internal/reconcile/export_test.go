@@ -2,6 +2,8 @@ package reconcile
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
@@ -81,8 +83,36 @@ func (m *Manager) ClusterLimit(workers int) int {
 // ArgoCD instances have a worker.
 func (m *Manager) PushSlots(workers int) int {
 	m.workers.Store(int32(workers))
-	return cap(m.newPushSlots())
+	return cap(m.newPushSlots().own)
 }
 
 // Listed picks the Applications of a list that can be used without a GET.
 var Listed = listed
+
+// HeldLocks is how many cluster locks the passes of workers ArgoCD instances hold
+// at the same time, when each one takes all that it gets.
+func (m *Manager) HeldLocks(workers int) int {
+	m.workers.Store(int32(workers))
+	held := 0
+	for range workers {
+		slots := m.newPushSlots()
+		for {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			_, err := slots.take(ctx)
+			cancel()
+			if err != nil {
+				break
+			}
+			held++
+		}
+	}
+	return held
+}
+
+// SetStopped stores the step at which the last pass of an ArgoCD instance stopped
+// a cluster, and Stopped returns the clusters that have one.
+func (m *Manager) SetStopped(argocd, cluster, step string) {
+	m.stoppedAt[cluster] = stop{argocd, step}
+}
+
+func (m *Manager) Stopped() []string { return slices.Sorted(maps.Keys(m.stoppedAt)) }

@@ -142,6 +142,18 @@ func TestPushSlots(t *testing.T) {
 	}
 }
 
+// With many ArgoCD instances, each one with its slot, the calls of users still get
+// 2 of the connections for cluster locks.
+func TestPushSlotsLeaveLocksForTheAPI(t *testing.T) {
+	for workers, want := range map[int]int{1: 4, 4: 4, 6: 6, 8: 6, 12: 6} {
+		m := reconcile.New(newEnv(t, config.Reconcile{}).deps)
+		got := m.HeldLocks(workers)
+		if got != want || got > store.LockConnections-2 {
+			t.Errorf("%d workers hold %d locks, want %d of %d", workers, got, want, store.LockConnections)
+		}
+	}
+}
+
 // Slow writes hold database connections. The API still gets one.
 func TestPassLeavesConnectionsForTheAPI(t *testing.T) {
 	t.Setenv(storetest.URLEnv, storetest.URL(t)+"&pool_max_conns=4")

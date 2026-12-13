@@ -79,6 +79,7 @@ func (m *Manager) pass(ctx context.Context, name string) (err error) {
 			ready = append(ready, cl.Name)
 		}
 	}
+	m.forgetStopped(name, ready)
 	var (
 		mu            sync.Mutex // guards the rest
 		tried, failed int
@@ -275,9 +276,7 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 			return err
 		}
 	}
-	m.stopMu.Lock()
-	m.stoppedAt[cl.Name] = w.stoppedAt
-	m.stopMu.Unlock()
+	m.setStopped(cl, w.stoppedAt)
 	return nil
 }
 

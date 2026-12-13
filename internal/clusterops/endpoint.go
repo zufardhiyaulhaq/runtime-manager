@@ -200,7 +200,7 @@ func (e *notPushed) Unwrap() error { return e.err }
 // may have used up the deadline of ctx, and an Operation left RUNNING never ends,
 // so the write has its own.
 func (s *Service) failOp(ctx context.Context, op store.Operation, status int, msg string) error {
-	fctx, cancel := finishCtx(ctx)
+	fctx, cancel := s.finishCtx(ctx)
 	defer cancel()
 	if err := s.Store.FinishOperation(fctx, op.ID, store.OpFailed, msg); err != nil {
 		return err
@@ -247,7 +247,7 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, ac *argocd.Clie
 	if err != nil {
 		state, msg, status = store.OpFailed, lastError, http.StatusBadGateway
 	}
-	done, cancelDone := finishCtx(ctx)
+	done, cancelDone := s.finishCtx(ctx)
 	defer cancelDone()
 	var out store.Cluster
 	err = s.Store.InTx(done, func(tx *store.Tx) error {
@@ -271,9 +271,12 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, ac *argocd.Clie
 	})
 	if err != nil {
 		// ArgoCD has the new record but the row could not follow. Tell the
-		// caller, and end the Operation in its own write.
+		// caller, and end the Operation in its own write, with its own time: the
+		// wait for the row may have used up that of done.
 		msg := "new endpoint is live in ArgoCD, but the cluster row was not updated: " + err.Error()
-		if ferr := s.Store.FinishOperation(done, op.ID, store.OpFailed, msg); ferr != nil && s.Log != nil {
+		fctx, cancel := s.finishCtx(ctx)
+		defer cancel()
+		if ferr := s.Store.FinishOperation(fctx, op.ID, store.OpFailed, msg); ferr != nil && s.Log != nil {
 			s.Log.Error("could not finish operation after a failed row save", "operation", op.ID, "cluster", cl.Name, "err", ferr)
 		}
 		return cl, op, &Error{Status: http.StatusBadGateway, Msg: msg, OperationID: op.ID}

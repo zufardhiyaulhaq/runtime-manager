@@ -1475,10 +1475,10 @@ func TestE2E(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 
-		paused = false
 		if err := docker("unpause"); err != nil {
-			t.Fatal(err)
+			t.Fatal(err) // the cleanup tries once more
 		}
+		paused = false
 		waitFor(t, 3*time.Minute, "the API server of "+t2, func() bool {
 			_, err := k2.CoreV1().Namespaces().Get(bg, "default", metav1.GetOptions{})
 			return err == nil
