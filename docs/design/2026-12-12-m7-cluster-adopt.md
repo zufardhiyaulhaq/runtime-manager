@@ -16,7 +16,7 @@ A team that already runs ArgoCD has its clusters registered there. Onboarding re
 
 ## 3. Two origins
 
-Every cluster has an `origin`: `onboarded` (runtime-manager created its ArgoCD record) or `adopted` (the record was already there). The origin never changes.
+Every cluster has an `origin`: `onboarded` (runtime-manager created its ArgoCD record) or `adopted` (the record was already there). The origin is fixed from ONBOARDING until OFFBOARDED. After that the name is free, and a new onboard or adopt sets it again.
 
 | | onboarded | adopted |
 |---|---|---|
@@ -42,10 +42,11 @@ runtime-manager writes nothing to an adopted record, not even a marker label. Th
 GET /v1/argocd-instances/{i}/unmanaged-clusters        (read)
 → [{name, server, server_version, connection_state, adoptable, reason}]
 ```
-A record is unmanaged when no runtime-manager cluster in state ONBOARDING, READY or OFFBOARDING has its name. A cluster that was released (OFFBOARDED) is unmanaged again. `adoptable` is false, with a `reason`, when:
+A record is unmanaged when no runtime-manager cluster of this ArgoCD instance in state ONBOARDING, READY or OFFBOARDING has its name. A cluster that was released (OFFBOARDED) is unmanaged again. `adoptable` is false, with a `reason`, when:
 - the name fails runtime-manager's cluster name rules;
 - ArgoCD has more than one record with that name;
-- the record's server is used by another runtime-manager cluster.
+- a runtime-manager cluster of another ArgoCD instance uses the name (cluster names are unique in runtime-manager);
+- the record's server is used by another runtime-manager cluster. The address `https://kubernetes.default.svc` means a different cluster in each ArgoCD instance, so it is compared only inside one instance.
 
 ArgoCD's own `in-cluster` record (`https://kubernetes.default.svc`) is listed and can be adopted like any other record. This is how the cluster that runs ArgoCD gets addons.
 
@@ -60,10 +61,12 @@ POST /v1/clusters/{c}:adopt?dry_run=true|false         (admin)
 3. Build the cluster labels: start from the record's own labels, then add the request's labels on top (the request wins on a clash). `env` defaults to the record label `env`, and `provider` to the record label `provider`. Then validate the name, env and labels with the same rules as onboard. The labels are copied once, at adopt. runtime-manager does not keep them in step with the record later.
 4. With `dry_run=true`, stop here and return what would happen: the record, the resulting cluster (name, env, provider, labels), the project name, whether the project exists, and any Applications already in that project.
 5. Write the cluster row with `origin=adopted`, `auth_strategy=external`, empty `auth_config` and `access_config`, state ONBOARDING.
-6. Upsert the AppProject `addons-<c>`.
+6. Upsert the AppProject `addons-<c>`. If a project with that name exists and does not have runtime-manager's managed-by label, someone else made it: adopt returns `409` before step 5 and changes nothing.
 7. Set state READY. The trigger emits `cluster.adopted`.
 
-The call is idempotent. A second call with the same spec returns the READY cluster. A different spec returns `409`, as with onboard. `POST /v1/clusters` (onboard) for a name that is adopted returns `409`, and so does adopt for a name that is onboarded.
+The call is idempotent. On a READY adopted cluster, a call whose given fields (instance, `env`, `provider`, each label) all match the stored cluster returns that cluster, without reading the record again. Any other value returns `409`, as with onboard. A call that failed half-way leaves ONBOARDING, and the same call again finishes it. `POST /v1/clusters` (onboard) for a name that is adopted returns `409`, and so does adopt for a name that is onboarded, in every state but OFFBOARDED.
+
+Onboard also returns `409`, and names `:adopt`, when ArgoCD has a record with the same name and the same server that no earlier attempt of this onboard made. Before M7 it replaced the login in that record.
 
 `GET /v1/clusters` and `GET /v1/clusters/{c}` return `origin`. A list filter `?origin=` is added.
 
