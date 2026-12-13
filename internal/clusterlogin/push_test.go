@@ -257,3 +257,33 @@ func TestLeftoverMessageNamesRemedy(t *testing.T) {
 		}
 	}
 }
+
+// A record with the same name at the same server is not proof of ownership:
+// only prev is. PushNew never replaces the login in such a record.
+func TestPushNewSameServerForeignRecordConflict(t *testing.T) {
+	for _, prev := range []string{"", newServer} {
+		c, f := argo(t)
+		f.PutCluster(rec("c1", oldServer, "foreign"))
+		_, err := clusterlogin.PushNew(ctx, c, rec("c1", oldServer+"/", "new"), prev)
+		if !errors.Is(err, clusterlogin.ErrNameTaken) || !strings.Contains(err.Error(), "/v1/clusters/c1:adopt") {
+			t.Fatalf("prev %q: err = %v, want ErrNameTaken that names :adopt", prev, err)
+		}
+		if n := count(f.ClusterCalls(), "GET "); n != len(f.ClusterCalls()) {
+			t.Errorf("prev %q: calls = %v, want reads only", prev, f.ClusterCalls())
+		}
+		if got := f.ClustersNamed("c1"); len(got) != 1 || got[0].Config.BearerToken != "foreign" {
+			t.Errorf("prev %q: the record changed", prev)
+		}
+	}
+}
+
+func TestPushNewSameServerAsEarlierAttemptUpserts(t *testing.T) {
+	c, f := argo(t)
+	f.PutCluster(rec("c1", oldServer, "earlier"))
+	if _, err := clusterlogin.PushNew(ctx, c, rec("c1", oldServer, "new"), oldServer); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.ClustersNamed("c1"); len(got) != 1 || got[0].Config.BearerToken != "new" {
+		t.Errorf("records = %+v", got)
+	}
+}

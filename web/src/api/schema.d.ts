@@ -212,7 +212,7 @@ export interface paths {
         };
         get: operations["listClusters"];
         put?: never;
-        /** @description Onboards a cluster. Idempotent; the same request on a READY cluster returns 200. The call that makes the cluster READY also installs every addon whose install_selector matches the cluster labels, in depends_on order. Onboarding does not fail because of an install: the result of each one is in auto_installs. A repeat call installs nothing and returns an empty list. Returns 409 when another cluster already has an ArgoCD record at the same server, when ArgoCD already has a record with this name at another server (onboarding never deletes a record it did not create; only the record of an earlier failed attempt of this onboarding is deleted), or when another call for this cluster is running. A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does. With inventory set, env, provider, labels and argocd_endpoint come from that inventory before anything is stored: an inventory that is not configured, or that does not know the cluster, is 422; an inventory that is down or gives a bad answer (another name, bad labels, no endpoint server) is 502 and no row is written. A later request may move a READY cluster to another inventory, or bring newer env, provider and labels from its inventory, when its endpoint and login are the same; the move is audited (set-inventory) and answers 200. */
+        /** @description Onboards a cluster. Idempotent; the same request on a READY cluster returns 200. The call that makes the cluster READY also installs every addon whose install_selector matches the cluster labels, in depends_on order. Onboarding does not fail because of an install: the result of each one is in auto_installs. A repeat call installs nothing and returns an empty list. Returns 409 when another cluster already has an ArgoCD record at the same server, when ArgoCD already has a record with this name at any server (onboarding never replaces or deletes a record it did not create; use :adopt for such a record), when the name is adopted, or when another call for this cluster is running. Only the record of an earlier failed attempt of this onboarding is replaced or deleted. The records are checked before the cluster is stored, so a refused call leaves nothing behind. After an attempt that made no record, the ONBOARDING cluster does not keep the argocd_endpoint.server of that attempt. A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does. With inventory set, env, provider, labels and argocd_endpoint come from that inventory before anything is stored: an inventory that is not configured, or that does not know the cluster, is 422; an inventory that is down or gives a bad answer (another name, bad labels, no endpoint server) is 502 and no row is written. A later request may move a READY cluster to another inventory, or bring newer env, provider and labels from its inventory, when its endpoint and login are the same; the move is audited (set-inventory) and answers 200. */
         post: operations["onboardCluster"];
         delete?: never;
         options?: never;
@@ -290,6 +290,26 @@ export interface paths {
         put?: never;
         /** @description Makes a new token on the cluster, pushes it to ArgoCD, and only then deletes the old tokens. If ArgoCD refuses the new token the old one stays valid and the call returns 502; retry it. Returns 409 for a strategy without token rotation and for a cluster that is not READY. */
         post: operations["rotateClusterToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/clusters/{c}:adopt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The record's name in ArgoCD; the cluster gets the same name */
+                c: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Adopts a cluster that ArgoCD already has. runtime-manager then manages addons on it, and never writes the ArgoCD cluster record or reads its login. The only thing it makes in ArgoCD is the AppProject addons-<cluster>. No addon is installed, also not by install_selector. The server and the Kubernetes version come from the record. The cluster labels are the record's labels with the request's labels on top, copied once. 201 when this call made the cluster READY. Idempotent: on a READY adopted cluster, a call whose given fields all match returns 200 with the cluster and does not call ArgoCD, also with dry_run=true. A call that failed half-way leaves the cluster ONBOARDING; send it again to finish. With dry_run=true every check runs, nothing is written, and the answer is 200 with the plan. 404 when ArgoCD has no record with the name. 409 when it has more than one, when the server or the name is used by another cluster, when the cluster is onboarded, OFFBOARDING or adopted with other values, when the ArgoCD instance is not active, when a project addons-<cluster> exists that runtime-manager did not make, or when another call for this cluster is running. 422 for a bad name or label, an unknown ArgoCD instance, or no env in the request and in the record's labels. 502 when ArgoCD fails. */
+        post: operations["adoptCluster"];
         delete?: never;
         options?: never;
         head?: never;
@@ -865,6 +885,31 @@ export interface components {
                 kubeconfig?: string;
                 kubeconfig_ref?: string;
             };
+        };
+        AdoptClusterRequest: {
+            argocd_instance: string;
+            /** @description Defaults to the record's label env; 422 when both are empty */
+            env?: string;
+            /** @description Defaults to the record's label provider */
+            provider?: string;
+            /** @description Added to the record's labels; the request wins on a clash. Kubernetes label keys and values; others are 422 */
+            labels?: {
+                [key: string]: string;
+            };
+        };
+        /** @description What an adopt would do */
+        AdoptClusterPlan: {
+            record: components["schemas"]["UnmanagedCluster"];
+            env: string;
+            provider: string;
+            labels: {
+                [key: string]: string;
+            };
+            /** @description The AppProject of the cluster */
+            project: string;
+            project_exists: boolean;
+            /** @description Applications that are in the project already; a release waits until they are gone */
+            apps_in_project: string[];
         };
         AuthRequest: {
             /** @description Replaces the stored auth config when set. It is stored, so it must never hold a secret (exec env included). Each strategy accepts only its own fields; an unknown field is 422 and nothing changes. */
@@ -1866,6 +1911,8 @@ export interface operations {
             query?: {
                 limit?: components["parameters"]["limit"];
                 cursor?: components["parameters"]["cursor"];
+                /** @description Only clusters of this origin */
+                origin?: "onboarded" | "adopted";
             };
             header?: never;
             path?: never;
@@ -2027,6 +2074,42 @@ export interface operations {
         };
         responses: {
             200: components["responses"]["Cluster"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    adoptCluster: {
+        parameters: {
+            query?: {
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The record's name in ArgoCD; the cluster gets the same name */
+                c: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdoptClusterRequest"];
+            };
+        };
+        responses: {
+            /** @description The cluster, READY before this call, or the plan of a dry run */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": (components["schemas"]["Cluster"] & {
+                        name: string;
+                        origin: string;
+                        state: string;
+                    }) | components["schemas"]["AdoptClusterPlan"];
+                };
+            };
+            201: components["responses"]["Cluster"];
             default: components["responses"]["Problem"];
         };
     };

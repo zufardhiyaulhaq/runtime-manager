@@ -1,6 +1,6 @@
 // Package adopt finds the ArgoCD cluster records runtime-manager does not
-// manage and decides which of them it can adopt (M7). The checks live here, in
-// one place, so the list and the adopt call cannot disagree.
+// manage, decides which of them it can adopt, and adopts one (M7). The checks
+// live here, in one place, so the list and the adopt call cannot disagree.
 package adopt
 
 import (
@@ -68,7 +68,7 @@ func (s *Service) Unmanaged(ctx context.Context, instance string) ([]Candidate, 
 	if err != nil {
 		return nil, err
 	}
-	v, err := s.view(ctx, instance, records)
+	v, err := s.view(ctx, instance, records, "")
 	if err != nil {
 		return nil, err
 	}
@@ -90,14 +90,15 @@ func (s *Service) Unmanaged(ctx context.Context, instance string) ([]Candidate, 
 
 // Find looks up the record named name in an ArgoCD instance and applies the
 // same checks as Unmanaged. It returns 404 when no record has the name, and
-// 409 when a live runtime-manager cluster of the instance already has it.
+// 409 when a live runtime-manager cluster of the instance already has it. The
+// row of a half-done adopt of name does not count: the next call finishes it.
 // A record that fails a check is returned with Adoptable false.
 func (s *Service) Find(ctx context.Context, instance, name string) (Record, error) {
 	records, err := s.records(ctx, instance)
 	if err != nil {
 		return Record{}, err
 	}
-	v, err := s.view(ctx, instance, records)
+	v, err := s.view(ctx, instance, records, name)
 	if err != nil {
 		return Record{}, err
 	}
@@ -141,7 +142,15 @@ type view struct {
 	named    map[string]int // ArgoCD records per name
 }
 
-func (s *Service) view(ctx context.Context, instance string, records []api.Cluster) (*view, error) {
+// halfAdopted reports whether c is a cluster of instance whose adopt started
+// and did not finish.
+func halfAdopted(c store.Cluster, instance string) bool {
+	return c.State == store.ClusterOnboarding && c.Origin == store.OriginAdopted && c.ArgoCDInstance == instance
+}
+
+// view reads the clusters. resume is the name whose half-done adopt does not
+// count as live ("" for none).
+func (s *Service) view(ctx context.Context, instance string, records []api.Cluster, resume string) (*view, error) {
 	v := &view{instance: instance, managed: map[string]bool{}, liveBy: map[string]store.Cluster{}, named: map[string]int{}}
 	p := store.Page{Limit: 500}
 	for {
@@ -150,7 +159,7 @@ func (s *Service) view(ctx context.Context, instance string, records []api.Clust
 			return nil, err
 		}
 		for _, c := range items {
-			if c.State == store.ClusterOffboarded {
+			if c.State == store.ClusterOffboarded || (c.Name == resume && halfAdopted(c, instance)) {
 				continue
 			}
 			v.live = append(v.live, c)

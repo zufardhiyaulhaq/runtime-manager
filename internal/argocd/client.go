@@ -210,6 +210,17 @@ func (c *Client) GetProject(ctx context.Context, name string) (api.AppProject, e
 	return out, err
 }
 
+// FindProject reads an AppProject that may not exist. found is false only when
+// ArgoCD itself says so: a 404 from a proxy in front of it is an error.
+func (c *Client) FindProject(ctx context.Context, name string) (p api.AppProject, found bool, err error) {
+	p, err = c.GetProject(ctx, name)
+	var ae *Error
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound && ae.argoBody {
+		return api.AppProject{}, false, nil
+	}
+	return p, err == nil, err
+}
+
 // DeleteProject removes an AppProject.
 func (c *Client) DeleteProject(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(name), nil, nil, nil)

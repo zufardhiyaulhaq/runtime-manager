@@ -14,7 +14,7 @@ import (
 // server. It is wrapped with that name; callers map it to 409.
 var ErrServerTaken = errors.New("server already registered")
 
-// ErrNameTaken means ArgoCD has a record with the cluster's name at another
+// ErrNameTaken means ArgoCD has a record with the cluster's name, at any
 // server, and onboarding cannot prove that record is its own. Callers map it
 // to 409.
 var ErrNameTaken = errors.New("name already registered")
@@ -27,6 +27,19 @@ func TrimServer(server string) string { return strings.TrimRight(server, "/") }
 // name could not all be removed. Push wraps every error that comes after a
 // successful create with it.
 var ErrCleanup = errors.New("new record saved; old records not cleaned")
+
+// notSaved marks an error that came before ArgoCD saved anything.
+type notSaved struct{ error }
+
+func (e notSaved) Unwrap() error { return e.error }
+
+// NotSaved reports whether err from PushNew proves that this push made or
+// changed no record. A caller that keeps the server as proof of ownership must
+// drop it then.
+func NotSaved(err error) bool {
+	var n notSaved
+	return errors.As(err, &n)
+}
 
 // Push writes next to ArgoCD and removes the other records with its name
 // (plan decisions D11 and D12):
@@ -45,41 +58,70 @@ func Push(ctx context.Context, c *argocd.Client, next api.Cluster) (stale []stri
 	return push(ctx, c, next, nil)
 }
 
-// PushNew is Push for onboarding. Onboarding never deletes a record it cannot
-// prove is its own: a record named next.Name at a server other than
-// next.Server and prev gives ErrNameTaken, and nothing is sent. prev is the
-// server an earlier failed attempt of this onboarding used ("" for none); its
-// record is ours, so step 3 deletes it, and only it.
-func PushNew(ctx context.Context, c *argocd.Client, next api.Cluster, prev string) (stale []string, err error) {
-	next.Server, prev = TrimServer(next.Server), TrimServer(prev)
-	named, err := c.ListClusters(ctx, next.Name, "")
+// CheckNew refuses an onboarding that would touch a record it cannot prove is
+// its own. A record named name gives ErrNameTaken, also when it is at server;
+// a record of another name at server gives ErrServerTaken. Only the record at
+// prev is ours: the server an earlier failed attempt of this onboarding used
+// ("" for none). It only reads.
+func CheckNew(ctx context.Context, c *argocd.Client, name, server, prev string) error {
+	server, prev = TrimServer(server), TrimServer(prev)
+	recs, err := c.ListClusters(ctx, "", "")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	for _, r := range named {
-		if r.Name == next.Name && r.Server != next.Server && (prev == "" || r.Server != prev) {
-			return nil, fmt.Errorf("%w: ArgoCD already has a record named %s at %s; onboarding does not delete a record it did not create: delete it in ArgoCD first, or onboard with that server", ErrNameTaken, next.Name, r.Server)
+	for _, r := range recs {
+		switch at := TrimServer(r.Server); {
+		case r.Name == name && (prev == "" || at != prev):
+			return nameTaken(name, r.Server)
+		case r.Name != name && at == server:
+			return serverTaken(r.Name)
 		}
 	}
+	return nil
+}
+
+func nameTaken(name, server string) error {
+	return fmt.Errorf("%w: ArgoCD already has a record named %s at %s, and onboarding does not replace or delete a record it cannot prove it made: adopt it with POST /v1/clusters/%s:adopt, or delete it in ArgoCD first", ErrNameTaken, name, server, name)
+}
+
+func serverTaken(name string) error { return fmt.Errorf("%w as %s", ErrServerTaken, name) }
+
+// PushNew is Push for onboarding. It makes the checks of CheckNew first, so
+// it never replaces or deletes a record it cannot prove is its own. The record
+// at prev is ours: it is replaced when next has the same server, else step 3
+// deletes it, and only it.
+func PushNew(ctx context.Context, c *argocd.Client, next api.Cluster, prev string) (stale []string, err error) {
+	if err := CheckNew(ctx, c, next.Name, next.Server, prev); err != nil {
+		return nil, notSaved{err}
+	}
+	prev = TrimServer(prev)
 	return push(ctx, c, next, func(server string) bool { return prev != "" && server == prev })
 }
 
-// push is Push; ours, when set, limits the deletes of step 3 to the servers
-// it accepts.
+// push is Push; ours, when set, limits the upsert of step 2 and the deletes of
+// step 3 to the servers it accepts.
 func push(ctx context.Context, c *argocd.Client, next api.Cluster, ours func(server string) bool) (stale []string, err error) {
 	next.Server = TrimServer(next.Server)
 	at, err := c.ListClusters(ctx, "", next.Server)
 	if err != nil {
-		return nil, err
+		return nil, notSaved{err}
 	}
 	upsert := false
 	for _, r := range at {
 		if r.Name != next.Name {
-			return nil, fmt.Errorf("%w as %s", ErrServerTaken, r.Name)
+			return nil, notSaved{serverTaken(r.Name)}
+		}
+		if ours != nil && !ours(next.Server) {
+			return nil, notSaved{nameTaken(r.Name, r.Server)}
 		}
 		upsert = true
 	}
 	if _, err := c.CreateCluster(ctx, next, upsert); err != nil {
+		// ArgoCD said no. After any other error it may have saved the record.
+		var ae *argocd.Error
+		if errors.Is(err, argocd.ErrTargetUnreachable) || (errors.As(err, &ae) && ae.Status < 500) {
+			return nil, notSaved{err}
+		}
 		return nil, err
 	}
 	named, err := c.ListClusters(ctx, next.Name, "")

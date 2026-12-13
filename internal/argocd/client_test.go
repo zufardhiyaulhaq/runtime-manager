@@ -294,3 +294,22 @@ func TestConditionsDecode(t *testing.T) {
 		t.Errorf("status = %+v", got.Status)
 	}
 }
+
+// Only ArgoCD's own 404 means that the project does not exist.
+func TestFindProject(t *testing.T) {
+	c, _ := client(t, "fake-token")
+	if _, found, err := c.FindProject(ctx, "addons-c1"); found || err != nil {
+		t.Errorf("missing: found %v err %v", found, err)
+	}
+	if _, err := c.UpsertProject(ctx, api.AppProject{Metadata: api.ObjectMeta{Name: "addons-c1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if p, found, err := c.FindProject(ctx, "addons-c1"); !found || err != nil || p.Metadata.Name != "addons-c1" {
+		t.Errorf("there: %+v found %v err %v", p, found, err)
+	}
+	proxy := httptest.NewServer(http.NotFoundHandler())
+	defer proxy.Close()
+	if _, found, err := argocd.New(adapter.ArgoCDInstance{URL: proxy.URL}, nil).FindProject(ctx, "addons-c1"); found || err == nil {
+		t.Errorf("a proxy's 404: found %v err %v, want an error", found, err)
+	}
+}

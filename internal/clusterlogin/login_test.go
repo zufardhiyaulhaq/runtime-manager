@@ -132,3 +132,21 @@ func TestRefsHashChangesWithRefBytes(t *testing.T) {
 		t.Error("hash did not change with the CA bytes")
 	}
 }
+
+// An adopted cluster has no strategy here: each lookup says so.
+func TestAdoptedClusterHasNoLogin(t *testing.T) {
+	d := clusterlogin.Deps{Strategies: map[string]adapter.ClusterAuthStrategy{"stub": stub{}}}
+	cl := cluster(clusterlogin.StrategyExternal)
+	ep := adapter.Endpoint{Server: "https://10.0.0.10:6443"}
+	_, loginErr := d.Login(ctx, cl, ep, clusterlogin.Input{})
+	_, _, rotateErr := d.Rotate(ctx, cl, ep, clusterlogin.Input{})
+	for name, err := range map[string]error{"login": loginErr, "rotate": rotateErr, "config": d.ValidateConfig(clusterlogin.StrategyExternal, nil)} {
+		var le *clusterlogin.Error
+		if !errors.As(err, &le) || le.Status != 409 || !strings.Contains(le.Msg, "adopted") {
+			t.Errorf("%s: %v, want 409 that says adopted", name, err)
+		}
+	}
+	if _, err := d.RefsHash(ctx, cl, ep); err != nil {
+		t.Errorf("refs hash: %v, want the hash of no refs", err)
+	}
+}

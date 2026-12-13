@@ -71,6 +71,7 @@ func (s *Server) URL() string { return s.srv.URL }
 func (s *Server) Close()      { s.srv.Close() }
 
 // FailNext makes the next request whose path starts with prefix return code.
+// A prefix with a method ("POST /api/v1/projects") fails only that method.
 func (s *Server) FailNext(prefix string, code int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -471,7 +472,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.clusterCalls = append(s.clusterCalls, call)
 	}
 	for prefix, code := range s.fail {
-		if strings.HasPrefix(r.URL.Path, prefix) {
+		if strings.HasPrefix(r.URL.Path, prefix) || strings.HasPrefix(r.Method+" "+r.URL.Path, prefix) {
 			delete(s.fail, prefix)
 			writeJSON(w, code, map[string]any{"message": "injected failure"})
 			return

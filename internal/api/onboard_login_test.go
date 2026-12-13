@@ -38,7 +38,7 @@ func TestInlineMaterialNeverStored(t *testing.T) {
 	}
 	var bodies []string
 	// A failed call first: its error must not carry the material either.
-	h.argo.FailNext("/api/v1/clusters", 500)
+	h.argo.FailNext("POST /api/v1/clusters", 500)
 	r := h.do("POST", "/v1/clusters", body)
 	if r.Code != 502 {
 		t.Fatalf("failed onboard: %d %s", r.Code, r.Body)

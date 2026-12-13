@@ -13,7 +13,12 @@ func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, next, err := s.d.Store.ListClusters(r.Context(), store.ClusterFilter{}, p)
+	origin := r.URL.Query().Get("origin")
+	if origin != "" && origin != store.OriginOnboarded && origin != store.OriginAdopted {
+		WriteProblem(w, http.StatusBadRequest, "", "origin must be onboarded or adopted")
+		return
+	}
+	items, next, err := s.d.Store.ListClusters(r.Context(), store.ClusterFilter{Origin: origin}, p)
 	if err != nil {
 		s.storeErr(w, r, err)
 		return

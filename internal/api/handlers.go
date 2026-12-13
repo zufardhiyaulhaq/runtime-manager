@@ -80,6 +80,7 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"deleteOverlay":         s.deleteOverlay,
 		"listClusters":          s.listClusters,
 		"onboardCluster":        s.onboardCluster,
+		"adoptCluster":          s.adoptCluster,
 		"getCluster":            s.getCluster,
 		"getCapabilities":       s.getCapabilities,
 		"offboardCluster":       s.offboardCluster,

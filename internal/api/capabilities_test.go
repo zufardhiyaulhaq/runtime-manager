@@ -198,6 +198,9 @@ func TestInstallSelectorSkipsExistingName(t *testing.T) {
 		t.Fatalf("onboard: %d %s", r.Code, r.Body)
 	}
 	h.exec(`UPDATE clusters SET state = 'OFFBOARDED' WHERE name = 'c1'`)
+	if err := h.argoClient().DeleteClusterByServer(t.Context(), argoServer); err != nil { // as the offboard does
+		t.Fatal(err)
+	}
 	r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
 	if r.Code != 201 {
 		t.Fatalf("second onboard: %d %s", r.Code, r.Body)

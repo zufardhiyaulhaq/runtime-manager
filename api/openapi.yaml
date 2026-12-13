@@ -283,7 +283,10 @@ paths:
     get:
       operationId: listClusters
       tags: [clusters]
-      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/cursor'}
+        - {name: origin, in: query, description: 'Only clusters of this origin', schema: {type: string, enum: [onboarded, adopted]}}
       responses:
         "200": {$ref: '#/components/responses/ClusterList'}
         default: {$ref: '#/components/responses/Problem'}
@@ -296,9 +299,12 @@ paths:
         cluster labels, in depends_on order. Onboarding does not fail because of an install: the result of each
         one is in auto_installs. A repeat call installs nothing and returns an empty list.
         Returns 409 when another cluster already has an ArgoCD record at the same server, when ArgoCD already
-        has a record with this name at another server (onboarding never deletes a record it did not create;
-        only the record of an earlier failed attempt of this onboarding is deleted), or when another call for
-        this cluster is running. A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does.
+        has a record with this name at any server (onboarding never replaces or deletes a record it did not
+        create; use :adopt for such a record), when the name is adopted, or when another call for this cluster
+        is running. Only the record of an earlier failed attempt of this onboarding is replaced or deleted. The
+        records are checked before the cluster is stored, so a refused call leaves nothing behind. After an
+        attempt that made no record, the ONBOARDING cluster does not keep the argocd_endpoint.server of that attempt.
+        A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does.
         With inventory set, env, provider, labels and argocd_endpoint come from that inventory before anything is
         stored: an inventory that is not configured, or that does not know the cluster, is 422; an inventory that
         is down or gives a bad answer (another name, bad labels, no endpoint server) is 502 and no row is written.
@@ -428,6 +434,39 @@ paths:
                     kubeconfig: {type: string, writeOnly: true, description: 'Base64 kubeconfig; used in memory only, never stored'}
       responses:
         "200": {$ref: '#/components/responses/Cluster'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}:adopt:
+    parameters: [{name: c, in: path, required: true, description: "The record's name in ArgoCD; the cluster gets the same name", schema: {type: string}}]
+    post:
+      operationId: adoptCluster
+      tags: [clusters]
+      description: >-
+        Adopts a cluster that ArgoCD already has. runtime-manager then manages addons on it, and never writes the
+        ArgoCD cluster record or reads its login. The only thing it makes in ArgoCD is the AppProject
+        addons-<cluster>. No addon is installed, also not by install_selector. The server and the Kubernetes
+        version come from the record. The cluster labels are the record's labels with the request's labels on top,
+        copied once. 201 when this call made the cluster READY. Idempotent: on a READY adopted cluster, a call
+        whose given fields all match returns 200 with the cluster and does not call ArgoCD, also with
+        dry_run=true. A call that failed half-way leaves the cluster ONBOARDING; send it again to finish.
+        With dry_run=true every check runs, nothing is written, and the answer is 200 with the plan.
+        404 when ArgoCD has no record with the name. 409 when it has more than one, when the server or the name
+        is used by another cluster, when the cluster is onboarded, OFFBOARDING or adopted with other values, when
+        the ArgoCD instance is not active, when a project addons-<cluster> exists that runtime-manager did not
+        make, or when another call for this cluster is running. 422 for a bad name or label, an unknown ArgoCD
+        instance, or no env in the request and in the record's labels. 502 when ArgoCD fails.
+      parameters: [{name: dry_run, in: query, schema: {type: boolean, default: false}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AdoptClusterRequest'}}}}
+      responses:
+        "200":
+          description: The cluster, READY before this call, or the plan of a dry run
+          headers: {ETag: {$ref: '#/components/headers/ETag'}}
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - allOf: [{$ref: '#/components/schemas/Cluster'}, {type: object, required: [name, origin, state], properties: {name: {type: string}, origin: {type: string}, state: {type: string}}}]
+                  - $ref: '#/components/schemas/AdoptClusterPlan'
+        "201": {$ref: '#/components/responses/Cluster'}
         default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}/namespaces:
     parameters: [{name: c, in: path, required: true, schema: {type: string}}]
@@ -1188,6 +1227,27 @@ components:
             provider: {type: string, default: inline}
             kubeconfig: {type: string, description: 'Base64 kubeconfig; used in memory only, never stored'}
             kubeconfig_ref: {type: string}
+    AdoptClusterRequest:
+      type: object
+      additionalProperties: false
+      required: [argocd_instance]
+      properties:
+        argocd_instance: {type: string}
+        env: {type: string, description: "Defaults to the record's label env; 422 when both are empty"}
+        provider: {type: string, description: "Defaults to the record's label provider"}
+        labels: {type: object, additionalProperties: {type: string}, description: "Added to the record's labels; the request wins on a clash. Kubernetes label keys and values; others are 422"}
+    AdoptClusterPlan:
+      type: object
+      description: What an adopt would do
+      required: [record, env, provider, labels, project, project_exists, apps_in_project]
+      properties:
+        record: {$ref: '#/components/schemas/UnmanagedCluster'}
+        env: {type: string}
+        provider: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
+        project: {type: string, description: The AppProject of the cluster}
+        project_exists: {type: boolean}
+        apps_in_project: {type: array, items: {type: string}, description: 'Applications that are in the project already; a release waits until they are gone'}
     AuthRequest:
       type: object
       properties:

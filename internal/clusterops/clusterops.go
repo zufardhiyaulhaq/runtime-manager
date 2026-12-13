@@ -260,6 +260,9 @@ func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster strin
 	defer unlock()
 	ctx, cancel := s.detach(ctx)
 	defer cancel()
+	if cl.AuthStrategy == clusterlogin.StrategyExternal {
+		return cl, loginErr(clusterlogin.ErrAdopted)
+	}
 	if _, ok := s.Login.Strategies[cl.AuthStrategy].(adapter.TokenRotator); !ok {
 		return cl, fail(http.StatusConflict, "auth strategy %s has no token rotation: use PUT argocd-auth", cl.AuthStrategy)
 	}
