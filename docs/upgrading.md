@@ -43,7 +43,7 @@ No version has this yet. Read it if you run a build from `main` before 0.1.0.
   - Adopt nothing until every replica runs the new build.
   - Do not run an older build against a database that has adopted clusters.
   - Before a rollback, check that no adopted cluster is `OFFBOARDING`. While the old build runs, adopt and release nothing.
-- A cluster that was stuck in `ONBOARDING` before the upgrade is not in the unmanaged list. It is listed only after its onboard call is sent once more.
+- A cluster that was stuck in `ONBOARDING` before the upgrade is not in the unmanaged list. Send its onboard call once more. The call finishes the onboarding, or it finds that the record in ArgoCD is not from runtime-manager, and then the list shows that record.
 - `GET /v1/clusters` has an `origin` filter, and a cluster has an `origin` field.
 
 ## Releasing (for maintainers)

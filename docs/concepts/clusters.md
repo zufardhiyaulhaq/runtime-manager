@@ -23,7 +23,7 @@ The kubeconfig Secrets live in a namespace of their own, not in the release name
 
 runtime-manager then sets up how ArgoCD logs in to the cluster, writes the ArgoCD cluster record, creates the AppProject `addons-<cluster>`, and installs the addons whose `install_selector` matches the cluster's labels.
 
-Onboarding never takes over an ArgoCD record it did not make. When ArgoCD already has a record with the cluster's name, that an earlier try of this onboarding did not make, the call answers `409` and names `:adopt`. When a record has the same server and another name, the call answers `409` and names that other record. Nothing is stored. To use runtime-manager on a cluster that has a record, [adopt it](#adopt-a-cluster-argocd-already-has) by the name of its record.
+Onboarding never takes over an ArgoCD record it did not make. ArgoCD may already have a record with the cluster's name. If no earlier try of this onboarding made that record, the call answers `409` and names `:adopt`. When a record has the same server and another name, the call answers `409` and names that other record. Nothing is stored. To use runtime-manager on a cluster that has a record, [adopt it](#adopt-a-cluster-argocd-already-has) by the name of its record.
 
 ## How ArgoCD logs in
 
@@ -136,7 +136,7 @@ A cluster whose onboarding failed, and for which runtime-manager made no ArgoCD 
 
 **Limits of the record.** The list shows a record as adoptable even when ArgoCD limits it to some projects or to some namespaces. Adopt does not read these limits. An install on such a cluster can then fail in ArgoCD. Check the record first.
 
-**A ServiceAccount stays.** When adopt takes a cluster whose onboarding failed, the onboarding may have made a ServiceAccount on the cluster. Its name is `argocd-manager` in the namespace `kube-system`, unless `auth.config` gave other values. Adopt does not remove it. Remove it by hand if you do not need it.
+**A ServiceAccount stays.** When adopt takes a cluster whose onboarding failed, the onboarding may have made a ServiceAccount on the cluster. Its name is `argocd-manager` in the namespace `kube-system`, unless `auth.config` gave other values. Adopt does not remove it. Do not delete it before you check who uses it: `argocd cluster add` uses the same name by default, so it can be the login of the ArgoCD record that you adopted.
 
 ### ArgoCD's `in-cluster`
 
