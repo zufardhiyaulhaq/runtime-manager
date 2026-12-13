@@ -345,7 +345,7 @@ paths:
         message says so. It deletes the AppProject only when the project has runtime-manager's label. An adopted
         cluster can also be released while it is ONBOARDING, for an adopt that cannot be finished, for example
         because its record is gone; this needs no record and no approval. After a release the name can be adopted
-        or onboarded again.
+        again. It can be onboarded only after the owner deletes the record in ArgoCD.
       parameters:
         - {$ref: '#/components/parameters/ifMatch'}
         - {name: mode, in: query, schema: {type: string, enum: [orphan, uninstall], default: orphan}}

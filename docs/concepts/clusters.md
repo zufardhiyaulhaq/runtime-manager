@@ -23,7 +23,7 @@ The kubeconfig Secrets live in a namespace of their own, not in the release name
 
 runtime-manager then sets up how ArgoCD logs in to the cluster, writes the ArgoCD cluster record, creates the AppProject `addons-<cluster>`, and installs the addons whose `install_selector` matches the cluster's labels.
 
-Onboarding never takes over an ArgoCD record it did not make. When ArgoCD already has a record with the same name, or one with the same server that an earlier try of this onboarding did not make, the call answers `409` and names `:adopt`. Nothing is stored. To use runtime-manager on such a cluster, [adopt it](#adopt-a-cluster-argocd-already-has).
+Onboarding never takes over an ArgoCD record it did not make. When ArgoCD already has a record with the cluster's name, that an earlier try of this onboarding did not make, the call answers `409` and names `:adopt`. When a record has the same server and another name, the call answers `409` and names that other record. Nothing is stored. To use runtime-manager on a cluster that has a record, [adopt it](#adopt-a-cluster-argocd-already-has) by the name of its record.
 
 ## How ArgoCD logs in
 
@@ -119,7 +119,7 @@ The audit log has the rows `adopt-start` (the cluster row is written) and `adopt
 
 The call is safe to repeat. On a `READY` adopted cluster, a call with the same values answers `200` with the cluster and does not call ArgoCD. A call with other values answers `409`: adopt does not change an adopted cluster.
 
-**Dry run.** `POST /v1/clusters/<c>:adopt?dry_run=true` makes every check and writes nothing. It answers `200` with the plan: the record, the `env`, `provider` and `labels` the cluster would get, the `project` name, `project_exists`, and `apps_in_project`, which are the Applications that are in the project now. Adopt does not change those Applications.
+**Dry run.** `POST /v1/clusters/<c>:adopt?dry_run=true` makes every check and writes nothing. It answers `200` with the plan. On a `READY` adopted cluster with the same values, the answer is the cluster and not a plan. The plan holds: the record, the `env`, `provider` and `labels` the cluster would get, the `project` name, `project_exists`, and `apps_in_project`, which are the Applications that are in the project now. Adopt does not change those Applications.
 
 **What stops an adopt:**
 
@@ -133,6 +133,10 @@ The call is safe to repeat. On a `READY` adopted cluster, a call with the same v
 **An adopt that did not finish.** When ArgoCD fails in the middle, the cluster stays `ONBOARDING`. Send the same call again to finish it. If that cannot work any more (for example, the record is gone), [release](#release-a-cluster) the cluster.
 
 A cluster whose onboarding failed, and for which runtime-manager made no ArgoCD record, can also be adopted, from any ArgoCD instance. This is the way out when you register the cluster in ArgoCD yourself after a failed onboarding. When runtime-manager may have made a record, adopt answers `409` and tells you to send the onboard call again.
+
+**Limits of the record.** The list shows a record as adoptable even when ArgoCD limits it to some projects or to some namespaces. Adopt does not read these limits. An install on such a cluster can then fail in ArgoCD. Check the record first.
+
+**A ServiceAccount stays.** When adopt takes a cluster whose onboarding failed, the onboarding may have made a ServiceAccount on the cluster. Its name is `argocd-manager` in the namespace `kube-system`, unless `auth.config` gave other values. Adopt does not remove it. Remove it by hand if you do not need it.
 
 ### ArgoCD's `in-cluster`
 
@@ -160,28 +164,35 @@ call() {   # call <name> <body>: sets $code; the answer is in $out
 inst=$(jq -rn --arg v "$INSTANCE" '$v | @uri')
 list=$(curl -sSf -H "Authorization: Bearer $TOKEN" \
   "$RM/v1/argocd-instances/$inst/unmanaged-clusters") || exit 1
+jq -e '.items | type == "array"' <<<"$list" >/dev/null 2>&1 || { echo "the list is not JSON"; exit 1; }
+names=$(jq -r '.items[] | select(.adoptable) | .name' <<<"$list")
 
 failed=0
 while IFS= read -r name; do
+  [ -n "$name" ] || continue
   body=$(jq -nc --arg i "$INSTANCE" '{argocd_instance: $i}')
   call "$name" "$body" || { echo "$name: curl failed"; failed=$((failed + 1)); continue; }
-  if [ "$code" = 422 ] && [ -n "$FALLBACK_ENV" ] && jq -e '.detail | startswith("env is required")' "$out" >/dev/null; then
+  if [ "$code" = 422 ] && [ -n "$FALLBACK_ENV" ] && jq -e '.detail | startswith("env is required")' "$out" >/dev/null 2>&1; then
     body=$(jq -nc --arg i "$INSTANCE" --arg e "$FALLBACK_ENV" '{argocd_instance: $i, env: $e}')
     call "$name" "$body" || { echo "$name: curl failed"; failed=$((failed + 1)); continue; }
+  fi
+  if ! jq -e 'type == "object"' "$out" >/dev/null 2>&1; then
+    echo "$name: failed $code, the answer is not JSON"; failed=$((failed + 1)); continue
   fi
   case $code in
     200|201) jq -r --arg n "$name" '"\($n): ok, " + (if has("project") then "env=\(.env) project_exists=\(.project_exists) apps_in_project=\(.apps_in_project | length)" else "state=\(.state) origin=\(.origin)" end)' "$out" ;;
     *)       jq -r --arg n "$name" --arg c "$code" '"\($n): failed \($c), \(.detail // "no detail")"' "$out"; failed=$((failed + 1)) ;;
   esac
-done < <(jq -r '.items[] | select(.adoptable) | .name' <<<"$list")
+done <<<"$names"
 
 echo "failed: $failed"
 [ "$failed" -eq 0 ]
 ```
 
-Run it in 2 steps. First the dry run, and read every line. Then the real run, with the same settings:
+Run it in 2 steps. First the dry run, and read every line. Then the real run, with the same settings. `RM`, `TOKEN` and `INSTANCE` must be set; `RM` and `TOKEN` must be exported, because the script is a child process:
 
 ```console
+export RM=http://localhost:8080 TOKEN=...   # the admin token
 # 1. Env from the label env of each record. A record without that label fails with 422.
 INSTANCE=main bash adopt-all.sh
 INSTANCE=main DRY_RUN=false bash adopt-all.sh
@@ -191,7 +202,7 @@ INSTANCE=main FALLBACK_ENV=dev bash adopt-all.sh
 INSTANCE=main FALLBACK_ENV=dev DRY_RUN=false bash adopt-all.sh
 ```
 
-The script sends `FALLBACK_ENV` only for a record that has no `env` label, so a record with the label keeps its own value. A cluster whose adopt did not finish is no longer in the list, so the script does not see it. Send the adopt call for it by name.
+The script sends `FALLBACK_ENV` only for a record that has no `env` label, so a record with the label keeps its own value. An answer that is not JSON (for example an HTML page from a proxy) shows the name and the status code, and counts as failed. A cluster whose adopt did not finish is no longer in the list, so the script does not see it. Send the adopt call for it by name.
 
 ## Release a cluster
 
@@ -203,7 +214,7 @@ A release:
 - deletes the AppProject `addons-<cluster>`, but only when it has runtime-manager's label. A project without it belongs to someone else. It stays, with every Application in it that has no runtime-manager label, and the final message says so.
 - waits while Applications that no instance owns are in the project, as an offboard does.
 
-What stays: the ArgoCD cluster record, its login, the namespaces, and, in `orphan` mode, everything that runs on the cluster. The release does not read the record, so it also works when the owner deleted or changed the record. The last message of the Operation says that the record and its login were left as they were. Then the cluster is `OFFBOARDED`, the record is in the list of unmanaged clusters again, and the name can be adopted or onboarded again.
+What stays: the ArgoCD cluster record, its login, the namespaces, and, in `orphan` mode, everything that runs on the cluster. The release does not read the record, so it also works when the owner deleted or changed the record. The last message of the Operation says that the record and its login were left as they were. Then the cluster is `OFFBOARDED`, the record is in the list of unmanaged clusters again, and the name can be adopted again. It can be onboarded only after the owner deletes the record in ArgoCD, because onboarding never takes over a record.
 
 An approval rule for `offboard` also holds the release of a `READY` cluster. The audit rows are `release-requested` (a gate holds it), `release-start` and `release`. An onboarded cluster has `offboard-start` and `offboard`.
 
