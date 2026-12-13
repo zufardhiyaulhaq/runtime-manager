@@ -164,7 +164,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	if adopted {
 		final = "released; the ArgoCD cluster record and its login were left as they were"
 		if foreign {
-			final += "; the AppProject " + project + " was kept: runtime-manager did not make it"
+			final += "; the AppProject " + project + " was kept: it has no runtime-manager label"
 		}
 	} else {
 		if err := m.deleteRecords(ctx, c, cl.Name); err != nil {

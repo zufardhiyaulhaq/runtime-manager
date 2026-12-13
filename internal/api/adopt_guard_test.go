@@ -206,11 +206,14 @@ func TestReleaseAdoptedKeepsRecord(t *testing.T) {
 			h.access["inline"] = access
 			h.startReconciler(config.Reconcile{})
 			h.install("a", true)
+			// An adopted row has a strategy that can clean nothing up. With one
+			// that can, the access provider shows if a cleanup ran.
+			storetest.Exec(t, h.store, `UPDATE clusters SET auth_strategy = 'serviceaccount-token' WHERE name = 'c1'`)
 			id := h.offboardOp(h.offboard("c1", mode))
 			h.checkReleased(id, releasedMsg)
 			h.recordKept("c1", ownerServer)
 			if n := access.n.Load(); n != 0 {
-				t.Errorf("%d access provider calls, want none: there is nothing to clean up", n)
+				t.Errorf("%d access provider calls, want none: a release runs no cleanup", n)
 			}
 			if _, ok := h.argo.Projects()["addons-c1"]; ok {
 				t.Error("the project is still there")
@@ -438,7 +441,7 @@ func TestReleaseKeepsForeignProject(t *testing.T) {
 	}
 	deletes := len(h.argo.Deletes())
 
-	h.checkReleased(h.offboardOp(h.offboard("c1", "uninstall")), releasedMsg+"; the AppProject addons-c1 was kept: runtime-manager did not make it")
+	h.checkReleased(h.offboardOp(h.offboard("c1", "uninstall")), releasedMsg+"; the AppProject addons-c1 was kept: it has no runtime-manager label")
 	if got := h.argo.Projects()["addons-c1"]; !reflect.DeepEqual(got, p) {
 		t.Errorf("project = %+v, want it unchanged", got)
 	}

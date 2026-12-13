@@ -1,8 +1,8 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../test/msw'
 import { renderWithProviders, useUser, type Role } from '../../test/utils'
 import Adopt from './adopt'
@@ -98,6 +98,10 @@ async function preview(user: ReturnType<typeof userEvent.setup>, dialog: HTMLEle
   await user.click(within(dialog).getByRole('button', { name: 'Preview' }))
 }
 
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 describe('Adopt page', () => {
   it('lists the records with an Adopt button or the reason', async () => {
     show(['admin'])
@@ -126,6 +130,18 @@ describe('Adopt page', () => {
     show(['admin'])
     await table()
     expect(screen.getByLabelText('ArgoCD instance')).toHaveValue('main')
+  })
+
+  // Each read of this list is one cluster list call to ArgoCD.
+  it('reads the records again after 60 s, not after 10 s', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const state = show(['admin'])
+    await table()
+    expect(state.lists).toHaveLength(1)
+    await act(() => vi.advanceTimersByTimeAsync(50_000))
+    expect(state.lists).toHaveLength(1)
+    await act(() => vi.advanceTimersByTimeAsync(10_000))
+    await waitFor(() => expect(state.lists).toHaveLength(2))
   })
 
   it('asks for an instance when there are more', async () => {

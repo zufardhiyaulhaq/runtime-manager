@@ -33,6 +33,9 @@ type AdoptRequest = components['schemas']['AdoptClusterRequest']
 type Plan = components['schemas']['AdoptClusterPlan']
 
 const UNMANAGED = '/v1/argocd-instances/{i}/unmanaged-clusters'
+// Each read of this list is one cluster list call to ArgoCD, so it polls less
+// often than the lists that come from runtime-manager's own database.
+const UNMANAGED_POLL_MS = 60_000
 
 function ClusterLink({ name }: { name: string }) {
   return (
@@ -208,7 +211,7 @@ function AdoptForm({
 }
 
 function Records({ instance, isAdmin }: { instance: string; isAdmin: boolean }) {
-  const list = useCursorList<UnmanagedCluster>(UNMANAGED, { i: instance })
+  const list = useCursorList<UnmanagedCluster>(UNMANAGED, { i: instance }, UNMANAGED_POLL_MS)
   const [filter, setFilter] = useState('')
   // The form keeps its name, so it stays when its row leaves the list.
   const [form, setForm] = useState({ name: '', open: false })

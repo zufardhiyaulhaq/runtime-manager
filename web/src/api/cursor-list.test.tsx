@@ -97,6 +97,27 @@ describe('useCursorList', () => {
     expect(result.current.rows).toHaveLength(1)
   })
 
+  it('polls at the interval it is given, and not while the page is hidden', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let calls = 0
+    server.use(
+      http.get('/v1/operations', () => {
+        calls++
+        return HttpResponse.json({ items: [{ id: 'a' }], next_cursor: '' })
+      }),
+    )
+    renderHook(() => useCursorList<Item>('/v1/operations', {}, 60_000), { wrapper: wrapper() })
+    await waitFor(() => expect(calls).toBe(1))
+    await act(() => vi.advanceTimersByTimeAsync(50_000))
+    expect(calls).toBe(1)
+    await act(() => vi.advanceTimersByTimeAsync(10_000))
+    await waitFor(() => expect(calls).toBe(2))
+
+    act(() => setHidden(true))
+    await act(() => vi.advanceTimersByTimeAsync(120_000))
+    expect(calls).toBe(2)
+  })
+
   it('returns the error', async () => {
     server.use(
       http.get('/v1/operations', () =>
