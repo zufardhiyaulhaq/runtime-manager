@@ -60,6 +60,7 @@ No version has this yet. Read it if you run a build from `main` before 0.1.0.
   2. If the endpoint comes from an inventory, correct the inventory too. Until then, it reports this cluster as an error and does not update its env and labels.
   3. Send `PATCH /v1/clusters/<c>/argocd-endpoint` with the new `proxy_url` or `server`. An empty `proxy_url` removes the proxy. Any other change of the endpoint answers `422` until the same call also replaces the old value. For an ArgoCD instance, send `PATCH /v1/argocd-instances/<i>` with the new `url`.
   4. Change the password at the proxy. The audit log and the old Operations still show it, also the entries of step 3, and runtime-manager never deletes the audit log.
+- **Slow connections are closed.** A client has 30 seconds to send a whole request, and a connection with no request is closed after 2 minutes. Long calls such as an onboarding are not cut.
 - **Event data has `origin`.** Every `cluster.` event now has `origin` in `data` (`onboarded` or `adopted`). A sink that reads `data` with a strict schema must allow the new field. Two new types are added: `cluster.adopted` and `cluster.released` (see [Events](concepts/events.md)).
 - **Older builds can delete an ArgoCD record.** A build from before M7 does not know adopted clusters. When it runs the release of an adopted cluster, it deletes the ArgoCD record. During a rolling upgrade an old replica can be the leader for a while, and after a rollback it can be the leader again. So:
   - Adopt nothing until every replica runs the new build.

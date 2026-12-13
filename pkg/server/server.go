@@ -236,8 +236,12 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	}
 	// Only the API listener is traced; the ops listener (probes, metrics)
 	// is not.
-	apiSrv := &http.Server{Handler: rmotel.Handler(uiMux), ReadHeaderTimeout: 10 * time.Second}
-	opsSrv := &http.Server{Handler: opsH, ReadHeaderTimeout: 10 * time.Second}
+	limits := defaultTimeouts
+	if o.timeouts != nil {
+		limits = *o.timeouts
+	}
+	apiSrv := newHTTPServer(rmotel.Handler(uiMux), limits)
+	opsSrv := newHTTPServer(opsH, limits)
 
 	rctx, rcancel := context.WithCancel(context.Background())
 	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: clusterLogin, NewArgoCD: newArgo,
@@ -283,6 +287,19 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		return fmt.Errorf("server: %w", runErr)
 	}
 	return nil
+}
+
+// timeouts limit how long a client can hold a connection without a full
+// request.
+type timeouts struct{ header, read, idle time.Duration }
+
+var defaultTimeouts = timeouts{header: 10 * time.Second, read: 30 * time.Second, idle: 2 * time.Minute}
+
+// newHTTPServer has no WriteTimeout: an onboard call can take more than 2 minutes
+// before it answers. read ends with the request body, so it does not cut such a
+// call.
+func newHTTPServer(h http.Handler, t timeouts) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: t.header, ReadTimeout: t.read, IdleTimeout: t.idle}
 }
 
 func serve(s *http.Server, l net.Listener) error {
