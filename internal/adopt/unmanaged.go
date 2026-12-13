@@ -18,10 +18,6 @@ import (
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
-// InClusterServer is the address every ArgoCD uses for the cluster it runs in.
-// It means a different cluster in each ArgoCD instance.
-const InClusterServer = "https://kubernetes.default.svc"
-
 // Error is a failure with its HTTP status.
 type Error struct {
 	Status int
@@ -137,7 +133,7 @@ func (s *Service) records(ctx context.Context, instance string) ([]api.Cluster, 
 // view is what the checks need: the live runtime-manager clusters, read once.
 type view struct {
 	instance string
-	live     []store.Cluster // without onboardings that made no record
+	uses     []store.ServerUse
 	managed  map[string]bool // names of live clusters of this instance
 	liveBy   map[string]store.Cluster
 	named    map[string]int // ArgoCD records per name
@@ -163,7 +159,6 @@ func (s *Service) view(ctx context.Context, instance string, records []api.Clust
 			if c.State == store.ClusterOffboarded || c.MadeNoRecord() || (c.Name == resume && halfAdopted(c, instance)) {
 				continue
 			}
-			v.live = append(v.live, c)
 			v.liveBy[c.Name] = c
 			if c.ArgoCDInstance == instance {
 				v.managed[c.Name] = true
@@ -174,6 +169,11 @@ func (s *Service) view(ctx context.Context, instance string, records []api.Clust
 		}
 		p.Cursor = next
 	}
+	uses, err := s.Store.ServerUses(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v.uses = uses
 	for _, r := range records {
 		v.named[r.Name]++
 	}
@@ -199,15 +199,8 @@ func (v *view) reason(r api.Cluster) string {
 	if o, ok := v.liveBy[r.Name]; ok && o.ArgoCDInstance != v.instance {
 		return fmt.Sprintf("cluster %s of ArgoCD instance %s already has this name", o.Name, o.ArgoCDInstance)
 	}
-	server := clusterlogin.TrimServer(r.Server)
-	for _, o := range v.live {
-		if clusterlogin.TrimServer(o.Endpoint.Server) != server {
-			continue
-		}
-		if server == InClusterServer && o.ArgoCDInstance != v.instance {
-			continue
-		}
-		return fmt.Sprintf("server %s is already used by cluster %s of ArgoCD instance %s", server, o.Name, o.ArgoCDInstance)
+	if err := store.ServerUsed(v.uses, r.Name, v.instance, clusterlogin.TrimServer(r.Server)); err != nil {
+		return err.Error()
 	}
 	return ""
 }

@@ -27,3 +27,16 @@ Why each part is needed:
 
 A token without `clusters, get` does not get an error from the list call. ArgoCD returns an empty list, so runtime-manager sees every cluster as missing.
 
+## Permissions on the target cluster
+
+The `serviceaccount-token` login uses an admin kubeconfig of the target cluster, from an [access provider](../concepts/access-providers.md). The other logins need none. An onboarding, a move of the address, a token rotation and an offboard use it, and so does the hourly refresh when a CA ref has a new value. A user with `cluster-admin` is enough. A user with less needs:
+
+| Resource | Verbs | Where |
+|---|---|---|
+| `serviceaccounts` | `get`, `create`, `delete` | the namespace of the ServiceAccount (`kube-system` by default) |
+| `secrets` | `get`, `list`, `create`, `delete` | the same namespace |
+| `clusterrolebindings` | `get`, `create`, `delete` | the cluster |
+| `clusterroles` | `bind` | the ClusterRole that ArgoCD gets (`cluster-admin` by default) |
+
+`list` on `secrets` must be for the whole namespace. runtime-manager uses it to find its own token Secrets, and before it deletes the ServiceAccount, to see whether another login uses it. When `list` is forbidden, an onboarding fails, and a rotation cannot delete the old token. An offboard still ends, but the ServiceAccount, its ClusterRoleBinding and the token Secrets stay. The last message of the Operation says why.
+

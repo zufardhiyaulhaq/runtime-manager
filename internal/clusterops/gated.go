@@ -111,9 +111,10 @@ type endpointChange struct {
 // ApplyEndpoint starts an approved endpoint change. It is the approval
 // Applier for kind update-endpoint: tx already holds the Operation row lock.
 // The cluster must still be READY and unchanged since the request
-// (params.rv), it may not be adopted, and no other endpoint change of it may
-// be RUNNING. The Operation becomes RUNNING; the reconciler then runs the
-// change (RunEndpoint).
+// (params.rv), it may not be adopted, no other endpoint change of it may be
+// RUNNING, and no other live cluster may use the new server. The Operation
+// becomes RUNNING, which takes the server; the reconciler then runs the change
+// (RunEndpoint).
 func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Operation) error {
 	var prm endpointRequest
 	if err := json.Unmarshal(op.Params, &prm); err != nil {
@@ -133,6 +134,14 @@ func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Oper
 	}
 	if running != nil {
 		return &approval.Refused{Msg: "another endpoint change of this cluster is running; send this one again when it ends"}
+	}
+	err = checkServer(tx, cur, prm.Request.To.Server)
+	var used *Error
+	if errors.As(err, &used) {
+		return &approval.Refused{Msg: used.Msg}
+	}
+	if err != nil {
+		return err
 	}
 	ok, err := tx.StartWaitingOperation(op.ID, 0)
 	if err != nil {
@@ -187,8 +196,15 @@ func (s *Service) RunEndpoint(ctx context.Context, op store.Operation) error {
 	if cl.Endpoint != prm.Request.From {
 		return failOp("the cluster endpoint changed after the approval; send the change again")
 	}
-	_, _, err = s.runEndpoint(ctx, cur.Actor, cl, prm.Request.To, clusterlogin.Input{}, cur)
+	err = s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, cl, prm.Request.To.Server) })
 	var oe *Error
+	if errors.As(err, &oe) {
+		return failOp(oe.Msg)
+	}
+	if err != nil {
+		return err
+	}
+	_, _, err = s.runEndpoint(ctx, cur.Actor, cl, prm.Request.To, clusterlogin.Input{}, cur)
 	if errors.As(err, &oe) && oe.OperationID != "" {
 		return nil // the Operation holds the failure
 	}

@@ -27,6 +27,10 @@ Onboarding never takes over an ArgoCD record it did not make. ArgoCD may already
 
 The same holds for the AppProject. When ArgoCD already has a project `addons-<cluster>` that runtime-manager did not make, the call answers `409` and nothing is stored. Rename or delete the project, then send the call again. If runtime-manager made the project and someone removed the label, add the label again instead. runtime-manager checks the project a second time before it writes it. When someone made the project during the call, the answer is also `409`. The cluster then stays `ONBOARDING`, and the same call finishes it after the project is gone.
 
+**One API server belongs to one live cluster.** Onboard, adopt and a move of the address answer `409` when another cluster uses the server: `server https://10.0.0.11:6443 is already used by cluster prod-eu-1 of ArgoCD instance main`. This also holds for clusters of 2 ArgoCD instances, because both would use the same ServiceAccount on the cluster. To move a cluster to another ArgoCD instance, [offboard](#offboard) it with `mode=orphan` first, then onboard it there. An `OFFBOARDED` cluster does not hold its server, and neither does a failed onboarding that made no ArgoCD record. Every ArgoCD uses `https://kubernetes.default.svc` for the cluster it runs in, so this address is compared only within one ArgoCD instance.
+
+runtime-manager compares the address, not the cluster behind it. So 2 separate runtime-manager installs, or 2 URLs of one API server, can still register a cluster twice. [Rotate and offboard](#the-serviceaccount-on-the-cluster) are safe then when the 2 cluster names are different.
+
 ## What belongs to runtime-manager
 
 Other teams can use the same ArgoCD. So runtime-manager puts the label `runtime-manager.io/managed-by=runtime-manager` on every AppProject and Application it makes. It never changes or deletes one without this label.
@@ -49,6 +53,22 @@ If the object is not yours, rename or delete it. If runtime-manager made it and 
 
 Secrets are sent as refs (`k8s-secret://...`) or as `material`, which is used in memory and never stored.
 
+### The ServiceAccount on the cluster
+
+`serviceaccount-token` makes a ServiceAccount (`kube-system/argocd-manager`, unless `auth.config` gives other values), a ClusterRoleBinding and a token Secret on the cluster. Other tools use the same names. `argocd cluster add` also makes an `argocd-manager`. When the ServiceAccount is there already, runtime-manager uses it, but always with a token Secret of its own.
+
+A token Secret of runtime-manager has the name `<ServiceAccount>-token-<8 characters>` and these labels:
+
+| Label | Value |
+|---|---|
+| `app.kubernetes.io/managed-by` | `runtime-manager` |
+| `runtime-manager.io/token-for` | the ServiceAccount |
+| `runtime-manager.io/token-cluster` | the name of the cluster in runtime-manager |
+
+Login, rotate and offboard use and delete only the Secrets with these labels and this cluster's name. They never use or delete a token Secret of another tool or of another cluster.
+
+An offboard deletes the ServiceAccount and the ClusterRoleBinding only when runtime-manager made them and no other token Secret uses the ServiceAccount. If not, both stay, and the last message of the Operation says why, for example `kept ServiceAccount kube-system/argocd-manager: another login uses it`. They also stay when the kubeconfig user may not list Secrets. See [the permissions on the target cluster](../setup/argocd.md#permissions-on-the-target-cluster).
+
 ### Auth config is stored
 
 The `auth.config` of a cluster (onboarding and `PUT argocd-auth`) is stored in the database. Never put a secret in it. Send a token or key as `material` (used in memory only, never stored), or put it in a credential store and send its ref (`token_ref`, `client_cert_ref`, `ca_ref`). Each strategy accepts only its own fields: an unknown field, or a config that is not a JSON object, is refused with 422 before anything is stored.
@@ -60,7 +80,7 @@ The `exec` strategy stores `exec_provider_config` as it is, `env` included. So `
 | Action | Call |
 |---|---|
 | Rotate the ServiceAccount token | `POST /v1/clusters/<c>:rotate-token` |
-| Move the API server address, or change its certificate | `PATCH /v1/clusters/<c>/argocd-endpoint`. ArgoCD tests the new address before anything changes. |
+| Move the API server address, or change its certificate | `PATCH /v1/clusters/<c>/argocd-endpoint`. ArgoCD tests the new address before anything changes. An address that another cluster uses is `409`. |
 | Renew a CA or client certificate | Nothing: when they are credential refs, runtime-manager reads them again every hour and pushes a new value. |
 | Change the login | `PUT /v1/clusters/<c>/argocd-auth` |
 | See what runs | `GET /v1/clusters/<c>/instances`, `.../capabilities`, `.../namespaces` |
@@ -240,7 +260,7 @@ A release also works while the cluster is `ONBOARDING`. Use it for an adopt that
 - `mode=orphan` (the default) deletes the Applications without cascade, so everything keeps running on the cluster.
 - `mode=uninstall` uninstalls each addon with its own `uninstall_policy`, dependents first.
 
-Then runtime-manager deletes the AppProject and the ArgoCD cluster record, and the ServiceAccount when it can still reach the cluster. The name can be onboarded again later. When a project `addons-<cluster>` of someone else was kept, rename or delete that project first.
+Then runtime-manager deletes the AppProject and the ArgoCD cluster record, and the ServiceAccount when it can still reach the cluster and [no other login uses it](#the-serviceaccount-on-the-cluster). The name can be onboarded again later. When a project `addons-<cluster>` of someone else was kept, rename or delete that project first.
 
 What stays after an offboard or a release, in both modes:
 

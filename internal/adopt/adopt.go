@@ -97,7 +97,7 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, r
 		return cl, nil, false, err
 	}
 	if !rec.Adoptable {
-		return cl, nil, false, fail(http.StatusConflict, "the record %s cannot be adopted: %s", name, rec.Reason)
+		return cl, nil, false, cannotAdopt(name, rec.Reason)
 	}
 	want, err := row(rec, inst.Name, req)
 	if err != nil {
@@ -118,6 +118,10 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, r
 	}
 	cl, err = s.write(ctx, p, ac, cur, want, rec.ServerVersion)
 	return cl, nil, err == nil, err
+}
+
+func cannotAdopt(name, reason string) error {
+	return fail(http.StatusConflict, "the record %s cannot be adopted: %s", name, reason)
 }
 
 // refuseLive returns a 409 that says why a live cluster cannot be adopted by
@@ -233,6 +237,16 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 		}
 		if now.RV != cur.RV || !slices.Equal(now.RecordServers, cur.RecordServers) {
 			return fail(http.StatusConflict, "cluster %s changed during this call; retry", want.Name)
+		}
+		// Again, with the write: the cluster lock does not stop a call for
+		// another name with the same server.
+		err = tx.CheckServer(want.Name, want.ArgoCDInstance, want.Endpoint.Server)
+		var used *store.ServerUsedError
+		if errors.As(err, &used) {
+			return cannotAdopt(want.Name, used.Error())
+		}
+		if err != nil {
+			return err
 		}
 		if out, err = tx.UpsertCluster(want); err != nil {
 			return err

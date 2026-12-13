@@ -298,7 +298,9 @@ paths:
         The call that makes the cluster READY also installs every addon whose install_selector matches the
         cluster labels, in depends_on order. Onboarding does not fail because of an install: the result of each
         one is in auto_installs. A repeat call installs nothing and returns an empty list.
-        Returns 409 when another cluster already has an ArgoCD record at the same server, when ArgoCD already
+        Returns 409 when another live cluster uses the same server, in any ArgoCD instance
+        (https://kubernetes.default.svc is compared only within one instance), when another cluster already has an
+        ArgoCD record at the same server, when ArgoCD already
         has a record with this name at any server (onboarding never replaces or deletes a record it did not
         create; use :adopt for such a record), when a project addons-<cluster> exists that runtime-manager did not
         make (it has no runtime-manager label), when the name is adopted, or when another call for this cluster
@@ -386,7 +388,10 @@ paths:
         Changes the server URL, CA, TLS server name or proxy of a READY cluster, as an Operation of kind
         update-endpoint. Each field named in argocd_endpoint replaces the current one; an empty object changes
         nothing and still runs the whole flow. ArgoCD checks the new server before it saves, so a server it
-        cannot reach changes nothing (502, the Operation ends FAILED). A server that another cluster uses is 409.
+        cannot reach changes nothing (502, the Operation ends FAILED). A server that another live
+        cluster uses, or moves to now, is 409 and no Operation is made. This is checked again when a gated change is
+        approved and when it runs: then the Operation ends FAILED. A server that has an ArgoCD record with another
+        name is 409, and the Operation ends FAILED.
         An adopted cluster is 409 too, and no Operation is made: its ArgoCD record belongs to someone else.
         When the new record is saved but an old record of this cluster could not be deleted, the cluster moves
         to the new endpoint, the Operation ends FAILED, and the call returns 502 with operation_id: send the same

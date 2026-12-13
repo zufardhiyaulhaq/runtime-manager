@@ -51,6 +51,21 @@ func mergeEndpoint(cur adapter.Endpoint, patch json.RawMessage) (adapter.Endpoin
 	return out, nil
 }
 
+// checkServer refuses, with 409, to move cl to server when another live cluster
+// uses it. A change that keeps the server takes nothing: it also works for
+// clusters that shared a server before this check existed.
+func checkServer(tx *store.Tx, cl store.Cluster, server string) error {
+	if server == clusterlogin.TrimServer(cl.Endpoint.Server) {
+		return nil
+	}
+	err := tx.CheckServer(cl.Name, cl.ArgoCDInstance, server)
+	var used *store.ServerUsedError
+	if errors.As(err, &used) {
+		return fail(http.StatusConflict, "%v", used)
+	}
+	return err
+}
+
 // MoveEndpoint changes the server URL, CA, TLS server name or proxy of the
 // cluster's ArgoCD record, as an Operation of kind update-endpoint. The whole
 // call runs under the cluster lock.
@@ -60,6 +75,8 @@ func mergeEndpoint(cur adapter.Endpoint, patch json.RawMessage) (adapter.Endpoin
 // the row always moves to the new endpoint, even if an old record could not be
 // deleted (decision D11): ArgoCD has a working record there. The same PATCH
 // again finishes the cleanup.
+//
+// A server that another live cluster uses is 409, and no Operation is made.
 //
 // When an approval rule matches, the checks that need no network run, the
 // cluster row does not change, and the Operation is WAITING_APPROVAL. The
@@ -88,6 +105,10 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 		return cl, op, fail(http.StatusUnprocessableEntity, "argocd_endpoint: set ca_data or ca_ref, not both")
 	}
 	if gate := s.gateFor("update-endpoint", cl); gate != "" {
+		// A request does not take the server: ApplyEndpoint checks again.
+		if err := s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, cl, next.Server) }); err != nil {
+			return cl, op, err
+		}
 		if err := s.Login.ValidateConfig(cl.AuthStrategy, cl.AuthConfig); err != nil {
 			return cl, op, loginErr(err)
 		}
@@ -110,7 +131,11 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 	// Endpoints hold refs and public CA data only, so they may go in params.
 	params, _ := json.Marshal(map[string]adapter.Endpoint{"from": cl.Endpoint, "to": next})
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
-		var err error
+		// The RUNNING Operation takes the server until the row has it.
+		err := checkServer(tx, cl, next.Server)
+		if err != nil {
+			return err
+		}
 		if op, err = tx.CreateOperation(store.Operation{Kind: "update-endpoint", Cluster: cl.Name, Actor: p.Subject, Params: params}); err != nil {
 			return err
 		}

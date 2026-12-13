@@ -154,10 +154,12 @@ func TestEndpointBadServerChangesNothing(t *testing.T) {
 	}
 }
 
+// The server has an ArgoCD record of a cluster that runtime-manager does not
+// know. Only ArgoCD shows it, so the Operation is there already.
 func TestEndpointServerTaken409(t *testing.T) {
 	h := newHarness(t)
 	c1 := endpointCluster(t, h, "c1")
-	endpointClusterAt(t, h, "c2", newServer)
+	h.argo.PutCluster(owned("c2", newServer, nil))
 	r := h.patchEndpoint("c1", map[string]any{"server": newServer}, c1)
 	if r.Code != 409 || !strings.Contains(r.Body.String(), "c2") {
 		t.Fatalf("patch: %d %s", r.Code, r.Body)

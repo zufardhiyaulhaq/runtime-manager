@@ -295,6 +295,11 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		if inst.Status != "active" {
 			return fail(http.StatusConflict, "ArgoCD instance %s is %s and takes no new clusters", inst.Name, inst.Status)
 		}
+		// Again, with the write: the cluster lock does not stop a call for
+		// another name with the same server.
+		if err := checkServer(tx, want); err != nil {
+			return err
+		}
 		row, err = tx.UpsertCluster(want)
 		if err != nil {
 			return err
@@ -422,10 +427,22 @@ func recordErr(err error) error {
 	return fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
 }
 
+// checkServer refuses, with 409, the server of want when another live cluster
+// uses it.
+func checkServer(tx *store.Tx, want store.Cluster) error {
+	err := tx.CheckServer(want.Name, want.ArgoCDInstance, want.Endpoint.Server)
+	var used *store.ServerUsedError
+	if errors.As(err, &used) {
+		return fail(http.StatusConflict, "%v", used)
+	}
+	return err
+}
+
 // checkRecords refuses, with 409, an onboarding that would touch an ArgoCD
-// record or an AppProject that runtime-manager did not make. It asks ArgoCD
-// only when step 0 is about to start an attempt; step 0 decides every other
-// case by itself. The caller holds the cluster lock.
+// record or an AppProject that runtime-manager did not make, or whose server
+// another live cluster uses. It looks only when step 0 is about to start an
+// attempt; step 0 decides every other case by itself. The caller holds the
+// cluster lock.
 func (s *Service) checkRecords(ctx context.Context, want store.Cluster, inst store.ArgoCDInstance) error {
 	cur, err := s.Store.GetCluster(ctx, want.Name)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -435,6 +452,9 @@ func (s *Service) checkRecords(ctx context.Context, want store.Cluster, inst sto
 		(cur.State == store.ClusterOnboarding && cur.Origin == store.OriginOnboarded && cur.ArgoCDInstance == want.ArgoCDInstance)
 	if !starts || inst.Status != "active" {
 		return nil
+	}
+	if err := s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, want) }); err != nil {
+		return err
 	}
 	resolved, err := s.Registry.Get(ctx, want.ArgoCDInstance)
 	if err != nil {
