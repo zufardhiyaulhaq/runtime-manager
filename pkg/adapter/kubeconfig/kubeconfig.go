@@ -2,12 +2,16 @@
 // a credential ref or an access provider. A kubeconfig can name files to read
 // and commands to run. In the runtime-manager process these would be its own
 // files, such as the token of its pod, so only inline data is accepted. Every
-// auth strategy that gets a kubeconfig reads it with RESTConfig.
+// auth strategy that gets a kubeconfig reads it with Clientset or RESTConfig.
 package kubeconfig
 
 import (
 	"fmt"
+	"net/http"
+	"strings"
+	"time"
 
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -55,10 +59,35 @@ func RESTConfig(b []byte) (*rest.Config, error) {
 	if err != nil {
 		return nil, fail("its current context cannot be used: check cluster.proxy-url, and that the user has one complete login")
 	}
-	if _, _, err := rest.DefaultServerUrlFor(rc); err != nil {
+	// The client shows the server in its errors.
+	u, _, err := rest.DefaultServerUrlFor(rc)
+	switch {
+	case err != nil:
 		return nil, fail("cluster.server is not a valid URL")
+	case u.User != nil:
+		return nil, fail("cluster.server must not hold a user or a password")
+	case strings.ContainsAny(cluster.Server, "?#"):
+		return nil, fail("cluster.server must not hold a query or a fragment")
 	}
 	return rc, nil
+}
+
+// Clientset is a client for the current context of kubeconfig b (see
+// RESTConfig). timeout bounds each request. It does not follow a redirect: the
+// client would send its login to wherever the redirect points.
+func Clientset(b []byte, timeout time.Duration) (kubernetes.Interface, error) {
+	rc, err := RESTConfig(b)
+	if err != nil {
+		return nil, err
+	}
+	rc.Timeout = timeout
+	shared, err := rest.HTTPClientFor(rc)
+	if err != nil {
+		return nil, err
+	}
+	hc := *shared // it can be http.DefaultClient
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return kubernetes.NewForConfigAndClient(rc, &hc)
 }
 
 // inlineOnly refuses every field that makes the client read a file or run a

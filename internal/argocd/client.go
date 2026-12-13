@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
@@ -135,7 +136,13 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+		// A url.Error has the whole URL, and the server of a cluster can be a
+		// part of it: an older build may have stored one with a password.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("%w: %s to %s: %v", ErrUnavailable, method, validate.ShownURL(c.inst.URL), err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerMiB<<20+1))

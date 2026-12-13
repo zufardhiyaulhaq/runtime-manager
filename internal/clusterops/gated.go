@@ -35,7 +35,7 @@ func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, g
 		return op, err
 	}
 	action := kind
-	if kind == "offboard" {
+	if kind == approval.KindOffboard {
 		action = Removal(cl)
 	}
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
@@ -128,7 +128,7 @@ func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Oper
 		return &approval.Refused{Msg: err.Error()}
 	}
 	// The cluster row lock is held, so two approvals cannot both pass here.
-	running, err := tx.RunningClusterOperation(op.Cluster, "update-endpoint")
+	running, err := tx.RunningClusterOperation(op.Cluster, approval.KindUpdateEndpoint)
 	if err != nil {
 		return err
 	}
@@ -199,7 +199,9 @@ func (s *Service) RunEndpoint(ctx context.Context, op store.Operation) error {
 	if cl.Endpoint != prm.Request.From {
 		return failOp("the cluster endpoint changed after the approval; send the change again")
 	}
-	err = s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, cl, prm.Request.To.Server) })
+	if err = checkURLs(cl, prm.Request.To); err == nil {
+		err = s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, cl, prm.Request.To.Server) })
+	}
 	var oe *Error
 	if errors.As(err, &oe) {
 		return failOp(oe.Msg)

@@ -3,10 +3,17 @@ package kubeconfig_test
 import (
 	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/kubeconfig"
 )
@@ -57,6 +64,58 @@ func TestRESTConfigRefuses(t *testing.T) {
 				t.Errorf("the error shows the value: %v", err)
 			}
 		})
+	}
+}
+
+// The client puts the server in its errors, so it must hold no secret.
+func TestRESTConfigRefusesSecretsInServer(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://CANARY:CANARY@10.0.0.1:6443": "cluster.server must not hold a user or a password",
+		"https://CANARY@10.0.0.1:6443":        "cluster.server must not hold a user or a password",
+		"CANARY:CANARY@10.0.0.1:6443":         "cluster.server must not hold a user or a password",
+		"https://10.0.0.1:6443?token=CANARY":  "cluster.server must not hold a query or a fragment",
+		"https://10.0.0.1:6443#CANARY":        "cluster.server must not hold a query or a fragment",
+	} {
+		_, err := kubeconfig.RESTConfig([]byte(config(`{server: "`+in+`"}`, `{token: t}`)))
+		var ke *kubeconfig.Error
+		if !errors.As(err, &ke) || ke.Msg != want {
+			t.Errorf("%s: err = %v, want %q", in, err, want)
+		}
+	}
+	for _, in := range []string{"10.0.0.1:6443", "https://[2001:db8::1]:6443", "https://proxy.example.com/k8s/c-1"} {
+		if _, err := kubeconfig.RESTConfig([]byte(config(`{server: "`+in+`"}`, `{token: t}`))); err != nil {
+			t.Errorf("%s: %v, want it accepted", in, err)
+		}
+	}
+}
+
+// The client sends its token again to wherever a redirect points, so it must not
+// follow one.
+func TestClientsetFollowsNoRedirect(t *testing.T) {
+	var hits atomic.Int32
+	second := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer second.Close()
+	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, second.URL+r.URL.Path, code)
+		}))
+		defer first.Close()
+		cs, err := kubeconfig.Clientset([]byte(config(`{server: "`+first.URL+`"}`, `{token: t}`)), 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cs.CoreV1().Secrets("x").Get(t.Context(), "y", metav1.GetOptions{}); err == nil {
+			t.Errorf("%d: get worked", code)
+		}
+		if _, err := cs.CoreV1().Secrets("x").Create(t.Context(), &corev1.Secret{}, metav1.CreateOptions{}); err == nil {
+			t.Errorf("%d: create worked", code)
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("the second server got %d requests, want none", n)
+	}
+	if http.DefaultClient.CheckRedirect != nil {
+		t.Error("the default client changed")
 	}
 }
 

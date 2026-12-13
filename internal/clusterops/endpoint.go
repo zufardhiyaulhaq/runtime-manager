@@ -140,12 +140,12 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 			return cl, op, fail(http.StatusUnprocessableEntity, "a gated endpoint change needs a login built from refs")
 		}
 		change := endpointChange{From: cl.Endpoint, To: next}
-		op, err := s.requestGated(ctx, p, "update-endpoint", gate, cl, endpointRequest{Request: change, RV: cl.RV}, change)
+		op, err := s.requestGated(ctx, p, approval.KindUpdateEndpoint, gate, cl, endpointRequest{Request: change, RV: cl.RV}, change)
 		if err != nil {
 			return cl, op, err
 		}
 		release() // the gate call below needs no lock
-		summary := fmt.Sprintf("change the ArgoCD endpoint of cluster %s from %s to %s", cl.Name, cl.Endpoint.Server, next.Server)
+		summary := fmt.Sprintf("change the ArgoCD endpoint of cluster %s from %s to %s", cl.Name, validate.ShownURL(cl.Endpoint.Server), validate.ShownURL(next.Server))
 		return cl, s.requested(ctx, op, summary), nil
 	}
 	in, err := DecodeInput(req.Material, req.Access.Kubeconfig)
@@ -160,7 +160,7 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 		if err != nil {
 			return err
 		}
-		if op, err = tx.CreateOperation(store.Operation{Kind: "update-endpoint", Cluster: cl.Name, Actor: p.Subject, Params: params}); err != nil {
+		if op, err = tx.CreateOperation(store.Operation{Kind: approval.KindUpdateEndpoint, Cluster: cl.Name, Actor: p.Subject, Params: params}); err != nil {
 			return err
 		}
 		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "update-endpoint", ObjectKind: "cluster", ObjectKey: cl.Name, After: json.RawMessage(params)})

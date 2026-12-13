@@ -85,7 +85,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** @description Lists the cluster records of this ArgoCD instance that no live runtime-manager cluster of the instance owns. A record that cannot be adopted has adoptable false and a reason. It never returns the record's login or labels. 502 when ArgoCD fails or refuses the token. */
+        /** @description Lists the cluster records of this ArgoCD instance that no live runtime-manager cluster of the instance owns. A record that cannot be adopted has adoptable false and a reason. It never returns the record's login or labels, and it shows a server without its user, password, query and fragment. 502 when ArgoCD fails or refuses the token. */
         get: operations["listUnmanagedClusters"];
         put?: never;
         post?: never;

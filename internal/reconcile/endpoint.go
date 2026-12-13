@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
@@ -17,7 +18,7 @@ func (m *Manager) endpoint(ctx context.Context, cl store.Cluster) error {
 	if m.d.ClusterOps == nil {
 		return nil
 	}
-	op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, "update-endpoint")
+	op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, approval.KindUpdateEndpoint)
 	if err != nil || op == nil {
 		return err
 	}

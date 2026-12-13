@@ -171,7 +171,10 @@ A record is **not adoptable** (`adoptable` is `false`, and `reason` says why) wh
 - its name is not a DNS label (cluster names are, as for onboarding);
 - ArgoCD has more than one record with this name;
 - a cluster of another ArgoCD instance in runtime-manager has this name, because cluster names are unique in one runtime-manager;
+- its server is not an `http` or `https` URL, or has a user, a password, a query or a fragment;
 - another runtime-manager cluster already uses its server.
+
+The list shows a server without its user, password, query and fragment. Correct such a record in ArgoCD, then adopt it.
 
 ### Adopt one record
 

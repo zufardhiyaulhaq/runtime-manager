@@ -8,11 +8,13 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
@@ -48,7 +50,7 @@ import (
 // Timeouts follow progress: the Operation fails and the cluster stays
 // OFFBOARDING.
 func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster) error {
-	op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, "offboard")
+	op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, approval.KindOffboard)
 	if err != nil || op == nil {
 		return err
 	}
@@ -203,7 +205,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 
 		// Step 4.
 		if len(others) > 0 {
-			kept += fmt.Sprintf("; kept the ArgoCD record(s) named %s at %s: not made by runtime-manager", cl.Name, strings.Join(others, ", "))
+			kept += fmt.Sprintf("; kept the ArgoCD record(s) named %s at %s: not made by runtime-manager", cl.Name, clusterlogin.ShownServers(others))
 		}
 		final = "offboarded" + kept
 		if why := m.cleanup(ctx, cl); why != "" {
@@ -233,7 +235,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		}
 		// Every running offboard of the cluster: a DELETE may have started
 		// a new one after this one timed out.
-		if err := tx.FinishClusterOperations(cl.Name, "offboard", store.OpSucceeded, final); err != nil {
+		if err := tx.FinishClusterOperations(cl.Name, approval.KindOffboard, store.OpSucceeded, final); err != nil {
 			return err
 		}
 		// The audit row holds the cluster as the API shows it: no auth
@@ -349,7 +351,7 @@ func (m *Manager) deleteRecords(ctx context.Context, c *argocd.Client, name stri
 			continue
 		}
 		if err := clusterlogin.DeleteRecord(ctx, c, rec.Server); err != nil {
-			return nil, fmt.Errorf("delete the record at %s: %w", rec.Server, err)
+			return nil, fmt.Errorf("delete the record at %s: %w", validate.ShownURL(rec.Server), err)
 		}
 		left = slices.DeleteFunc(left, func(s string) bool { return s == clusterlogin.TrimServer(rec.Server) })
 		if err := m.d.Store.SetRecordServersOffboarding(ctx, name, left); err != nil {

@@ -15,8 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"k8s.io/client-go/kubernetes"
-
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
@@ -512,12 +510,7 @@ func Project(cluster string, repos []string) api.AppProject {
 
 // KubeVersionFromKubeconfig reads the API server version as "major.minor".
 func KubeVersionFromKubeconfig(ctx context.Context, kc []byte) (string, error) {
-	cfg, err := kubeconfig.RESTConfig(kc)
-	if err != nil {
-		return "", err
-	}
-	cfg.Timeout = 10 * time.Second
-	cs, err := kubernetes.NewForConfig(cfg)
+	cs, err := kubeconfig.Clientset(kc, 10*time.Second)
 	if err != nil {
 		return "", err
 	}

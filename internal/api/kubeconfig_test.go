@@ -121,3 +121,80 @@ func TestUnsafeKubeconfigIs422(t *testing.T) {
 		t.Errorf("the server of the kubeconfig got %d requests, want none", n)
 	}
 }
+
+// readyThenReal onboards c1 with the fake ServiceAccount strategy, then puts the
+// real one in its place, which reads the kubeconfig.
+func readyThenReal(t *testing.T) (*harness, resp) {
+	t.Helper()
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	cur := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
+	if cur.Code != 201 {
+		t.Fatalf("onboard: %d %s", cur.Code, cur.Body)
+	}
+	h.rdeps.Login.Strategies["serviceaccount-token"] = satoken.New(satoken.Options{TokenWait: time.Second})
+	return h, cur
+}
+
+func kubeconfigFor(server string) map[string]any {
+	return map[string]any{"kubeconfig": base64.StdEncoding.EncodeToString([]byte(`apiVersion: v1
+kind: Config
+current-context: c
+contexts: [{name: c, context: {cluster: c, user: u}}]
+clusters: [{name: c, cluster: {server: "` + server + `"}}]
+users: [{name: u, user: {token: t}}]
+`))}
+}
+
+// A user in the server of a kubeconfig is in every connection error of the
+// client. It must not reach the answer, the Operation or a log.
+func TestKubeconfigServerWithPasswordIsNotShown(t *testing.T) {
+	h, cur := readyThenReal(t)
+	access := kubeconfigFor("https://CANARY:CANARY@127.0.0.1:1")
+	const want = "cluster.server must not hold a user or a password"
+	body := onboardBody("c2", "a1")
+	body["access"], body["argocd_endpoint"] = access, map[string]any{"server": "https://10.0.0.12:6443"}
+	for what, r := range map[string]resp{
+		"rotate": h.do("POST", "/v1/clusters/c1:rotate-token", map[string]any{"access": access}, "If-Match", etag(cur)),
+		"move": h.do("PATCH", "/v1/clusters/c1/argocd-endpoint",
+			map[string]any{"argocd_endpoint": map[string]any{"server": "https://10.0.0.13:6443"}, "access": access}, "If-Match", etag(cur)),
+		"onboard": h.do("POST", "/v1/clusters", body),
+	} {
+		if r.Code != 422 || !strings.Contains(r.Body.String(), want) || strings.Contains(r.Body.String(), "CANARY") {
+			t.Errorf("%s: %d %s", what, r.Code, r.Body)
+		}
+	}
+	if n := h.count(`SELECT count(*) FROM operations WHERE state = 'FAILED' AND message LIKE '%' || $1 || '%'`, want); n != 1 {
+		t.Errorf("%d failed Operations with the reason, want the move", n)
+	}
+	for _, tbl := range []string{"operations", "audit_log", "clusters"} {
+		if strings.Contains(h.tableText(t, tbl), "CANARY") {
+			t.Errorf("table %s holds the user", tbl)
+		}
+	}
+	if strings.Contains(h.logs.String(), "CANARY") {
+		t.Error("a log holds the user")
+	}
+}
+
+// A redirect of the kubeconfig's server is not followed, also by the read of the
+// version.
+func TestKubeconfigRedirectIsNotFollowed(t *testing.T) {
+	var hits atomic.Int32
+	second := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	t.Cleanup(second.Close)
+	first := httptest.NewServer(http.RedirectHandler(second.URL, http.StatusTemporaryRedirect))
+	t.Cleanup(first.Close)
+	h, cur := readyThenReal(t)
+	access := kubeconfigFor(first.URL)
+	if r := h.do("POST", "/v1/clusters/c1:rotate-token", map[string]any{"access": access}, "If-Match", etag(cur)); r.Code != 502 {
+		t.Errorf("rotate: %d %s", r.Code, r.Body)
+	}
+	raw, _ := base64.StdEncoding.DecodeString(access["kubeconfig"].(string))
+	if v, err := onboard.KubeVersionFromKubeconfig(t.Context(), raw); err == nil {
+		t.Errorf("version = %q, want an error", v)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("the second server got %d requests, want none", n)
+	}
+}

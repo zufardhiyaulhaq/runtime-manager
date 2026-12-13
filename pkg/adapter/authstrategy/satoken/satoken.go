@@ -80,12 +80,7 @@ func New(o Options) adapter.ClusterAuthStrategy {
 }
 
 func clientsetFromKubeconfig(kc []byte) (kubernetes.Interface, error) {
-	cfg, err := kubeconfig.RESTConfig(kc)
-	if err != nil {
-		return nil, err
-	}
-	cfg.Timeout = 30 * time.Second
-	return kubernetes.NewForConfig(cfg)
+	return kubeconfig.Clientset(kc, 30*time.Second)
 }
 
 func (s *saStrategy) Name() string         { return "serviceaccount-token" }

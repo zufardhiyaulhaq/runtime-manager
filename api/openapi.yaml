@@ -147,7 +147,8 @@ paths:
       description: >-
         Lists the cluster records of this ArgoCD instance that no live runtime-manager cluster
         of the instance owns. A record that cannot be adopted has adoptable false and a reason.
-        It never returns the record's login or labels. 502 when ArgoCD fails or refuses the token.
+        It never returns the record's login or labels, and it shows a server without its user, password, query
+        and fragment. 502 when ArgoCD fails or refuses the token.
       responses:
         "200": {$ref: '#/components/responses/UnmanagedClusterList'}
         default: {$ref: '#/components/responses/Problem'}

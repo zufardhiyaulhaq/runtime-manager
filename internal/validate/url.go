@@ -51,3 +51,17 @@ func checkURL(s, form string, schemes ...string) error {
 	}
 	return nil
 }
+
+// ShownURL returns the URL s as a message may show it: with no user, query or
+// fragment, because an older build or ArgoCD itself can hold one with a
+// password. A URL without them comes back as it is.
+func ShownURL(s string) string {
+	if !strings.ContainsAny(s, "@?#") {
+		return s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return "(not a valid URL)"
+	}
+	return u.Scheme + "://" + u.Host + u.EscapedPath()
+}

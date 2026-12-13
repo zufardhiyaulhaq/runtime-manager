@@ -468,3 +468,16 @@ func TestAnswerSize(t *testing.T) {
 		t.Errorf("over the limit: err = %v", err)
 	}
 }
+
+// A server can be a part of the URL of a call. One from an older build may hold
+// a password, so an error of the connection names only the instance.
+func TestConnectionErrorHidesServer(t *testing.T) {
+	c := argocd.New(adapter.ArgoCDInstance{URL: "http://svc:CANARY@127.0.0.1:1/argo"}, nil)
+	const server = "https://svc:CANARY@10.0.0.10:6443"
+	_, lerr := c.ListClusters(t.Context(), "", server)
+	for what, err := range map[string]error{"list": lerr, "delete": c.DeleteClusterByServer(t.Context(), server)} {
+		if !errors.Is(err, argocd.ErrUnavailable) || strings.Contains(err.Error(), "CANARY") || !strings.Contains(err.Error(), "http://127.0.0.1:1/argo") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}

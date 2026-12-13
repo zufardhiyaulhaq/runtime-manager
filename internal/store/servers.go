@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 )
 
 // InClusterServer is the address every ArgoCD uses for the cluster it runs in.
@@ -21,7 +23,7 @@ type ServerUsedError struct {
 }
 
 func (e *ServerUsedError) Error() string {
-	return fmt.Sprintf("server %s is already used by cluster %s of ArgoCD instance %s", e.Server, e.Cluster, e.ArgoCDInstance)
+	return fmt.Sprintf("server %s is already used by cluster %s of ArgoCD instance %s", validate.ShownURL(e.Server), e.Cluster, e.ArgoCDInstance)
 }
 
 // ServerUse is a server (no trailing '/') that a live cluster uses.

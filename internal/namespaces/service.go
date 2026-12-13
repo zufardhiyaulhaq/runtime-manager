@@ -149,14 +149,14 @@ func (s *Service) requestDelete(ctx context.Context, p adapter.Principal, gate s
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
 		// The Operation rows first, then the cluster and namespace rows: the
 		// same lock order as an approval, so the two cannot deadlock.
-		if err := tx.SupersedeWaitingClusterOperations(cur.Cluster, "namespace-delete", cur.Name); err != nil {
+		if err := tx.SupersedeWaitingClusterOperations(cur.Cluster, approval.KindNamespaceDelete, cur.Name); err != nil {
 			return err
 		}
 		locked, err := lockRow(tx, cur.Cluster, cur.Name, cur.RV)
 		if err != nil {
 			return err
 		}
-		if op, err = tx.CreateOperation(store.Operation{Kind: "namespace-delete", Cluster: cur.Cluster, State: store.OpWaitingApproval,
+		if op, err = tx.CreateOperation(store.Operation{Kind: approval.KindNamespaceDelete, Cluster: cur.Cluster, State: store.OpWaitingApproval,
 			Gate: gate, Params: raw, Actor: p.Subject}); err != nil {
 			return err
 		}

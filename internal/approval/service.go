@@ -194,7 +194,7 @@ func (s *Service) callbackURL(id string) string {
 // defaultSummary is the summary the poller sends when it asks again. cl is the
 // cluster of op: the offboard of an adopted one is a release.
 func defaultSummary(op store.Operation, cl store.Cluster) string {
-	if op.Kind == "offboard" && cl.Origin == store.OriginAdopted {
+	if op.Kind == KindOffboard && cl.Origin == store.OriginAdopted {
 		return "release of cluster " + op.Cluster + "; its ArgoCD cluster record and login stay"
 	}
 	if op.Instance == "" {
@@ -304,7 +304,7 @@ func (s *Service) Callback(ctx context.Context, id string, h http.Header, body [
 // cancelAction is the role a cancel needs: the role of the original write.
 func cancelAction(kind string) adapter.Action {
 	switch kind {
-	case "install", "update", "uninstall", "adopt", "namespace-delete":
+	case KindInstall, KindUpdate, KindUninstall, KindAdopt, KindNamespaceDelete:
 		return adapter.ActionWriteInstance
 	}
 	return adapter.ActionAdmin

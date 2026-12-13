@@ -33,7 +33,8 @@ func fail(status int, format string, a ...any) error {
 // Candidate is one ArgoCD record, with the verdict. It holds no login and no
 // labels: only what the list shows.
 type Candidate struct {
-	Name            string `json:"name"`
+	Name string `json:"name"`
+	// Server is without a user, a query or a fragment (validate.ShownURL).
 	Server          string `json:"server"`
 	ServerVersion   string `json:"server_version"`
 	ConnectionState string `json:"connection_state"`
@@ -185,7 +186,7 @@ func (s *Service) view(ctx context.Context, instance string, records []api.Clust
 // candidate applies the checks to one record, in a fixed order, and returns
 // the first failure as the reason.
 func (v *view) candidate(r api.Cluster) Candidate {
-	c := Candidate{Name: r.Name, Server: r.Server, ServerVersion: r.Info.ServerVersion, ConnectionState: r.Info.ConnectionState.Status}
+	c := Candidate{Name: r.Name, Server: validate.ShownURL(r.Server), ServerVersion: r.Info.ServerVersion, ConnectionState: r.Info.ConnectionState.Status}
 	c.Reason = v.reason(r)
 	c.Adoptable = c.Reason == ""
 	return c
@@ -200,6 +201,11 @@ func (v *view) reason(r api.Cluster) string {
 	}
 	if o, ok := v.liveBy[r.Name]; ok && o.ArgoCDInstance != v.instance {
 		return fmt.Sprintf("cluster %s of ArgoCD instance %s already has this name", o.Name, o.ArgoCDInstance)
+	}
+	// The cluster would show its server to every viewer, and no call can change
+	// the endpoint of an adopted one.
+	if err := validate.HTTPURL(clusterlogin.TrimServer(r.Server)); err != nil {
+		return "its server " + err.Error()
 	}
 	if err := store.ServerUsed(v.uses, r.Name, v.instance, clusterlogin.TrimServer(r.Server)); err != nil {
 		return err.Error()

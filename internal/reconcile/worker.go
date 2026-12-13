@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
@@ -336,7 +337,7 @@ func (m *Manager) writeApp(ctx context.Context, c *argocd.Client, inst adapter.A
 // uninstall Operation runs: an Application is never deleted otherwise. One
 // without our label is never deleted.
 func (m *Manager) uninstall(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation, appName, project string) error {
-	if op == nil || op.Kind != "uninstall" {
+	if op == nil || op.Kind != approval.KindUninstall {
 		return m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, store.InstanceStatus{State: store.StateDisabled, Warnings: []string{}})
 	}
 	app, err := c.GetApplication(ctx, appName, inst.Namespace, project)

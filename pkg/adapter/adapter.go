@@ -57,7 +57,7 @@ type ClusterAccessProvider interface {
 type LoginInput struct {
 	Cluster ClusterInfo
 	// Kubeconfig is nil unless NeedsBootstrap. It comes from outside: read it
-	// only with kubeconfig.RESTConfig of pkg/adapter/kubeconfig.
+	// only with Clientset or RESTConfig of pkg/adapter/kubeconfig.
 	Kubeconfig  []byte
 	Credentials CredentialStore
 	// Material is login material sent with the request (a token, a client

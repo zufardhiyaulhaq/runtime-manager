@@ -4,6 +4,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -197,5 +198,122 @@ func TestArgoCDInstanceRefusesBadURLs(t *testing.T) {
 		if r.Code != 200 {
 			t.Errorf("%v: %d %s", change, r.Code, r.Body)
 		}
+	}
+}
+
+// noCanary fails when the answer or the log shows a password.
+func (h *harness) noCanary(what string, texts ...string) {
+	h.t.Helper()
+	for _, s := range append(texts, h.logs.String(), h.rlogs.String()) {
+		if strings.Contains(s, "CANARY") {
+			h.t.Errorf("%s shows the password: %s", what, s)
+		}
+	}
+}
+
+// A record of ArgoCD with a password in its server cannot be adopted, because
+// the cluster would show it. The list does not show it either.
+func TestAdoptRefusesBadServers(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	for name, c := range map[string]struct{ server, shown, reason string }{
+		"c1": {"https://svc:CANARY@10.0.0.11:6443", "https://10.0.0.11:6443", "its server must not hold a user or a password"},
+		"c2": {"https://10.0.0.12:6443?token=CANARY", "https://10.0.0.12:6443", "its server must not hold a query or a fragment"},
+		"c3": {"https://10.0.0.13:6443#CANARY", "https://10.0.0.13:6443", "its server must not hold a query or a fragment"},
+		"c4": {"ftp://10.0.0.14", "ftp://10.0.0.14", "its server must be an http or https URL"},
+	} {
+		h.argo.PutCluster(owned(name, c.server, map[string]string{"env": "prod"}))
+		m := h.unmanaged("a1")[name+"@"+c.shown]
+		if m == nil || m["adoptable"] != false || !strings.HasPrefix(m["reason"].(string), c.reason) {
+			t.Errorf("%s in the list: %v", name, m)
+		}
+		for _, path := range []string{name + ":adopt", name + ":adopt?dry_run=true"} {
+			r := h.do("POST", "/v1/clusters/"+path, map[string]any{"argocd_instance": "a1"})
+			if r.Code != 409 || !strings.Contains(r.Body.String(), c.reason) {
+				t.Errorf("%s: %d %s", path, r.Code, r.Body)
+			}
+			h.noCanary(path, r.Body.String())
+		}
+		h.nothingStored(name)
+	}
+	h.noClusterWrite()
+	h.noCanary("the list", h.do("GET", "/v1/argocd-instances/a1/unmanaged-clusters", nil).Body.String())
+}
+
+// The approval system gets no password of the stored server.
+func TestGatedMoveSummaryHidesPassword(t *testing.T) {
+	h := gatedCluster(t)
+	h.storeEndpoint(`{"server": "` + badServer + `"}`)
+	if r := h.gatedPatch(map[string]any{"argocd_endpoint": map[string]any{"server": newServer}}); r.Code != 202 {
+		t.Fatalf("patch: %d %s", r.Code, r.Body)
+	}
+	seen := h.gate.seen()
+	if len(seen) != 1 || seen[0].Summary != "change the ArgoCD endpoint of cluster c1 from "+argoServer+" to "+newServer {
+		t.Errorf("requests = %+v", seen)
+	}
+}
+
+// storeBadServer makes c1 a cluster of an older build whose own record and
+// server have a password.
+func (h *harness) storeBadServer() {
+	h.t.Helper()
+	h.storeEndpoint(`{"server": "` + badServer + `"}`)
+	storetest.Exec(h.t, h.store, `UPDATE clusters SET record_servers = $1 WHERE name = 'c1'`, []string{badServer})
+	h.argo.PutCluster(rec("c1", badServer))
+}
+
+// An old record that cannot be deleted is named without the password, in the
+// answer, the Operation and last_error. So is a record of someone else.
+func TestMoveHidesPasswordOfOldRecord(t *testing.T) {
+	h := newHarness(t)
+	endpointCluster(t, h, "c1")
+	if err := h.argoClient().DeleteClusterByServer(t.Context(), argoServer); err != nil {
+		t.Fatal(err)
+	}
+	h.storeBadServer()
+	h.argo.FailClusterDelete(badServer)
+	h.argo.PutCluster(rec("c1", "https://team:CANARY@10.0.0.77:6443"))
+	r := h.patchEndpoint("c1", map[string]any{"server": newServer}, h.do("GET", "/v1/clusters/c1", nil))
+	if r.Code != 502 || !strings.Contains(r.Body.String(), "old record at "+argoServer+" was not deleted") {
+		t.Errorf("move: %d %s", r.Code, r.Body)
+	}
+	last := h.cluster("c1").LastError
+	if !strings.Contains(last, argoServer) || !strings.Contains(last, "https://10.0.0.77:6443") {
+		t.Errorf("last_error = %q", last)
+	}
+	h.noCanary("the move", r.Body.String(), last, h.op(r.json(t)["operation_id"].(string)).Message)
+}
+
+func TestOffboardHidesPasswordOfRecord(t *testing.T) {
+	h := newHarness(t)
+	endpointCluster(t, h, "c1")
+	if err := h.argoClient().DeleteClusterByServer(t.Context(), argoServer); err != nil {
+		t.Fatal(err)
+	}
+	h.storeBadServer()
+	h.argo.FailClusterDelete(badServer)
+	h.startReconciler(config.Reconcile{})
+	id := h.offboardOp(h.offboard("c1", ""))
+	eventually(t, 10*time.Second, "the failed delete in the message", func() bool {
+		return strings.Contains(h.op(id).Message, "delete the record at "+argoServer)
+	})
+	h.noCanary("the offboard", h.op(id).Message)
+}
+
+// A move that was approved before the URLs were checked ends FAILED, and ArgoCD
+// gets nothing.
+func TestApprovedMoveWithBadURLFails(t *testing.T) {
+	h := gatedCluster(t)
+	op := h.approveEndpoint()
+	storetest.Exec(t, h.store, `UPDATE operations SET params = jsonb_set(params::jsonb, '{request,to,proxy_url}', to_jsonb($1::text)) WHERE id::text = $2`, badProxy, op.ID)
+	n := h.upserts()
+	h.startReconciler(config.Reconcile{})
+	got := h.waitOp(op.ID, store.OpFailed)
+	if !strings.Contains(got.Message, "argocd_endpoint.proxy_url must not") {
+		t.Errorf("message = %q", got.Message)
+	}
+	h.noCanary("the Operation", got.Message)
+	if h.upserts() != n || h.cluster("c1").Endpoint.Server != argoServer {
+		t.Errorf("%d new writes to ArgoCD, endpoint %+v", h.upserts()-n, h.cluster("c1").Endpoint)
 	}
 }

@@ -25,7 +25,7 @@ server.Run(ctx, configPath,
 
 ## A login strategy that reads a kubeconfig
 
-`LoginInput.Kubeconfig` comes from outside: from a request, a credential store or an access provider. It can name files of the runtime-manager pod, or commands to run there. Read it only with `RESTConfig` of [`pkg/adapter/kubeconfig`](../../pkg/adapter/kubeconfig), never with `clientcmd`. It accepts [inline data only](access-providers.md#what-a-kubeconfig-may-hold). Return its error wrapped (`%w`), and the API answers `422`.
+`LoginInput.Kubeconfig` comes from outside: from a request, a credential store or an access provider. It can name files of the runtime-manager pod, or commands to run there. Read it only with [`pkg/adapter/kubeconfig`](../../pkg/adapter/kubeconfig), never with `clientcmd`. `Clientset` gives a client that does not follow redirects, and `RESTConfig` gives only the config. Both accept [inline data only](access-providers.md#what-a-kubeconfig-may-hold). Return their error wrapped (`%w`), and the API answers `422`.
 
 ## A login strategy that makes tokens
 

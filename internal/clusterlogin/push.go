@@ -10,6 +10,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -178,9 +179,9 @@ func CheckNew(ctx context.Context, c *argocd.Client, name, server string, mine *
 // own records of name: an adopt cannot work while one exists.
 func nameTaken(name, server string, there []string) error {
 	if len(there) > 0 {
-		return fmt.Errorf("%w: ArgoCD has a record named %s at %s that runtime-manager cannot prove it made, and one from this onboarding at %s: delete one of them in ArgoCD, then send the onboard call again", ErrNameTaken, name, server, strings.Join(there, ", "))
+		return fmt.Errorf("%w: ArgoCD has a record named %s at %s that runtime-manager cannot prove it made, and one from this onboarding at %s: delete one of them in ArgoCD, then send the onboard call again", ErrNameTaken, name, validate.ShownURL(server), ShownServers(there))
 	}
-	return fmt.Errorf("%w: ArgoCD already has a record named %s at %s, and onboarding does not replace or delete a record it cannot prove it made: adopt it with POST /v1/clusters/%s:adopt, or delete it in ArgoCD first", ErrNameTaken, name, server, name)
+	return fmt.Errorf("%w: ArgoCD already has a record named %s at %s, and onboarding does not replace or delete a record it cannot prove it made: adopt it with POST /v1/clusters/%s:adopt, or delete it in ArgoCD first", ErrNameTaken, name, validate.ShownURL(server), name)
 }
 
 func serverTaken(name string) error { return fmt.Errorf("%w as %s", ErrServerTaken, name) }
@@ -207,7 +208,7 @@ func listWith(ctx context.Context, c *argocd.Client, next api.Cluster) ([]api.Cl
 			return recs, err
 		}
 		if try == 3 {
-			return nil, fmt.Errorf("the new record at %s is not in the list: check that the ArgoCD token may read clusters", next.Server)
+			return nil, fmt.Errorf("the new record at %s is not in the list: check that the ArgoCD token may read clusters", validate.ShownURL(next.Server))
 		}
 		select {
 		case <-ctx.Done():
@@ -243,10 +244,10 @@ func push(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine, r
 			return left, serverTaken(r.Name)
 		}
 		if !known && ready != nil && TrimServer(ready.Endpoint.Server) == next.Server {
-			return left, fmt.Errorf("%w: runtime-manager cannot prove that it made the ArgoCD record of cluster %s at %s, the cluster's own server, so it does not change it; keep the record: an older build can cause this, and docs/upgrading.md has the repair (record_servers)", ErrNameTaken, r.Name, r.Server)
+			return left, fmt.Errorf("%w: runtime-manager cannot prove that it made the ArgoCD record of cluster %s at %s, the cluster's own server, so it does not change it; keep the record: an older build can cause this, and docs/upgrading.md has the repair (record_servers)", ErrNameTaken, r.Name, validate.ShownURL(r.Server))
 		}
 		if !known {
-			return left, fmt.Errorf("%w: ArgoCD has a record named %s at %s, and runtime-manager cannot prove that it made it: delete it in ArgoCD, then try again", ErrNameTaken, r.Name, r.Server)
+			return left, fmt.Errorf("%w: ArgoCD has a record named %s at %s, and runtime-manager cannot prove that it made it: delete it in ArgoCD, then try again", ErrNameTaken, r.Name, validate.ShownURL(r.Server))
 		}
 		upsert = true
 	}
@@ -292,7 +293,7 @@ func push(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine, r
 		}
 		left.Stale = append(left.Stale, r.Server)
 		if err == nil {
-			err = fmt.Errorf("%w: delete record at %s: %w", ErrCleanup, r.Server, derr)
+			err = fmt.Errorf("%w: delete record at %s: %w", ErrCleanup, validate.ShownURL(r.Server), derr)
 		}
 	}
 	after := []string{next.Server}
@@ -342,6 +343,15 @@ func DeleteRecord(ctx context.Context, c *argocd.Client, server string) error {
 	return nil
 }
 
+// ShownServers lists servers for a message, each as validate.ShownURL shows it.
+func ShownServers(servers []string) string {
+	out := make([]string, len(servers))
+	for i, s := range servers {
+		out[i] = validate.ShownURL(s)
+	}
+	return strings.Join(out, ", ")
+}
+
 // ForeignMessage is the last_error of cluster name when records of someone else
 // with that name are at servers, or "" when there is none. The next push, or the
 // hourly check of the reconciler, ends it.
@@ -350,7 +360,7 @@ func ForeignMessage(name string, servers []string) string {
 		return ""
 	}
 	return fmt.Sprintf("%sanother ArgoCD record named %s is at %s; runtime-manager did not make it; Applications that use the name can fail until one of them is gone",
-		store.RecordErrorPrefix, name, strings.Join(servers, ", "))
+		store.RecordErrorPrefix, name, ShownServers(servers))
 }
 
 // LeftoverMessage is the cluster's last_error after a Push that saved the new
@@ -361,7 +371,7 @@ func LeftoverMessage(stale []string, err error) string {
 	const remedy = "; PATCH argocd-endpoint (an empty argocd_endpoint is fine) to delete it"
 	switch {
 	case len(stale) > 0:
-		return fmt.Sprintf("new endpoint is live; old record at %s was not deleted; Applications report a duplicate name until it is gone", strings.Join(stale, ", ")) + remedy
+		return fmt.Sprintf("new endpoint is live; old record at %s was not deleted; Applications report a duplicate name until it is gone", ShownServers(stale)) + remedy
 	case errors.Is(err, ErrCleanup):
 		return fmt.Sprintf("new record is live; old records could not be checked: %v; Applications may report a duplicate name", err) + remedy
 	}

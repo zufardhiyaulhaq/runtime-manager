@@ -595,7 +595,7 @@ func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, name
 	if gate != "" {
 		summary := fmt.Sprintf("uninstall %s (instance %s) on cluster %s", cur.Addon, name, cluster)
 		params := map[string]any{"request": deleteRequest{Cluster: cluster, Instance: name}}
-		op, err := s.requestGated(ctx, p, "uninstall", gate, cluster, name, &cur, params, "", summary)
+		op, err := s.requestGated(ctx, p, approval.KindUninstall, gate, cluster, name, &cur, params, "", summary)
 		if err != nil {
 			return inst, nil, err
 		}
@@ -607,7 +607,7 @@ func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, name
 		if inst, err = s.commitDelete(tx, p.Subject, cur, ""); err != nil {
 			return err
 		}
-		o, err = tx.CreateOperation(store.Operation{Kind: "uninstall", Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, Actor: p.Subject})
+		o, err = tx.CreateOperation(store.Operation{Kind: approval.KindUninstall, Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, Actor: p.Subject})
 		return err
 	})
 	if err != nil {
@@ -733,11 +733,11 @@ func (s *Service) Apply(ctx context.Context, tx *store.Tx, op store.Operation) e
 	}
 	var gen int64
 	switch op.Kind {
-	case "install", "update":
+	case approval.KindInstall, approval.KindUpdate:
 		gen, err = s.applyPut(ctx, tx, op, prm.Request, prm.FreeformRole, want)
-	case "uninstall":
+	case approval.KindUninstall:
 		gen, err = s.applyDelete(ctx, tx, op, want)
-	case "adopt":
+	case approval.KindAdopt:
 		gen, err = s.applyAdopt(ctx, tx, op, prm.Request, prm.FreeformRole, want)
 	default:
 		return &approval.Refused{Msg: "instances cannot apply an Operation of kind " + op.Kind}
@@ -878,7 +878,7 @@ func (s *Service) retryUninstall(ctx context.Context, p adapter.Principal, cur s
 		if err := tx.SupersedeRunning(cur.Cluster, cur.Instance); err != nil {
 			return err
 		}
-		if op, err = tx.CreateOperation(store.Operation{Kind: "uninstall", Cluster: cur.Cluster, Instance: cur.Instance, TargetGeneration: locked.Generation, Actor: p.Subject}); err != nil {
+		if op, err = tx.CreateOperation(store.Operation{Kind: approval.KindUninstall, Cluster: cur.Cluster, Instance: cur.Instance, TargetGeneration: locked.Generation, Actor: p.Subject}); err != nil {
 			return err
 		}
 		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "uninstall", ObjectKind: "instance", ObjectKey: cur.Cluster + "/" + cur.Instance, Before: cur, After: locked})

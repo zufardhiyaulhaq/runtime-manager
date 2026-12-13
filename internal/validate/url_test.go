@@ -69,3 +69,22 @@ func TestEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestShownURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://10.0.0.10:6443":       "https://10.0.0.10:6443",
+		"https://api.example.com/k8s/": "https://api.example.com/k8s/",
+		"api.example.com:6443":         "api.example.com:6443",
+		"":                             "",
+		"https://CANARY:CANARY@10.0.0.10:6443/a%2Fb": "https://10.0.0.10:6443/a%2Fb",
+		"https://CANARY@[2001:db8::1]:6443":          "https://[2001:db8::1]:6443",
+		"https://10.0.0.10:6443?token=CANARY#CANARY": "https://10.0.0.10:6443",
+		"https://CANARY:p w@h":                       "(not a valid URL)",
+		"CANARY:CANARY@h:6443":                       "(not a valid URL)",
+		"CANARY@h":                                   "(not a valid URL)",
+	} {
+		if got := validate.ShownURL(in); got != want {
+			t.Errorf("ShownURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
