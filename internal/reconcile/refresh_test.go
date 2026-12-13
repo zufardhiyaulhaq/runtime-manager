@@ -571,3 +571,26 @@ func TestForeignRecordCheckTriesAgain(t *testing.T) {
 		t.Error("a check that worked ran again before it was due")
 	}
 }
+
+// The client of a pass can be older than a change of the url. Its login must not go
+// to the old address and count as pushed.
+func TestRefreshWhileURLChanges(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: time.Millisecond})
+	e.refreshCluster(true)
+	storetest.Exec(t, e.store, `UPDATE clusters SET refs_hash = 'of-old-bytes' WHERE name = 'c1'`)
+	client := e.deps.NewArgoCD(adapter.ArgoCDInstance{Name: "a1", URL: e.argo.URL(), Token: "argo-token"})
+	storetest.Exec(t, e.store, `UPDATE argocd_instances SET url = 'https://argocd.example.com'`)
+	cl, err := e.store.GetCluster(bg, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile.New(e.deps).Refresh(bg, client, cl); err == nil || !strings.Contains(err.Error(), "the url of ArgoCD instance a1 changed") {
+		t.Errorf("err = %v", err)
+	}
+	if calls := e.argo.ClusterCalls(); len(calls) != 0 {
+		t.Errorf("calls = %v, want none", calls)
+	}
+	if got, _ := e.store.GetCluster(bg, "c1"); got.RefsHash != "of-old-bytes" || got.LastError != "" {
+		t.Errorf("hash %q, error %q: the next pass must try again", got.RefsHash, got.LastError)
+	}
+}

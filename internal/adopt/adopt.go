@@ -88,6 +88,12 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, r
 	if inst.Status != "active" {
 		return cl, nil, false, fail(http.StatusConflict, "ArgoCD instance %s is %s and takes no new clusters", inst.Name, inst.Status)
 	}
+	// Before the record is read: write checks that the url is still the one
+	// of resolved, so the record is from that ArgoCD too.
+	resolved, err := s.Registry.Get(ctx, inst.Name)
+	if err != nil {
+		return cl, nil, false, fail(http.StatusUnprocessableEntity, "%v", err)
+	}
 	rec, err := s.Find(ctx, inst.Name, name)
 	var ae *Error
 	if errors.As(err, &ae) && ae.Status == http.StatusNotFound && halfAdopted(cur, inst.Name) {
@@ -102,10 +108,6 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, r
 	want, err := row(rec, inst.Name, req)
 	if err != nil {
 		return cl, nil, false, err
-	}
-	resolved, err := s.Registry.Get(ctx, inst.Name)
-	if err != nil {
-		return cl, nil, false, fail(http.StatusUnprocessableEntity, "%v", err)
 	}
 	ac := s.NewArgoCD(resolved)
 	exists, err := checkProject(ctx, ac, name)
@@ -202,11 +204,16 @@ func checkProject(ctx context.Context, ac *argocd.Client, cluster string) (bool,
 	return exists, ownErr(err)
 }
 
-// ownErr turns an *onboard.Error into an error of this package.
+// ownErr turns an *onboard.Error or a *clusterlogin.Error into an error of this
+// package.
 func ownErr(err error) error {
 	var oe *onboard.Error
-	if errors.As(err, &oe) {
+	var le *clusterlogin.Error
+	switch {
+	case errors.As(err, &oe):
 		return fail(oe.Status, "%s", oe.Msg)
+	case errors.As(err, &le):
+		return fail(le.Status, "%s", le.Msg)
 	}
 	return err
 }
@@ -232,6 +239,15 @@ func newPlan(ctx context.Context, ac *argocd.Client, rec Record, want store.Clus
 func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Client, cur, want store.Cluster, version string) (store.Cluster, error) {
 	var out store.Cluster
 	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
+		// First: after this the instance cannot change its namespace, so ac
+		// stays right for the rest of the call.
+		inst, err := clusterlogin.CheckURL(tx, ac)
+		if err != nil {
+			return ownErr(err)
+		}
+		if inst.Namespace != ac.Instance().Namespace {
+			return fail(http.StatusConflict, "the namespace of ArgoCD instance %s changed during this call: send the call again", inst.Name)
+		}
 		// UpsertCluster replaces any row, so check that it is still the
 		// row the checks ran on. The cluster lock makes a change rare. A
 		// change of record_servers does not move rv, and it may say that an
@@ -281,8 +297,8 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 		}
 	}
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
-		if err := ownErr(onboard.CheckURL(tx, ac)); err != nil {
-			return err
+		if _, err := clusterlogin.CheckURL(tx, ac); err != nil {
+			return ownErr(err)
 		}
 		now, err := tx.GetClusterForUpdate(want.Name)
 		if err != nil {

@@ -218,11 +218,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	// Check auth.config before step 0 stores it: a secret put in a field
 	// the strategy does not know is refused here, never stored.
 	if err := s.Login.ValidateConfig(req.Auth.Strategy, req.Auth.Config); err != nil {
-		var le *clusterlogin.Error
-		if errors.As(err, &le) {
-			return store.Cluster{}, false, fail(le.Status, "%s", le.Msg)
-		}
-		return store.Cluster{}, false, err
+		return store.Cluster{}, false, loginErr(err)
 	}
 	inst, err := s.Store.GetArgoCDInstance(ctx, req.ArgoCDInstance)
 	if errors.Is(err, store.ErrNotFound) {
@@ -259,6 +255,12 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	var row store.Cluster
 	done := false
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+		// First: after this the instance cannot change its namespace, so what
+		// the rest of the call reads of it stays true.
+		inst, err := tx.ShareArgoCDInstance(req.ArgoCDInstance)
+		if err != nil {
+			return err
+		}
 		cur, err := tx.GetClusterForUpdate(req.Name)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -324,12 +326,8 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		in.Kubeconfig = kc
 	}
 	login, err := s.Login.Login(ctx, row, row.Endpoint, in)
-	var le *clusterlogin.Error
-	switch {
-	case errors.As(err, &le):
-		return row, false, fail(le.Status, "%s", le.Msg)
-	case err != nil:
-		return row, false, err
+	if err != nil {
+		return row, false, loginErr(err)
 	}
 	// ArgoCD reports a cluster's version only once it has Applications on
 	// it, so read it now when we hold a kubeconfig. Best effort: the
@@ -372,8 +370,8 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	created := false
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
 		created = false
-		if err := CheckURL(tx, ac); err != nil {
-			return err
+		if _, err := clusterlogin.CheckURL(tx, ac); err != nil {
+			return loginErr(err)
 		}
 		cur, err := tx.GetClusterForUpdate(req.Name)
 		if err != nil {
@@ -404,14 +402,11 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	return row, err == nil && created, err
 }
 
-// CheckURL refuses, with 409, to make a cluster READY when the url of its ArgoCD
-// instance changed after ac was made: what this call made is in another ArgoCD.
-// The url cannot change until tx ends.
-func CheckURL(tx *store.Tx, ac *argocd.Client) error {
-	inst := ac.Instance()
-	same, err := tx.HasArgoCDURL(inst.Name, inst.URL)
-	if err == nil && !same {
-		return fail(http.StatusConflict, "the url of ArgoCD instance %s changed during this call, so the cluster is not READY: send the call again", inst.Name)
+// loginErr turns a *clusterlogin.Error into an error of this package.
+func loginErr(err error) error {
+	var le *clusterlogin.Error
+	if errors.As(err, &le) {
+		return fail(le.Status, "%s", le.Msg)
 	}
 	return err
 }

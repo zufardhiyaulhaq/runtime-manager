@@ -68,7 +68,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description Stores the ArgoCD token after a test call. The token is never returned. 422 when ArgoCD refuses it. When the instance has clusters that are READY or OFFBOARDING, the token must see the record of at least one of them in ArgoCD, with its name and server. If it does not, the answer is 409: the url can be the one of another ArgoCD, the token may not read clusters, or the records were deleted. For a cluster named in-cluster the project addons-in-cluster with the runtime-manager label must be there too, because every ArgoCD has that record. 502 when ArgoCD fails. 412 when the instance changed during the call. Nothing is stored on an error. A stored token changes the ETag of the instance. */
+        /** @description Stores the ArgoCD token after a test call. The token is never returned. 422 when ArgoCD refuses it. When the instance has clusters that are READY or OFFBOARDING, the token must see the record of at least one of them in ArgoCD, with its name and server. If it does not, the answer is 409: the url can be the one of another ArgoCD, the token may not read clusters, or the records were deleted. For a record at https://kubernetes.default.svc the project addons-(cluster) with the runtime-manager label must be there too, because every ArgoCD can have a record at that server. 502 when ArgoCD fails. 412 when the instance changed during the call. A call that answers a 4xx or a 502 changed nothing. After a 500 the new token may be stored: send the call again. A stored token changes the ETag of the instance. */
         put: operations["putArgoCDCredentials"];
         post?: never;
         delete?: never;

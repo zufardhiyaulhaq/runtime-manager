@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,30 @@ var ErrNameTaken = errors.New("name already registered")
 // TrimServer returns server without trailing '/'. ArgoCD stores a record's
 // server this way, so every server we store, list or compare is trimmed too.
 func TrimServer(server string) string { return strings.TrimRight(server, "/") }
+
+// CheckURL refuses, with an *Error 409, to go on with ac when the url of its ArgoCD
+// instance changed after ac was made: ac then talks to the old address, which can be
+// another ArgoCD. It returns the instance, which cannot change until tx ends. It is
+// the first lock of tx (see ShareArgoCDInstance).
+func CheckURL(tx *store.Tx, ac *argocd.Client) (store.ArgoCDInstance, error) {
+	inst := ac.Instance()
+	now, err := tx.ShareArgoCDInstance(inst.Name)
+	if err != nil {
+		return now, err
+	}
+	if !now.SameURL(inst.URL) {
+		return now, fail(http.StatusConflict, "the url of ArgoCD instance %s changed during this call: send the call again", inst.Name)
+	}
+	return now, nil
+}
+
+// CheckURLNow is CheckURL in its own transaction, for right before a push.
+func CheckURLNow(ctx context.Context, st *store.Store, ac *argocd.Client) error {
+	return st.InTx(ctx, func(tx *store.Tx) error {
+		_, err := CheckURL(tx, ac)
+		return err
+	})
+}
 
 // ErrCleanup means the new record was saved, but old records with the same
 // name could not all be removed. Push wraps every error that comes after a

@@ -161,7 +161,9 @@ func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Oper
 // RunEndpoint returns an error that wraps store.ErrBusy, changes nothing, and
 // the next pass tries again. Then it runs the same steps as MoveEndpoint from
 // the login on, to params.request.to, with no login material, and ends the
-// Operation. Any other error means the Operation could not be read or ended.
+// Operation. When the ArgoCD instance has no token, or its url changed meanwhile,
+// it returns an error and the Operation stays RUNNING for the next pass. Any other
+// error means the Operation could not be read or ended.
 func (s *Service) RunEndpoint(ctx context.Context, op store.Operation) error {
 	release, err := s.Store.LockCluster(ctx, op.Cluster)
 	if err != nil {

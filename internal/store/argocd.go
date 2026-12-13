@@ -47,7 +47,8 @@ func (t *Tx) CreateArgoCDInstance(i ArgoCDInstance) (ArgoCDInstance, error) {
 // uses the instance: its Applications would be looked for in another namespace.
 func (t *Tx) UpdateArgoCDInstance(i ArgoCDInstance, ifMatch int64) (ArgoCDInstance, error) {
 	i.defaults()
-	// The lock also holds back a new cluster of the instance until this ends.
+	// The lock also holds back every call that makes a cluster of the instance
+	// live, because such a call takes ShareArgoCDInstance first.
 	if err := t.lockRV(`SELECT rv FROM argocd_instances WHERE name = $1 FOR UPDATE`, ifMatch, i.Name); err != nil {
 		return ArgoCDInstance{}, err
 	}
@@ -70,13 +71,17 @@ func (i ArgoCDInstance) SameURL(url string) bool {
 	return strings.TrimRight(i.URL, "/") == strings.TrimRight(url, "/")
 }
 
-// HasArgoCDURL reports whether the instance still has url. The url cannot change
-// until the transaction ends. An onboarding and an adopt ask it before the
-// cluster becomes READY: what they made is in the ArgoCD at url.
-func (t *Tx) HasArgoCDURL(name, url string) (bool, error) {
+// ShareArgoCDInstance reads an instance and holds back every change and the delete
+// of it until the transaction ends. A transaction that makes a cluster live must
+// take it: the foreign key of the cluster row locks the instance only when the row
+// is new or goes to another instance, not when an OFFBOARDED row is used again.
+//
+// The lock order of every transaction is: the ArgoCD instance row, then the
+// cluster row, then the server lock (CheckServer). One that needs fewer of them
+// keeps the order.
+func (t *Tx) ShareArgoCDInstance(name string) (ArgoCDInstance, error) {
 	rows, err := t.tx.Query(t.ctx, `SELECT `+argocdCols+` FROM argocd_instances WHERE name = $1 FOR SHARE`, name)
-	i, err := one[ArgoCDInstance](rows, err)
-	return err == nil && i.SameURL(url), err
+	return one[ArgoCDInstance](rows, err)
 }
 
 // NoteMissingTokens says, on each running Operation of an ArgoCD instance that

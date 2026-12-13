@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
@@ -175,6 +176,9 @@ func (s *Server) deleteArgoCDInstance(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// tokenCleanup bounds the cleanup of a token after its call is decided.
+const tokenCleanup = 10 * time.Second
+
 // deleteToken deletes a stored token that no row uses any more. A failure is only
 // logged: the token is encrypted, and nothing reads it. A caller that goes away
 // does not stop it.
@@ -182,9 +186,34 @@ func (s *Server) deleteToken(ctx context.Context, instance, ref string) {
 	if ref == "" {
 		return
 	}
-	if err := s.d.Creds.Delete(context.WithoutCancel(ctx), ref); err != nil {
-		s.log.Warn("could not delete ArgoCD token", "instance", instance, "err", err)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenCleanup)
+	defer cancel()
+	if err := s.d.Creds.Delete(ctx, ref); err != nil {
+		s.log.Warn("could not delete ArgoCD token", "instance", instance, "ref", ref, "err", err)
 	}
+}
+
+// deleteUnusedToken deletes the token at ref after a save of the row that failed
+// with err, unless the row uses it: a commit can work and its answer get lost.
+func (s *Server) deleteUnusedToken(ctx context.Context, instance, ref string, err error) {
+	if !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrNotFound) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenCleanup)
+		defer cancel()
+		var now store.ArgoCDInstance
+		// With the lock, this waits for a commit that still runs.
+		rerr := s.d.Store.InTx(rctx, func(tx *store.Tx) (err error) {
+			now, err = tx.ShareArgoCDInstance(instance)
+			return err
+		})
+		switch {
+		case rerr != nil && !errors.Is(rerr, store.ErrNotFound):
+			s.log.Warn("an ArgoCD token may be left in the credential store: could not read whether the instance uses it", "instance", instance, "ref", ref, "err", rerr)
+			return
+		case rerr == nil && now.TokenRef == ref:
+			return
+		}
+	}
+	s.deleteToken(ctx, instance, ref)
 }
 
 // resetDeleteBreaker clears the delete breaker of an ArgoCD instance. The
@@ -240,6 +269,7 @@ func (s *Server) putArgoCDCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	ref := registry.NewTokenRef(cur.Name)
 	if err := s.d.Creds.Put(r.Context(), ref, []byte(in.Token)); err != nil {
+		s.deleteToken(r.Context(), cur.Name, ref) // it may be there all the same
 		s.internal(w, r, err)
 		return
 	}
@@ -252,11 +282,7 @@ func (s *Server) putArgoCDCredentials(w http.ResponseWriter, r *http.Request) {
 		return audit(tx, r, "set-credentials", "argocd_instance", cur.Name, nil, nil)
 	})
 	if err != nil {
-		// After any other error the row may have the new ref: a commit can work
-		// and its answer get lost.
-		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) {
-			s.deleteToken(r.Context(), cur.Name, ref)
-		}
+		s.deleteUnusedToken(r.Context(), cur.Name, ref, err)
 		s.storeErr(w, r, err)
 		return
 	}
@@ -264,15 +290,13 @@ func (s *Server) putArgoCDCredentials(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// localCluster is the name that ArgoCD gives the cluster it runs in, at
-// store.InClusterServer. Every ArgoCD lists that record, also a new one.
-const localCluster = "in-cluster"
-
 // sameArgoCD checks that c talks to the ArgoCD that has the READY and OFFBOARDING
-// clusters of its instance: one of them must have its record there. In another
-// ArgoCD everything looks gone, so an uninstall or an offboard would end
-// SUCCEEDED and leave it all in the first one. When it returns false, it wrote
-// the answer.
+// clusters of its instance: one of them must have its record there. A record at
+// store.InClusterServer proves nothing, whatever its name is: every ArgoCD can have
+// one, for the cluster it runs in. There the cluster's project must be there too,
+// with our label. In another ArgoCD everything looks gone, so an uninstall or an
+// offboard would end SUCCEEDED and leave it all in the first one. When it returns
+// false, it wrote the answer.
 func (s *Server) sameArgoCD(w http.ResponseWriter, r *http.Request, c *argocd.Client) bool {
 	name := c.Instance().Name
 	live, err := s.d.Store.ClustersOf(r.Context(), name)
@@ -291,16 +315,20 @@ func (s *Server) sameArgoCD(w http.ResponseWriter, r *http.Request, c *argocd.Cl
 		WriteProblem(w, http.StatusBadGateway, "", "ArgoCD cluster records: "+err.Error())
 		return false
 	}
-	local := false
+	local := "" // the cluster with a record at store.InClusterServer
 	for _, cl := range live {
-		if !slices.ContainsFunc(recs, func(rec argoapi.Cluster) bool { return isRecordOf(rec, cl) }) {
-			continue
+		for _, rec := range recs {
+			if !isRecordOf(rec, cl) {
+				continue
+			}
+			if clusterlogin.TrimServer(rec.Server) != store.InClusterServer {
+				return true
+			}
+			local = cl.Name
 		}
-		if cl.Name != localCluster || clusterlogin.TrimServer(cl.Endpoint.Server) != store.InClusterServer {
-			return true
-		}
-		// This record proves nothing. The project of the cluster does.
-		p, found, err := c.FindProject(r.Context(), onboard.ProjectName(cl.Name))
+	}
+	if local != "" {
+		p, found, err := c.FindProject(r.Context(), onboard.ProjectName(local))
 		if err != nil {
 			WriteProblem(w, http.StatusBadGateway, "", "ArgoCD project: "+err.Error())
 			return false
@@ -308,7 +336,6 @@ func (s *Server) sameArgoCD(w http.ResponseWriter, r *http.Request, c *argocd.Cl
 		if found && onboard.ManagedByUs(p.Metadata) {
 			return true
 		}
-		local = true
 	}
 	WriteProblem(w, http.StatusConflict, "", otherArgoCD(name, live, recs, local))
 	return false
@@ -321,9 +348,9 @@ func isRecordOf(rec argoapi.Cluster, cl store.Cluster) bool {
 }
 
 // otherArgoCD is the answer when no record in recs proves that this is the ArgoCD
-// of the clusters in live: what did not match, and what to do. local says that
-// only the record of localCluster is there.
-func otherArgoCD(instance string, live []store.Cluster, recs []argoapi.Cluster, local bool) string {
+// of the clusters in live: what did not match, and what to do. local is the cluster
+// with a record at store.InClusterServer and no project of ours, or "".
+func otherArgoCD(instance string, live []store.Cluster, recs []argoapi.Cluster, local string) string {
 	const shown = 3
 	var looked []string
 	for _, cl := range live[:min(len(live), shown)] {
@@ -341,9 +368,9 @@ func otherArgoCD(instance string, live []store.Cluster, recs []argoapi.Cluster, 
 		msg += fmt.Sprintf(" and %d more", n)
 	}
 	switch {
-	case local:
-		return msg + fmt.Sprintf(". Every ArgoCD has a record %s, so it proves nothing, and there is no project %s with the label %s=%s. If this is the right ArgoCD, create that project with the label, then send this call again.",
-			localCluster, onboard.ProjectName(localCluster), onboard.LabelManagedBy, onboard.ManagedBy)
+	case local != "":
+		return msg + fmt.Sprintf(". Every ArgoCD can have a record at %s, so the record %s proves nothing, and there is no project %s with the label %s=%s. If this is the right ArgoCD, create that project with the label, then send this call again.",
+			store.InClusterServer, local, onboard.ProjectName(local), onboard.LabelManagedBy, onboard.ManagedBy)
 	case len(recs) == 0:
 		msg += ". The token sees no cluster record. ArgoCD leaves out what a token may not read, so check that it has the permission clusters, get"
 	default:

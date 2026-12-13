@@ -37,7 +37,7 @@ When no record matches, the call answers `409` and nothing is stored. A token th
 2. **The permissions.** Does the token have `clusters, get`? ArgoCD leaves out the records that a token may not read, and gives no error.
 3. **The records.** If somebody deleted them in ArgoCD, register one of the clusters there again, with the same name and server. Then send the call again.
 
-Every ArgoCD has a record named `in-cluster`, so that record proves nothing. For a cluster with this name, the project `addons-in-cluster` with the label `runtime-manager.io/managed-by=runtime-manager` must be there too. If it was deleted, create it again with the label.
+Every ArgoCD can have a record at `https://kubernetes.default.svc`, for the cluster that it runs in. So that record proves nothing, whatever its name is. For such a cluster, the project `addons-<cluster>` with the label `runtime-manager.io/managed-by=runtime-manager` must be there too. If it was deleted, create it again with the label.
 
 **While an instance has no token**, runtime-manager sends nothing to its ArgoCD:
 

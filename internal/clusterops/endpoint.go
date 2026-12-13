@@ -174,27 +174,49 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 	if err != nil {
 		return cl, op, err
 	}
-	return s.runEndpoint(ctx, p.Subject, ac, cl, next, in, op)
+	out, op, err := s.runEndpoint(ctx, p.Subject, ac, cl, next, in, op)
+	var np *notPushed
+	if errors.As(err, &np) {
+		// The caller can send it again, so this Operation ends.
+		status := http.StatusInternalServerError
+		var le *clusterlogin.Error
+		if errors.As(err, &le) {
+			status = le.Status
+		}
+		return cl, op, s.failOp(ctx, op, status, err.Error())
+	}
+	return out, op, err
+}
+
+// notPushed is the error of runEndpoint when it could not check, or found changed,
+// the url of the ArgoCD instance right before the push. Nothing changed in ArgoCD,
+// and the Operation still runs: the caller decides.
+type notPushed struct{ err error }
+
+func (e *notPushed) Error() string { return e.err.Error() }
+func (e *notPushed) Unwrap() error { return e.err }
+
+// failOp ends op FAILED with msg and returns the *Error for it. The work before it
+// may have used up the deadline of ctx, and an Operation left RUNNING never ends,
+// so the write has its own.
+func (s *Service) failOp(ctx context.Context, op store.Operation, status int, msg string) error {
+	fctx, cancel := finishCtx(ctx)
+	defer cancel()
+	if err := s.Store.FinishOperation(fctx, op.ID, store.OpFailed, msg); err != nil {
+		return err
+	}
+	return &Error{Status: status, Msg: msg, OperationID: op.ID}
 }
 
 // runEndpoint moves the cluster cl to endpoint next: the login, the ArgoCD
 // record and the cluster row, and it ends the running Operation op. The
 // caller holds the cluster lock. actor is who asked for the change, and ac is
-// the ArgoCD of cl. An error that ended op is an *Error with OperationID.
-// MoveEndpoint and RunEndpoint both use it.
+// the ArgoCD of cl. An error that ended op is an *Error with OperationID, and
+// after a *notPushed op still runs. MoveEndpoint and RunEndpoint both use it.
 func (s *Service) runEndpoint(ctx context.Context, actor string, ac *argocd.Client, cl store.Cluster, next adapter.Endpoint, in clusterlogin.Input, op store.Operation) (store.Cluster, store.Operation, error) {
 	// The work below finishes its records even if the caller went away
-	// (ctx is detached). The writes that end the Operation use finishCtx:
-	// the work may use up all of ctx's deadline, and an Operation left
-	// RUNNING never ends.
-	failOp := func(status int, msg string) error {
-		fctx, cancel := finishCtx(ctx)
-		defer cancel()
-		if err := s.Store.FinishOperation(fctx, op.ID, store.OpFailed, msg); err != nil {
-			return err
-		}
-		return &Error{Status: status, Msg: msg, OperationID: op.ID}
-	}
+	// (ctx is detached).
+	failOp := func(status int, msg string) error { return s.failOp(ctx, op, status, msg) }
 
 	res, err := s.Login.Login(ctx, cl, next, in)
 	if err != nil {
@@ -203,6 +225,9 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, ac *argocd.Clie
 			return cl, op, failOp(le.Status, le.Msg)
 		}
 		return cl, op, failOp(http.StatusBadGateway, err.Error())
+	}
+	if err := clusterlogin.CheckURLNow(ctx, s.Store, ac); err != nil {
+		return cl, op, &notPushed{err}
 	}
 	left, err := clusterlogin.Push(ctx, ac, cl, next.Server, res.Config, clusterlogin.MineOf(ctx, s.Store, cl))
 	switch {

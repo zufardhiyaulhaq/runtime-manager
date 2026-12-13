@@ -92,7 +92,8 @@ const serverLockClass = 1919775606
 // cannot use server (no trailing '/'): another live cluster uses it, or moves to
 // it now. Call it in the transaction that writes the cluster row or starts the
 // move. It holds a lock on the server until that transaction ends, so of 2 calls
-// for one server the second one sees what the first one wrote.
+// for one server the second one sees what the first one wrote. It is the last lock
+// to take: see ShareArgoCDInstance for the order.
 //
 // The caller holds the cluster lock of name. An onboarding that made no record
 // counts for as long as it runs, which its cluster lock shows.

@@ -82,6 +82,11 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 		}
 		return m.refreshFailed(ctx, cl, err.Error(), err)
 	}
+	// c is from the start of the pass. With another url the next pass has a new
+	// client, so the row stays as it is.
+	if err := clusterlogin.CheckURLNow(ctx, m.d.Store, c); err != nil {
+		return err
+	}
 	// Same server, so this is one upsert. An ErrCleanup error means ArgoCD
 	// saved the login, but old records of ours at another server could not be
 	// listed or deleted. That, or a record of someone else with the same name,
