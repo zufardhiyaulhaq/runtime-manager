@@ -19,6 +19,13 @@ const (
 	ClusterOffboarded  = "OFFBOARDED"
 )
 
+// Cluster origins. An onboarded cluster has an ArgoCD record that
+// runtime-manager made. An adopted cluster had its record before.
+const (
+	OriginOnboarded = "onboarded"
+	OriginAdopted   = "adopted"
+)
+
 // Cluster is an onboarded (or onboarding) cluster. Auth and access config are
 // never returned by the API: they may hold refs a caller should not see.
 type Cluster struct {
@@ -35,6 +42,7 @@ type Cluster struct {
 	InventorySource  string            `db:"inventory_source" json:"inventory"`
 	InventoryMissing bool              `db:"inventory_missing" json:"inventory_missing"`
 	InventoryNote    string            `db:"inventory_note" json:"inventory_note"`
+	Origin           string            `db:"origin" json:"origin"`
 	State            string            `db:"state" json:"state"`
 	K8sVersion       string            `db:"k8s_version" json:"k8s_version"`
 	K8sCheckedAt     *time.Time        `db:"k8s_version_checked_at" json:"-"`
@@ -46,7 +54,7 @@ type Cluster struct {
 	UpdatedAt        time.Time         `db:"updated_at" json:"updated_at"`
 }
 
-const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, inventory_missing, inventory_note, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, rv, created_at, updated_at`
+const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, inventory_missing, inventory_note, origin, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, rv, created_at, updated_at`
 
 // Info converts the row into what adapters see.
 func (c Cluster) Info() adapter.ClusterInfo {
@@ -69,6 +77,9 @@ func (c *Cluster) defaults() {
 	if c.InventorySource == "" {
 		c.InventorySource = "builtin"
 	}
+	if c.Origin == "" {
+		c.Origin = OriginOnboarded
+	}
 	if c.State == "" {
 		c.State = ClusterOnboarding
 	}
@@ -80,15 +91,15 @@ func (c *Cluster) defaults() {
 // about the spec this call replaces.
 func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 	c.defaults()
-	rows, err := t.tx.Query(t.ctx, `INSERT INTO clusters (name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, state)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	rows, err := t.tx.Query(t.ctx, `INSERT INTO clusters (name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, origin, state)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (name) DO UPDATE SET env = EXCLUDED.env, provider = EXCLUDED.provider, labels = EXCLUDED.labels,
 			argocd_instance = EXCLUDED.argocd_instance, argocd_endpoint = EXCLUDED.argocd_endpoint, auth_strategy = EXCLUDED.auth_strategy,
 			auth_config = EXCLUDED.auth_config, access_provider = EXCLUDED.access_provider, access_config = EXCLUDED.access_config,
 			inventory_source = EXCLUDED.inventory_source, inventory_missing = false, inventory_note = '',
-			state = EXCLUDED.state, rv = clusters.rv + 1, updated_at = now()
+			origin = EXCLUDED.origin, state = EXCLUDED.state, rv = clusters.rv + 1, updated_at = now()
 		RETURNING `+clusterCols,
-		c.Name, c.Env, c.Provider, c.Labels, c.ArgoCDInstance, c.Endpoint, c.AuthStrategy, string(c.AuthConfig), c.AccessProvider, string(c.AccessConfig), c.InventorySource, c.State)
+		c.Name, c.Env, c.Provider, c.Labels, c.ArgoCDInstance, c.Endpoint, c.AuthStrategy, string(c.AuthConfig), c.AccessProvider, string(c.AccessConfig), c.InventorySource, c.Origin, c.State)
 	return one[Cluster](rows, err)
 }
 
@@ -163,13 +174,18 @@ func (s *Store) GetCluster(ctx context.Context, name string) (Cluster, error) {
 	return one[Cluster](rows, err)
 }
 
+// ClusterFilter narrows ListClusters. An empty field matches every cluster.
+type ClusterFilter struct {
+	Origin string
+}
+
 // ListClusters lists clusters by name.
-func (s *Store) ListClusters(ctx context.Context, p Page) ([]Cluster, string, error) {
+func (s *Store) ListClusters(ctx context.Context, f ClusterFilter, p Page) ([]Cluster, string, error) {
 	after, err := p.after()
 	if err != nil {
 		return nil, "", err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+clusterCols+` FROM clusters WHERE name > $1 ORDER BY name LIMIT $2`, after, p.limit()+1)
+	rows, err := s.pool.Query(ctx, `SELECT `+clusterCols+` FROM clusters WHERE name > $1 AND ($3 = '' OR origin = $3) ORDER BY name LIMIT $2`, after, p.limit()+1, f.Origin)
 	if err != nil {
 		return nil, "", err
 	}

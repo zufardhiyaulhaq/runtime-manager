@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
 func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
@@ -12,7 +13,7 @@ func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, next, err := s.d.Store.ListClusters(r.Context(), p)
+	items, next, err := s.d.Store.ListClusters(r.Context(), store.ClusterFilter{}, p)
 	if err != nil {
 		s.storeErr(w, r, err)
 		return

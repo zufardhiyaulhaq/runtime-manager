@@ -151,7 +151,7 @@ func TestLockClusterDoesNotUseMainPool(t *testing.T) {
 	}
 	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if _, _, err := s.ListClusters(rctx, store.Page{}); err != nil {
+	if _, _, err := s.ListClusters(rctx, store.ClusterFilter{}, store.Page{}); err != nil {
 		t.Fatalf("main pool read while locks are held: %v", err)
 	}
 }

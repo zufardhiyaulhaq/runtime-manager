@@ -874,6 +874,11 @@ export interface components {
             inventory_missing?: boolean;
             /** @description What the inventory reports that was not applied, such as a different endpoint */
             inventory_note?: string;
+            /**
+             * @description onboarded: runtime-manager made the ArgoCD record. adopted: the record was already there
+             * @enum {string}
+             */
+            origin?: "onboarded" | "adopted";
             /** @enum {string} */
             state?: "ONBOARDING" | "READY" | "OFFBOARDING" | "OFFBOARDED";
             k8s_version?: string;
