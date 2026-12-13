@@ -64,10 +64,13 @@ type LoginInput struct {
 	Material json.RawMessage
 	// CA is the resolved CA PEM. The core sets it.
 	CA []byte
-	// FormerClusters, only for Cleanup, names clusters that are offboarded and
-	// had the same API server. What the strategy made for them may be left
-	// there, and nobody needs it any more.
-	FormerClusters []string
+	// Shared, for Rotate and Cleanup, is why another live cluster may use what
+	// the strategy made on this API server ("cluster c2 ... used the same API
+	// server then"), or "" when none does. While it is set, the strategy
+	// deletes only tokens that it can prove it made for Cluster alone, for
+	// example by a label with the cluster's name. It keeps every other token,
+	// and the account they belong to.
+	Shared string
 }
 
 // ClusterAuthStrategy produces the login material ArgoCD uses for a cluster.
@@ -84,13 +87,13 @@ type TokenRotator interface {
 	Rotate(ctx context.Context, in LoginInput) (cfg argocd.ClusterConfig, finish FinishRotation, err error)
 }
 
-// FinishRotation deletes the old tokens of the cluster. With keep it deletes
-// nothing and returns their names: another cluster may use one of them.
-type FinishRotation func(ctx context.Context, keep bool) (kept []string, err error)
+// FinishRotation deletes the old tokens of the cluster. kept names those that
+// stay because of LoginInput.Shared, also when err is set.
+type FinishRotation func(ctx context.Context) (kept []string, err error)
 
 // Cleaner is an optional part of a ClusterAuthStrategy. Cleanup removes what
-// the strategy created on the cluster. The core does not call it while another
-// cluster uses the same API server.
+// the strategy created on the cluster. Its error also says what was kept and
+// why, for example because of LoginInput.Shared.
 type Cleaner interface {
 	Cleanup(ctx context.Context, in LoginInput) error
 }

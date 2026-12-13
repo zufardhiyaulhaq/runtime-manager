@@ -196,7 +196,8 @@ func (d Deps) Login(ctx context.Context, cl store.Cluster, ep adapter.Endpoint, 
 // Rotate is Login for a strategy that is a TokenRotator: it makes a new token
 // and returns the login that uses it. The caller calls finish only after
 // ArgoCD accepted the login. A strategy without rotation gives ErrNotRotator.
-func (d Deps) Rotate(ctx context.Context, cl store.Cluster, ep adapter.Endpoint, in Input) (Result, adapter.FinishRotation, error) {
+// shared becomes adapter.LoginInput.Shared: see store.SharedServer.
+func (d Deps) Rotate(ctx context.Context, cl store.Cluster, ep adapter.Endpoint, in Input, shared string) (Result, adapter.FinishRotation, error) {
 	p, err := d.prepare(ctx, cl, ep, in)
 	if err != nil {
 		return Result{}, nil, err
@@ -205,6 +206,7 @@ func (d Deps) Rotate(ctx context.Context, cl store.Cluster, ep adapter.Endpoint,
 	if !ok {
 		return Result{}, nil, ErrNotRotator
 	}
+	p.li.Shared = shared
 	cfg, finish, err := rot.Rotate(ctx, p.li)
 	if err != nil {
 		return Result{}, nil, p.strategyErr(err)

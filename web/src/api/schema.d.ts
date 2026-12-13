@@ -288,7 +288,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Makes a new token on the cluster, pushes it to ArgoCD, and only then deletes the old tokens. If ArgoCD refuses the new token the old one stays valid and the call returns 502; retry it. When another live cluster uses the same server (only a database from an older build has this), the old tokens are kept, because the other cluster may log in with them. The answer is 200, and last_error names them. Returns 409 for a strategy without token rotation, for a cluster that is not READY, and for an adopted cluster: its ArgoCD login belongs to the record's owner. */
+        /** @description Makes a new token on the cluster, pushes it to ArgoCD, and only then deletes the old tokens. If ArgoCD refuses the new token the old one stays valid and the call returns 502; retry it. When another live cluster uses the same server (only a database from an older build has this), an old token Secret without the label runtime-manager.io/token-cluster is kept, because the other cluster may log in with it. The answer is 200, and last_error has a note that names it. Returns 409 for a strategy without token rotation, for a cluster that is not READY, and for an adopted cluster: its ArgoCD login belongs to the record's owner. */
         post: operations["rotateClusterToken"];
         delete?: never;
         options?: never;
@@ -946,6 +946,7 @@ export interface components {
             /** @enum {string} */
             state?: "ONBOARDING" | "READY" | "OFFBOARDING" | "OFFBOARDED";
             k8s_version?: string;
+            /** @description The last problem of the cluster. A text that starts with "note: " is not an error: a call worked, and the text says what is left to do */
             last_error?: string;
         };
         ClusterOnboarded: components["schemas"]["Cluster"] & {

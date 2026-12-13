@@ -29,7 +29,7 @@ The same holds for the AppProject. When ArgoCD already has a project `addons-<cl
 
 **One API server belongs to one live cluster.** Onboard, adopt and a move of the address answer `409` when another cluster uses the server: `server https://10.0.0.11:6443 is already used by cluster prod-eu-1 of ArgoCD instance main`. This also holds for clusters of 2 ArgoCD instances, because both would use the same ServiceAccount on the cluster. To move a cluster to another ArgoCD instance, [offboard](#offboard) it with `mode=orphan` first, then onboard it there. An `OFFBOARDED` cluster does not hold its server, and neither does a failed onboarding that made no ArgoCD record. If the cluster that the `409` names is `ONBOARDING`, its onboarding failed after it may have made a record. Send its onboard call again to finish it, then offboard it. Every ArgoCD uses `https://kubernetes.default.svc` for the cluster it runs in, so this address is compared only within one ArgoCD instance.
 
-runtime-manager compares the address, not the cluster behind it. So 2 separate runtime-manager installs, or 2 URLs of one API server, can still register a cluster twice. [Rotate and offboard](#the-serviceaccount-on-the-cluster) are safe then when the 2 cluster names are different and each cluster has a token Secret with its own name in the label.
+runtime-manager compares the address, not the cluster behind it. So 2 separate runtime-manager installs, or 2 URLs of one API server, can still register a cluster twice. [Rotate and offboard](#the-serviceaccount-on-the-cluster) are safe then when the 2 cluster names are different and each cluster logs in with a token Secret that has its own name in the label `runtime-manager.io/token-cluster`. A cluster from an older build gets such a Secret with its first rotation.
 
 ## What belongs to runtime-manager
 
@@ -65,24 +65,36 @@ A token Secret of runtime-manager has the name `<ServiceAccount>-token-<8 charac
 | `runtime-manager.io/token-for` | the ServiceAccount |
 | `runtime-manager.io/token-cluster` | the name of the cluster in runtime-manager |
 
-A login uses only a Secret with these labels and this cluster's name. A rotation and an offboard delete only such Secrets. There are 2 more cases:
+A login uses only a Secret with these labels and this cluster's name. A rotation and an offboard delete only such Secrets. A Secret with the name of another cluster is never used and never deleted, also when that cluster is `OFFBOARDED`: another runtime-manager may use it. A Secret without the first 2 labels belongs to another tool. It is never used and never deleted.
 
-- A Secret from a build before the label `token-cluster` has only the first 2 labels. It counts as a Secret of this cluster.
-- An offboard also deletes the Secrets of clusters that are `OFFBOARDED` and had the same API server address.
+A Secret from an older build has the first 2 labels and no `token-cluster`. A login can use it. A rotation and an offboard delete it only when no other live cluster uses the same API server address.
 
-A token Secret without the first 2 labels belongs to another tool. It is never used and never deleted.
+**When 2 live clusters use the same API server address.** Only a database from an older build can have this. The other cluster may log in with the Secret that has no `token-cluster`:
 
-**When 2 live clusters use the same API server address.** Only a database from an older build can have this. Nothing that the other cluster may use is deleted then:
+- A rotation deletes the cluster's old token Secrets that have its name, and keeps the ones without a name. The cluster's `last_error` then has a note: `note: token rotated; the old token Secret <namespace>/<name> was kept, because ...`. A note is not an error, and a real error replaces it.
+- An offboard deletes the token Secrets that have the cluster's name. It keeps the ones without a name, the ServiceAccount and the ClusterRoleBinding. The last message of the Operation names them and the other cluster.
+- A rotation or the offboard of the last cluster with this address deletes the Secret without a name too.
 
-- A rotation gives ArgoCD the new token and keeps all old token Secrets. The cluster's `last_error` names them and the other cluster. The old tokens still work. A rotation deletes them after the other cluster is offboarded or moved.
-- An offboard deletes nothing on the cluster. The last message of the Operation says `ServiceAccount kept: cluster <x> of ArgoCD instance <y> uses the same API server`. The offboard of the last cluster removes everything.
-
-**When the ServiceAccount stays.** An offboard deletes the ServiceAccount and the ClusterRoleBinding only when runtime-manager made them and no other token Secret uses the ServiceAccount. If not, both stay, and the last message of the Operation says why, for example `kept ServiceAccount kube-system/argocd-manager: another login uses it`, with the name of the Secret. The usual reasons:
+**What can stay on the cluster.** An offboard deletes the ServiceAccount and the ClusterRoleBinding only when runtime-manager made them and no other token Secret uses the ServiceAccount. If not, both stay. The last message of the Operation says why, for example `kept ServiceAccount kube-system/argocd-manager: another login uses it`, with the name of the Secret. The usual reasons:
 
 - Another tool or another cluster logs in with that Secret. Leave it.
-- An onboarding under a wrong name failed and left its token Secret. Check the label `runtime-manager.io/token-cluster`. If no cluster with this name needs it, delete the Secret, the ClusterRoleBinding and the ServiceAccount by hand.
-- The cluster runs Kubernetes before 1.24. It makes a token Secret for every ServiceAccount by itself, so the ServiceAccount always stays. Delete it by hand.
-- The kubeconfig user may not list Secrets. See [the permissions on the target cluster](../setup/argocd.md#permissions-on-the-target-cluster).
+- The Secret has the name of a cluster that is gone: its onboarding failed, or its offboard had no kubeconfig.
+- The cluster runs Kubernetes before 1.24. It makes a token Secret for every ServiceAccount by itself, so the ServiceAccount always stays.
+- The kubeconfig user may not list Secrets, or there was no kubeconfig. See [the permissions on the target cluster](../setup/argocd.md#permissions-on-the-target-cluster).
+
+**Delete it by hand.** First look who uses the ServiceAccount. These commands use the default names:
+
+```console
+kubectl get secrets -n kube-system --field-selector type=kubernetes.io/service-account-token \
+  -o custom-columns='NAME:.metadata.name,SERVICEACCOUNT:.metadata.annotations.kubernetes\.io/service-account\.name,CLUSTER:.metadata.labels.runtime-manager\.io/token-cluster'
+```
+
+`CLUSTER` is the cluster name in runtime-manager. Delete a Secret only when no ArgoCD logs in with it. Check every runtime-manager and every ArgoCD that has this cluster. When no Secret of the ServiceAccount is in use, delete all of it. The Secrets of the ServiceAccount go with it:
+
+```console
+kubectl delete clusterrolebinding argocd-manager
+kubectl delete serviceaccount argocd-manager -n kube-system
+```
 
 ### Auth config is stored
 

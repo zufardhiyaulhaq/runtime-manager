@@ -146,32 +146,19 @@ func (t *Tx) checkRunningOnboards(uses []ServerUse, name, instance, server strin
 
 // SharedServer says which other live cluster uses an API server of c, or ""
 // when none does. Databases from before CheckServer can hold such clusters, and
-// they can log in with one token, so a caller that would delete a login of c on
-// the cluster must keep it. A read that fails counts as shared: the text says
-// so.
+// they can log in with one token (see adapter.LoginInput.Shared). A read that
+// fails counts as shared: the text says so. The text is a clause in the past
+// tense, so it stays true in a message that is read later.
 func (s *Store) SharedServer(ctx context.Context, c Cluster) string {
 	uses, err := s.ServerUses(ctx)
 	if err != nil {
-		return fmt.Sprintf("cannot read whether another cluster uses the same API server: %v", err)
+		return fmt.Sprintf("runtime-manager could not read which clusters use the same API server (%v)", err)
 	}
 	for _, server := range append([]string{strings.TrimRight(c.Endpoint.Server, "/")}, c.RecordServers...) {
 		var used *ServerUsedError
 		if errors.As(ServerUsed(uses, c.Name, c.ArgoCDInstance, server), &used) {
-			return fmt.Sprintf("cluster %s of ArgoCD instance %s uses the same API server", used.Cluster, used.ArgoCDInstance)
+			return fmt.Sprintf("cluster %s of ArgoCD instance %s used the same API server then", used.Cluster, used.ArgoCDInstance)
 		}
 	}
 	return ""
-}
-
-// FormerClusters names the OFFBOARDED clusters whose last API server is the one
-// of c. What runtime-manager made there for one of them can be left: an
-// offboard keeps it while another cluster shares the server.
-func (s *Store) FormerClusters(ctx context.Context, c Cluster) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT name FROM clusters WHERE state = 'OFFBOARDED' AND name <> $1
-		AND rtrim(argocd_endpoint->>'server', '/') = $2 AND ($2 <> $3 OR argocd_instance = $4) ORDER BY name`,
-		c.Name, strings.TrimRight(c.Endpoint.Server, "/"), InClusterServer, c.ArgoCDInstance)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
 }

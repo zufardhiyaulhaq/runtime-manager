@@ -193,8 +193,9 @@ func loginErr(err error) error {
 }
 
 // save stores the new login and the audit row, if the cluster did not change
-// since target read it.
-func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluster, authConfig json.RawMessage, hash, leftover, action string) (store.Cluster, error) {
+// since target read it. lastError replaces last_error; nil clears an error and
+// leaves a note.
+func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluster, authConfig json.RawMessage, hash string, lastError *string, action string) (store.Cluster, error) {
 	var out store.Cluster
 	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
 		cur, err := tx.GetClusterForUpdate(cl.Name)
@@ -207,8 +208,8 @@ func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluste
 		if out, err = tx.SetClusterLogin(cl.Name, cl.Endpoint, authConfig, hash); err != nil {
 			return err
 		}
-		if leftover != "" {
-			if out, err = tx.SetClusterError(cl.Name, leftover); err != nil {
+		if lastError != nil {
+			if out, err = tx.SetClusterError(cl.Name, *lastError); err != nil {
 				return err
 			}
 		}
@@ -253,33 +254,29 @@ func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster stri
 	if err != nil {
 		return cl, err
 	}
-	return s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, leftover, "argocd-auth")
+	var msg *string
+	if leftover != "" {
+		msg = &leftover
+	}
+	return s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, msg, "argocd-auth")
 }
 
-// keptMessage is the last_error of a cluster whose rotation kept the old
-// tokens because of shared. It is empty when there are none.
-func keptMessage(kept []string, err error, shared string) string {
-	switch {
-	case err != nil:
-		return fmt.Sprintf("token rotated; old token Secrets were kept, and their names are not known (%v): %s", err, shared)
-	case len(kept) == 0:
+// keptNote is the note about the old token Secrets that a rotation kept because
+// of shared, or "". It stays on the cluster, so it must be true later too.
+func keptNote(kept []string, shared string) string {
+	switch len(kept) {
+	case 0:
 		return ""
+	case 1:
+		return fmt.Sprintf("%stoken rotated; the old token Secret %s was kept, because %s; delete it when no cluster logs in with it", store.NotePrefix, kept[0], shared)
 	}
-	return fmt.Sprintf("token rotated; kept the old token Secrets %s: %s", strings.Join(kept, ", "), shared)
-}
-
-// joinMsg joins 2 messages. Each one may be empty.
-func joinMsg(a, b string) string {
-	if a == "" || b == "" {
-		return a + b
-	}
-	return a + "; " + b
+	return fmt.Sprintf("%stoken rotated; the old token Secrets %s were kept, because %s; delete them when no cluster logs in with them", store.NotePrefix, strings.Join(kept, ", "), shared)
 }
 
 // Rotate makes a new token, pushes it to ArgoCD and only then deletes the old
 // ones. If the push fails, the old token stays valid and stays in ArgoCD, and
 // the caller can retry. While another live cluster uses the same API server,
-// the old ones stay and last_error names them.
+// an old one that it may log in with stays, and a note in last_error names it.
 func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster string, ifMatch int64, in clusterlogin.Input) (store.Cluster, error) {
 	cl, unlock, err := s.target(ctx, cluster, ifMatch)
 	if err != nil {
@@ -291,7 +288,8 @@ func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster strin
 	if _, ok := s.Login.Strategies[cl.AuthStrategy].(adapter.TokenRotator); !ok {
 		return cl, fail(http.StatusConflict, "auth strategy %s has no token rotation: use PUT argocd-auth", cl.AuthStrategy)
 	}
-	res, finish, err := s.Login.Rotate(ctx, cl, cl.Endpoint, in)
+	shared := s.Store.SharedServer(ctx, cl)
+	res, finish, err := s.Login.Rotate(ctx, cl, cl.Endpoint, in, shared)
 	if err != nil {
 		return cl, loginErr(err)
 	}
@@ -299,16 +297,20 @@ func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster strin
 	if err != nil {
 		return cl, err // finish is not called: the old token is still the one in ArgoCD
 	}
-	// ArgoCD has the new token, so the old ones are dead weight, unless another
-	// cluster may log in with them. A failure here must not hide that the
-	// rotation worked: save first, report after.
-	shared := s.Store.SharedServer(ctx, cl)
-	kept, finishErr := finish(ctx, shared != "")
-	if shared != "" {
-		leftover = joinMsg(leftover, keptMessage(kept, finishErr, shared))
-		finishErr = nil
+	// ArgoCD has the new token, so the old ones are dead weight. A failure
+	// here must not hide that the rotation worked: save first, report after.
+	kept, finishErr := finish(ctx)
+	msg := keptNote(kept, shared)
+	if leftover != "" { // an error, so it goes first and the prefix goes
+		msg = strings.TrimSuffix(leftover+"; "+strings.TrimPrefix(msg, store.NotePrefix), "; ")
 	}
-	out, err := s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, leftover, "rotate-token")
+	// The note of an earlier rotation ends here, because this one knows what is
+	// left. After a finish that failed it does not know.
+	lastError := &msg
+	if msg == "" && finishErr != nil {
+		lastError = nil
+	}
+	out, err := s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, lastError, "rotate-token")
 	if err != nil {
 		return out, err
 	}

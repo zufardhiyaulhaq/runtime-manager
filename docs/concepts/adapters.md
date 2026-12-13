@@ -22,3 +22,14 @@ server.Run(ctx, configPath,
 | `Driver` | Turns an instance into a deployment | ArgoCD + Helm |
 
 [`pkg/adapter/conformance`](../../pkg/adapter/conformance) has test suites that check an adapter behaves as the core expects. Run them against your own adapter.
+
+## A login strategy that makes tokens
+
+A `ClusterAuthStrategy` can also implement `TokenRotator` (it makes a new token and deletes the old ones) and `Cleaner` (it removes what it made when a cluster is offboarded). Both delete things on a cluster that other tools and other clusters use too. So they follow these rules:
+
+- Delete only what your strategy made, and can prove it, for example with a label. Never go by a name.
+- Mark each token with the name of the cluster. Never delete a token with the name of another cluster.
+- When `LoginInput.Shared` is set, another live cluster may use what your strategy made on this API server. Then delete only the tokens with the mark of this cluster. Keep every other token and the account.
+- Say what you kept. The finish function of `Rotate` returns the names. `Cleanup` returns an error that names what stays and gives the text of `Shared`.
+
+The conformance suite checks the third and the fourth rule. Give it `StrategyFixture.SharedKept`, a function that returns an error when something is gone that the other cluster may use.

@@ -20,6 +20,11 @@ import (
 type StrategyFixture struct {
 	Input     adapter.LoginInput
 	BadConfig json.RawMessage
+	// SharedKept is needed for an adapter.TokenRotator or adapter.Cleaner. It
+	// looks at the cluster of the fixture and returns an error when something
+	// is gone that another cluster may use there (see adapter.LoginInput.Shared).
+	// Put such a token on the cluster before the suite runs.
+	SharedKept func() error
 }
 
 // loginTimeout is how long a Login may take on a cancelled context.
@@ -34,6 +39,60 @@ func ClusterAuthStrategy(t *testing.T, s adapter.ClusterAuthStrategy, f Strategy
 	t.Run("login twice", func(t *testing.T) { report(t, checkStrategyLoginTwice(s, f)) })
 	t.Run("no bootstrap", func(t *testing.T) { report(t, checkStrategyNoBootstrap(s, f)) })
 	t.Run("cancelled context", func(t *testing.T) { report(t, checkStrategyCancelled(s, f)) })
+	t.Run("shared rotate", func(t *testing.T) { report(t, checkStrategySharedRotate(s, f)) })
+	t.Run("shared cleanup", func(t *testing.T) { report(t, checkStrategySharedCleanup(s, f)) })
+}
+
+const sharedReason = "cluster conformance-other of ArgoCD instance a2 used the same API server then"
+
+// checkStrategySharedRotate: a rotation on an API server that another live
+// cluster uses keeps every token that the other cluster may log in with.
+func checkStrategySharedRotate(s adapter.ClusterAuthStrategy, f StrategyFixture) error {
+	r, ok := s.(adapter.TokenRotator)
+	if !ok {
+		return nil
+	}
+	if f.SharedKept == nil {
+		return errors.New("the strategy is a TokenRotator, so StrategyFixture.SharedKept is needed")
+	}
+	in := f.Input
+	in.Shared = sharedReason
+	_, finish, err := r.Rotate(context.Background(), in)
+	if err != nil {
+		return fmt.Errorf("Rotate failed: %w", err)
+	}
+	if err := f.SharedKept(); err != nil {
+		return fmt.Errorf("after Rotate, before finish: %w", err)
+	}
+	if _, err := finish(context.Background()); err != nil {
+		return fmt.Errorf("finish failed: %w", err)
+	}
+	if err := f.SharedKept(); err != nil {
+		return fmt.Errorf("after finish, with Shared set: %w", err)
+	}
+	return nil
+}
+
+// checkStrategySharedCleanup: the same for Cleanup, which also says why it kept
+// something.
+func checkStrategySharedCleanup(s adapter.ClusterAuthStrategy, f StrategyFixture) error {
+	c, ok := s.(adapter.Cleaner)
+	if !ok {
+		return nil
+	}
+	if f.SharedKept == nil {
+		return errors.New("the strategy is a Cleaner, so StrategyFixture.SharedKept is needed")
+	}
+	in := f.Input
+	in.Shared = sharedReason
+	err := c.Cleanup(context.Background(), in)
+	if kerr := f.SharedKept(); kerr != nil {
+		return fmt.Errorf("after Cleanup, with Shared set: %w", kerr)
+	}
+	if err == nil || !strings.Contains(err.Error(), sharedReason) {
+		return fmt.Errorf("Cleanup with Shared set must say what it kept and why, got: %v", err)
+	}
+	return nil
 }
 
 func checkStrategyName(s adapter.ClusterAuthStrategy) error {

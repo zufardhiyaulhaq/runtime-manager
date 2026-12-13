@@ -235,37 +235,61 @@ func (h *harness) nothingOnCluster() {
 	}
 }
 
-const dupShares = "cluster dup of ArgoCD instance a2 uses the same API server"
+const dupShared = "cluster dup of ArgoCD instance a2 used the same API server then"
 
-// A rotation or an offboard of one of 2 clusters that share a server never
-// takes the login of the other. The last one removes everything.
+// labelled returns the token Secrets with the label of a cluster.
+func (h *harness) labelled(cluster string) []string {
+	h.t.Helper()
+	list, err := h.kube.CoreV1().Secrets("kube-system").List(h.t.Context(), metav1.ListOptions{LabelSelector: satoken.TokenClusterLabel + "=" + cluster})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var names []string
+	for _, s := range list.Items {
+		names = append(names, s.Name)
+	}
+	return names
+}
+
+// A rotation or an offboard of one of 2 clusters that share a server deletes
+// its own old tokens, and never the login of the other. The last one removes
+// everything.
 func TestSharedServerKeepsTheOtherLogin(t *testing.T) {
 	for _, rotate := range []bool{true, false} {
 		t.Run(fmt.Sprintf("rotate %v", rotate), func(t *testing.T) {
 			h, argo2 := sharedPair(t)
 			if rotate {
-				r := h.change("POST", "c1", ":rotate-token", nil)
-				if r.Code != 200 {
-					t.Fatalf("rotate: %d %s", r.Code, r.Body)
+				var first []string
+				for i := range 2 {
+					r := h.change("POST", "c1", ":rotate-token", nil)
+					if r.Code != 200 {
+						t.Fatalf("rotate: %d %s", r.Code, r.Body)
+					}
+					want := "note: token rotated; the old token Secret kube-system/" + oldTokenName + " was kept, because " + dupShared + "; delete it when no cluster logs in with it"
+					if msg := r.json(t)["last_error"]; msg != want {
+						t.Errorf("last_error = %q, want %q", msg, want)
+					}
+					now := h.labelled("c1")
+					if len(now) != 1 || i == 1 && now[0] == first[0] {
+						t.Errorf("token Secrets of c1 = %v, before %v; want only a new one", now, first)
+					}
+					first = now
+					if got := h.argo.ClustersNamed("c1"); len(got) != 1 || got[0].Config.BearerToken == "old-jwt" {
+						t.Errorf("c1 in ArgoCD = %+v, want a new token", got)
+					}
+					h.loginLives(h.argo, "c1")
+					h.loginLives(argo2, "dup")
 				}
-				if msg, _ := r.json(t)["last_error"].(string); !strings.Contains(msg, oldTokenName) || !strings.Contains(msg, dupShares) {
-					t.Errorf("last_error = %q, want the Secret that stays and why", msg)
-				}
-				if got := h.argo.ClustersNamed("c1"); len(got) != 1 || got[0].Config.BearerToken == "old-jwt" {
-					t.Errorf("c1 in ArgoCD = %+v, want a new token", got)
-				}
-				h.loginLives(h.argo, "c1")
-				h.loginLives(argo2, "dup")
 			}
-			before := h.tokenSecrets(t)
 			h.startReconciler(config.Reconcile{})
 			op := h.waitOp(h.offboardOp(h.offboard("c1", "")), store.OpSucceeded)
-			if op.Message != "offboarded; ServiceAccount kept: "+dupShares {
-				t.Errorf("message = %q", op.Message)
+			want := "offboarded; ServiceAccount kept: serviceaccount-token: kept ServiceAccount kube-system/argocd-manager, ClusterRoleBinding argocd-manager, token Secret kube-system/" + oldTokenName + ": " + dupShared
+			if op.Message != want {
+				t.Errorf("message = %q, want %q", op.Message, want)
 			}
 			h.checkOffboarded("c1")
-			if now := h.tokenSecrets(t); !slices.Equal(now, before) {
-				t.Errorf("token Secrets = %v, before the offboard %v", now, before)
+			if now := h.tokenSecrets(t); !slices.Equal(now, []string{oldTokenName}) {
+				t.Errorf("token Secrets = %v, want only the old one", now)
 			}
 			h.loginLives(argo2, "dup")
 
@@ -276,6 +300,121 @@ func TestSharedServerKeepsTheOtherLogin(t *testing.T) {
 			h.nothingOnCluster()
 		})
 	}
+}
+
+// When the other cluster is gone, a rotation deletes the old Secret too, and
+// the note goes.
+func TestRotateAfterTheOtherClusterIsGone(t *testing.T) {
+	h, _ := sharedPair(t)
+	if r := h.change("POST", "c1", ":rotate-token", nil); r.Code != 200 {
+		t.Fatalf("rotate: %d %s", r.Code, r.Body)
+	}
+	h.setState("dup", store.ClusterOffboarded)
+	r := h.change("POST", "c1", ":rotate-token", nil)
+	if r.Code != 200 || r.json(t)["last_error"] != "" {
+		t.Fatalf("rotate: %d %s", r.Code, r.Body)
+	}
+	if now := h.tokenSecrets(t); len(now) != 1 || !slices.Equal(now, h.labelled("c1")) {
+		t.Errorf("token Secrets = %v, want only the new one", now)
+	}
+	h.loginLives(h.argo, "c1")
+}
+
+// c1 is OFFBOARDED here, but another runtime-manager may have a cluster c1 on
+// the same API server. A Secret with the name of another cluster is never ours
+// to delete.
+func TestOffboardKeepsTheTokenOfAnOffboardedCluster(t *testing.T) {
+	h, _ := sharedPair(t)
+	h.startReconciler(config.Reconcile{})
+	h.waitOp(h.offboardOp(h.offboard("c1", "")), store.OpSucceeded)
+	other := foreignToken()
+	other.Name = "argocd-manager-token-0a1b2c3d"
+	other.Labels = map[string]string{satoken.ManagedByLabel: satoken.ManagedByValue, satoken.TokenLabel: "argocd-manager", satoken.TokenClusterLabel: "c1"}
+	if _, err := h.kube.CoreV1().Secrets("kube-system").Create(t.Context(), other, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	op := h.waitOp(h.offboardOp(h.offboard("dup", "")), store.OpSucceeded)
+	if !strings.Contains(op.Message, "kept ServiceAccount kube-system/argocd-manager: another login uses it (token Secret "+other.Name+")") {
+		t.Errorf("message = %q", op.Message)
+	}
+	if now := h.tokenSecrets(t); !slices.Equal(now, []string{other.Name}) {
+		t.Errorf("token Secrets = %v, want only %s", now, other.Name)
+	}
+}
+
+// Without a kubeconfig the message is the same as for a cluster that shares
+// nothing.
+func TestOffboardSharedServerWithoutKubeconfig(t *testing.T) {
+	h, _ := sharedPair(t)
+	storetest.Exec(t, h.store, `UPDATE clusters SET access_config = '{}' WHERE name = 'c1'`)
+	h.startReconciler(config.Reconcile{})
+	op := h.waitOp(h.offboardOp(h.offboard("c1", "")), store.OpSucceeded)
+	if !strings.HasPrefix(op.Message, "offboarded; ServiceAccount kept: ") || strings.Contains(op.Message, "dup") || !strings.Contains(op.Message, "kubeconfig") {
+		t.Errorf("message = %q", op.Message)
+	}
+}
+
+// The note of a rotation is not an error: every real error shows over it. A
+// flow that has nothing to say leaves it.
+func TestRotateNoteDoesNotHideErrors(t *testing.T) {
+	noted := func(t *testing.T) (*harness, string) {
+		h, _ := sharedPair(t)
+		if r := h.change("POST", "c1", ":rotate-token", nil); r.Code != 200 {
+			t.Fatalf("rotate: %d %s", r.Code, r.Body)
+		}
+		note := h.cluster("c1").LastError
+		if !strings.HasPrefix(note, "note: ") {
+			t.Fatalf("last_error = %q", note)
+		}
+		return h, note
+	}
+	shows := func(h *harness, prefix string) {
+		h.t.Helper()
+		eventually(h.t, 10*time.Second, "the error "+prefix, func() bool { return strings.HasPrefix(h.cluster("c1").LastError, prefix) })
+	}
+	t.Run("project", func(t *testing.T) {
+		h, _ := noted(t)
+		h.argo.PutProject(teamProject())
+		h.startReconciler(config.Reconcile{})
+		shows(h, "project: ")
+	})
+	t.Run("refresh", func(t *testing.T) {
+		h, note := noted(t)
+		if err := h.creds.Put(t.Context(), "db://ca", []byte("CA-1")); err != nil {
+			t.Fatal(err)
+		}
+		if r := h.change("PATCH", "c1", "/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{"ca_ref": "db://ca"}}); r.Code != 200 {
+			t.Fatalf("patch: %d %s", r.Code, r.Body)
+		}
+		if got := h.cluster("c1").LastError; got != note {
+			t.Errorf("after a new CA = %q, want the note", got)
+		}
+		h.startReconciler(config.Reconcile{CredentialRefresh: time.Millisecond})
+		h.passes(3)
+		if got := h.cluster("c1").LastError; got != note {
+			t.Errorf("after passes with no error = %q, want the note", got)
+		}
+		if err := h.creds.Put(t.Context(), "db://ca", []byte("CA-2")); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 10*time.Second, "the refresh", func() bool { return slices.Contains(h.auditActions("cluster/c1"), "refresh-login") })
+		if got := h.cluster("c1").LastError; got != note {
+			t.Errorf("after a good refresh = %q, want the note", got)
+		}
+		storetest.Exec(t, h.store, `UPDATE clusters SET argocd_endpoint = argocd_endpoint || '{"ca_ref": "db://gone"}' WHERE name = 'c1'`)
+		shows(h, "credential refresh: ")
+	})
+	t.Run("a new life", func(t *testing.T) {
+		h, _ := noted(t)
+		h.setState("c1", store.ClusterOffboarded)
+		h.setState("dup", store.ClusterOffboarded)
+		if err := h.argoClient().DeleteClusterByServer(t.Context(), argoServer); err != nil {
+			t.Fatal(err)
+		}
+		if r := h.do("POST", "/v1/clusters", sharedBody("c1", "a1")); r.Code != 201 || r.json(t)["last_error"] != "" {
+			t.Errorf("onboard again: %d %s", r.Code, r.Body)
+		}
+	})
 }
 
 // Every other call goes on working for 2 clusters that share a server, and

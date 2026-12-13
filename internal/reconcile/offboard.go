@@ -348,20 +348,14 @@ func named(ctx context.Context, c *argocd.Client, name string) ([]api.Cluster, e
 
 // cleanup removes what the auth strategy made on the cluster, when the
 // strategy can and the access provider still gives a kubeconfig. While another
-// live cluster uses the same API server it removes nothing. It returns
+// live cluster uses the same API server, the strategy keeps what that cluster
+// may use (adapter.LoginInput.Shared). It returns
 // why the objects were kept, or "" when there was nothing to keep. It never
 // fails the offboard: ArgoCD no longer uses that login.
 func (m *Manager) cleanup(ctx context.Context, cl store.Cluster) string {
 	cleaner, ok := m.d.Login.Strategies[cl.AuthStrategy].(adapter.Cleaner)
 	if !ok {
 		return ""
-	}
-	if shared := m.d.Store.SharedServer(ctx, cl); shared != "" {
-		return shared
-	}
-	former, err := m.d.Store.FormerClusters(ctx, cl)
-	if err != nil {
-		return err.Error()
 	}
 	kc, err := m.d.Login.Kubeconfig(ctx, cl, clusterlogin.Input{})
 	if err != nil {
@@ -370,7 +364,7 @@ func (m *Manager) cleanup(ctx context.Context, cl store.Cluster) string {
 	if len(kc) == 0 {
 		return fmt.Sprintf("access provider %q gives no kubeconfig", cl.AccessProvider)
 	}
-	in := adapter.LoginInput{Cluster: cl.Info(), Kubeconfig: kc, Credentials: m.d.Login.Creds, FormerClusters: former}
+	in := adapter.LoginInput{Cluster: cl.Info(), Kubeconfig: kc, Credentials: m.d.Login.Creds, Shared: m.d.Store.SharedServer(ctx, cl)}
 	if err := cleaner.Cleanup(ctx, in); err != nil {
 		m.d.Logger.Warn("reconciler: offboard cleanup", "cluster", cl.Name, "err", err)
 		return err.Error()

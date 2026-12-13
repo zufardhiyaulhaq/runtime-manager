@@ -449,6 +449,29 @@ describe('An onboarded cluster that is ONBOARDING', () => {
   })
 })
 
+describe('last_error', () => {
+  const note = 'token rotated; the old token Secret kube-system/x was kept'
+  const withError = (last_error: string) => {
+    show(['admin'])
+    server.use(
+      http.get('/v1/clusters/c1', () =>
+        HttpResponse.json({ ...cluster, last_error }, { headers: { ETag: '"7"' } }),
+      ),
+    )
+  }
+
+  it('shows an error as an alert', async () => {
+    withError('project: not ours')
+    expect(await screen.findByRole('alert')).toHaveTextContent('project: not ours')
+  })
+
+  it('shows a note as text, not as an error', async () => {
+    withError(`note: ${note}`)
+    expect(await screen.findByText(note)).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
 describe('Rotate token', () => {
   it('asks to confirm and sends POST with If-Match', async () => {
     show(['admin'])

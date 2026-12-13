@@ -161,3 +161,74 @@ func TestStrategyLoginCheckAcceptsEachCredential(t *testing.T) {
 		}
 	}
 }
+
+// rotating is a strategy whose cluster is a set of tokens. "old" has no mark of
+// a cluster.
+type rotating struct {
+	fakeStrategy
+	tokens  map[string]bool
+	careful bool // keeps "old" while Shared is set
+	silent  bool // Cleanup does not say what it kept
+}
+
+func newRotating(careful, silent bool) (*rotating, StrategyFixture) {
+	s := &rotating{fakeStrategy: fakeStrategy{name: "rotating", login: okLogin}, tokens: map[string]bool{"old": true}, careful: careful, silent: silent}
+	f := stratFix
+	f.SharedKept = func() error {
+		if !s.tokens["old"] {
+			return errors.New("the token old is gone")
+		}
+		return nil
+	}
+	return s, f
+}
+
+func (s *rotating) drop(in adapter.LoginInput) (kept []string) {
+	if s.careful && in.Shared != "" {
+		return []string{"old"}
+	}
+	delete(s.tokens, "old")
+	return nil
+}
+
+func (s *rotating) Rotate(_ context.Context, in adapter.LoginInput) (argocd.ClusterConfig, adapter.FinishRotation, error) {
+	return argocd.ClusterConfig{BearerToken: "new"}, func(context.Context) ([]string, error) { return s.drop(in), nil }, nil
+}
+
+func (s *rotating) Cleanup(_ context.Context, in adapter.LoginInput) error {
+	if kept := s.drop(in); len(kept) > 0 && !s.silent {
+		return errors.New("kept old: " + in.Shared)
+	}
+	return nil
+}
+
+func TestStrategySharedChecks(t *testing.T) {
+	s, f := newRotating(true, false)
+	if err := checkStrategySharedRotate(s, f); err != nil {
+		t.Errorf("rotate of a careful strategy: %v", err)
+	}
+	if err := checkStrategySharedCleanup(s, f); err != nil {
+		t.Errorf("cleanup of a careful strategy: %v", err)
+	}
+	s, f = newRotating(false, false)
+	if err := checkStrategySharedRotate(s, f); err == nil {
+		t.Error("a rotate that deletes the token of another cluster passed")
+	}
+	s, f = newRotating(false, false)
+	if err := checkStrategySharedCleanup(s, f); err == nil {
+		t.Error("a cleanup that deletes the token of another cluster passed")
+	}
+	s, f = newRotating(true, true)
+	if err := checkStrategySharedCleanup(s, f); err == nil {
+		t.Error("a cleanup that does not say what it kept passed")
+	}
+	// A strategy that can rotate or clean up must come with the check.
+	s, f = newRotating(true, false)
+	f.SharedKept = nil
+	if checkStrategySharedRotate(s, f) == nil || checkStrategySharedCleanup(s, f) == nil {
+		t.Error("a fixture without SharedKept passed")
+	}
+	if err := checkStrategySharedRotate(goodStrategy(), stratFix); err != nil {
+		t.Errorf("a strategy without rotation: %v", err)
+	}
+}

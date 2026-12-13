@@ -158,8 +158,9 @@ func (s *saStrategy) Login(ctx context.Context, in adapter.LoginInput) (argocd.C
 }
 
 // Rotate creates a new token Secret and returns the login that uses it. finish
-// deletes every other token Secret that satoken made for this cluster. The
-// caller calls finish only after ArgoCD accepted the login, so a failed push
+// deletes every other token Secret that satoken made for this cluster,
+// but not one without the cluster's label while in.Shared is set. The caller
+// calls finish only after ArgoCD accepted the login, so a failed push
 // leaves the old token valid. A failed rotation leaves the new Secret; the next
 // rotation makes another one and its finish deletes both.
 func (s *saStrategy) Rotate(ctx context.Context, in adapter.LoginInput) (argocd.ClusterConfig, adapter.FinishRotation, error) {
@@ -178,51 +179,52 @@ func (s *saStrategy) Rotate(ctx context.Context, in adapter.LoginInput) (argocd.
 	if err != nil {
 		return argocd.ClusterConfig{}, nil, err
 	}
-	finish := func(ctx context.Context, keep bool) (kept []string, err error) {
+	finish := func(ctx context.Context) (kept []string, err error) {
 		secs, err := tokenSecrets(ctx, cs, ac, in.Cluster.Name)
 		if err != nil {
 			return nil, fmt.Errorf("serviceaccount-token: %w", err)
 		}
-		for _, sec := range secs {
-			if sec.Name == name {
-				continue
-			}
-			if keep {
-				kept = append(kept, ac.Namespace+"/"+sec.Name)
-				continue
-			}
-			if err := cs.CoreV1().Secrets(ac.Namespace).Delete(ctx, sec.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-				return nil, fmt.Errorf("serviceaccount-token: delete old token Secret %s: %w", sec.Name, err)
-			}
+		secs = slices.DeleteFunc(secs, func(sec corev1.Secret) bool { return sec.Name == name })
+		kept, err = deleteTokens(ctx, cs, ac, secs, in.Shared != "")
+		if err != nil {
+			return kept, fmt.Errorf("serviceaccount-token: %w", err)
 		}
 		return kept, nil
 	}
 	return cfg, finish, nil
 }
 
-// Cleanup deletes the token Secrets that satoken made for this cluster and for
-// in.FormerClusters, then the ClusterRoleBinding and the ServiceAccount, but only those satoken created
+// Cleanup deletes the token Secrets that satoken made for this cluster, then
+// the ClusterRoleBinding and the ServiceAccount, but only those satoken created
 // (ManagedByLabel). Both stay while another token Secret of the ServiceAccount
 // is there: whoever uses that token would lose its login. They also stay when
 // the Secrets cannot be listed. The error names what was kept and why, so the
 // offboard reports it. Objects that are already gone are not an error.
+//
+// While in.Shared is set, it deletes only the Secrets with this cluster's label
+// and keeps everything else.
 func (s *saStrategy) Cleanup(ctx context.Context, in adapter.LoginInput) error {
 	ac, cs, err := s.client(in)
 	if err != nil {
 		return err
 	}
 	account := "ServiceAccount " + ac.Namespace + "/" + ac.Name
-	clusters := append([]string{in.Cluster.Name}, in.FormerClusters...)
-	secs, err := tokenSecrets(ctx, cs, ac, clusters...)
+	secs, err := tokenSecrets(ctx, cs, ac, in.Cluster.Name)
 	if err != nil {
 		return fmt.Errorf("serviceaccount-token: kept %s: %w", account, err)
 	}
-	for _, sec := range secs {
-		if err := cs.CoreV1().Secrets(ac.Namespace).Delete(ctx, sec.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("serviceaccount-token: delete token Secret %s: %w", sec.Name, err)
-		}
+	keptTokens, err := deleteTokens(ctx, cs, ac, secs, in.Shared != "")
+	if err != nil {
+		return fmt.Errorf("serviceaccount-token: kept %s: %w", account, err)
 	}
-	other, err := otherToken(ctx, cs, ac, clusters...)
+	if in.Shared != "" {
+		all := []string{account, "ClusterRoleBinding " + ac.Name}
+		for _, n := range keptTokens {
+			all = append(all, "token Secret "+n)
+		}
+		return fmt.Errorf("serviceaccount-token: kept %s: %s", strings.Join(all, ", "), in.Shared)
+	}
+	other, err := otherToken(ctx, cs, ac, in.Cluster.Name)
 	if err != nil {
 		return fmt.Errorf("serviceaccount-token: kept %s: %w", account, err)
 	}
@@ -280,32 +282,52 @@ func (s *saStrategy) tokenConfig(ctx context.Context, cs kubernetes.Interface, a
 }
 
 // ownToken reports whether satoken made the token Secret with these labels for
-// one of clusters.
-func ownToken(labels map[string]string, ac authConfig, clusters ...string) bool {
+// this cluster.
+func ownToken(labels map[string]string, ac authConfig, cluster string) bool {
 	c := labels[TokenClusterLabel]
-	return ours(labels) && labels[TokenLabel] == ac.Name && (c == "" || slices.Contains(clusters, c))
+	return ours(labels) && labels[TokenLabel] == ac.Name && (c == "" || c == cluster)
 }
 
-// tokenSecrets lists the token Secrets that satoken made for clusters.
-func tokenSecrets(ctx context.Context, cs kubernetes.Interface, ac authConfig, clusters ...string) ([]corev1.Secret, error) {
+// deleteTokens deletes own token Secrets of a cluster. When the API server is
+// shared, another cluster may log in with one that has no cluster label: those
+// stay, and kept names them.
+func deleteTokens(ctx context.Context, cs kubernetes.Interface, ac authConfig, secs []corev1.Secret, shared bool) (kept []string, err error) {
+	var del []string
+	for _, sec := range secs {
+		if shared && sec.Labels[TokenClusterLabel] == "" {
+			kept = append(kept, ac.Namespace+"/"+sec.Name)
+		} else {
+			del = append(del, sec.Name)
+		}
+	}
+	for _, name := range del {
+		if err := cs.CoreV1().Secrets(ac.Namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return kept, fmt.Errorf("delete token Secret %s: %w", name, err)
+		}
+	}
+	return kept, nil
+}
+
+// tokenSecrets lists the token Secrets that satoken made for this cluster.
+func tokenSecrets(ctx context.Context, cs kubernetes.Interface, ac authConfig, cluster string) ([]corev1.Secret, error) {
 	list, err := cs.CoreV1().Secrets(ac.Namespace).List(ctx, metav1.ListOptions{LabelSelector: TokenLabel + "=" + ac.Name})
 	if err != nil {
 		return nil, fmt.Errorf("list token Secrets: %w", err)
 	}
-	return slices.DeleteFunc(list.Items, func(sec corev1.Secret) bool { return !ownToken(sec.Labels, ac, clusters...) }), nil
+	return slices.DeleteFunc(list.Items, func(sec corev1.Secret) bool { return !ownToken(sec.Labels, ac, cluster) }), nil
 }
 
 // otherToken returns the name of a token Secret of the ServiceAccount that
-// satoken did not make for clusters, or "" if none: it belongs to another
+// satoken did not make for this cluster, or "" if none: it belongs to another
 // cluster or to another tool.
-func otherToken(ctx context.Context, cs kubernetes.Interface, ac authConfig, clusters ...string) (string, error) {
+func otherToken(ctx context.Context, cs kubernetes.Interface, ac authConfig, cluster string) (string, error) {
 	// The selector keeps the other Secrets of the namespace out of memory.
 	list, err := cs.CoreV1().Secrets(ac.Namespace).List(ctx, metav1.ListOptions{FieldSelector: "type=" + string(corev1.SecretTypeServiceAccountToken)})
 	if err != nil {
 		return "", fmt.Errorf("list token Secrets: %w", err)
 	}
 	for _, sec := range list.Items {
-		if sec.Type == corev1.SecretTypeServiceAccountToken && sec.Annotations[corev1.ServiceAccountNameKey] == ac.Name && !ownToken(sec.Labels, ac, clusters...) {
+		if sec.Type == corev1.SecretTypeServiceAccountToken && sec.Annotations[corev1.ServiceAccountNameKey] == ac.Name && !ownToken(sec.Labels, ac, cluster) {
 			return sec.Name, nil
 		}
 	}

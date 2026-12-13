@@ -186,13 +186,13 @@ func TestCheckServerOnboardingFinishedMeanwhile(t *testing.T) {
 	}
 }
 
-func TestSharedServerAndFormerClusters(t *testing.T) {
+func TestSharedServer(t *testing.T) {
 	s := serverStore(t)
 	const in = store.InClusterServer
 	err := s.InTx(t.Context(), func(tx *store.Tx) error {
 		for _, c := range [][4]string{
-			{"c1", "a1", srv, store.ClusterReady}, {"gone", "a2", srv + "/", store.ClusterOffboarded}, {"self1", "a1", in, store.ClusterReady},
-			{"self2", "a2", in, store.ClusterReady}, {"old1", "a1", in, store.ClusterOffboarded}, {"old2", "a2", in, store.ClusterOffboarded},
+			{"c1", "a1", srv, store.ClusterReady}, {"gone", "a2", srv + "/", store.ClusterOffboarded},
+			{"self1", "a1", in, store.ClusterReady}, {"self2", "a2", in, store.ClusterReady},
 		} {
 			if err := putCluster(tx, c[0], c[1], c[2], c[3]); err != nil {
 				return err
@@ -203,7 +203,7 @@ func TestSharedServerAndFormerClusters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := func(name, shared, former string) {
+	check := func(name, shared string) {
 		t.Helper()
 		c, err := s.GetCluster(t.Context(), name)
 		if err != nil {
@@ -212,21 +212,18 @@ func TestSharedServerAndFormerClusters(t *testing.T) {
 		if got := s.SharedServer(t.Context(), c); got != shared {
 			t.Errorf("SharedServer(%s) = %q, want %q", name, got, shared)
 		}
-		if got, err := s.FormerClusters(t.Context(), c); err != nil || strings.Join(got, ",") != former {
-			t.Errorf("FormerClusters(%s) = %v, %v; want %q", name, got, err, former)
-		}
 	}
-	check("c1", "", "gone")
-	check("self1", "", "old1")
+	check("c1", "")
+	check("self1", "")
 	storetest.Exec(t, s, `UPDATE clusters SET state = 'OFFBOARDING' WHERE name = 'gone'`)
-	check("c1", "cluster gone of ArgoCD instance a2 uses the same API server", "")
+	check("c1", "cluster gone of ArgoCD instance a2 used the same API server then")
 	// The servers of its records count too.
 	storetest.Exec(t, s, `UPDATE clusters SET argocd_endpoint = '{"server": "https://10.0.0.3:6443"}', record_servers = $1 WHERE name = 'c1'`, []string{srv})
-	check("c1", "cluster gone of ArgoCD instance a2 uses the same API server", "")
+	check("c1", "cluster gone of ArgoCD instance a2 used the same API server then")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got := s.SharedServer(ctx, store.Cluster{Name: "c1"}); !strings.Contains(got, "cannot read") {
+	if got := s.SharedServer(ctx, store.Cluster{Name: "c1"}); !strings.Contains(got, "could not read") {
 		t.Errorf("a read that fails = %q, want it to count as shared", got)
 	}
 }

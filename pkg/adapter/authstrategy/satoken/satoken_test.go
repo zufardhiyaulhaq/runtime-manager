@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"regexp"
 	"strings"
@@ -393,7 +394,7 @@ func rotate(t *testing.T, s adapter.ClusterAuthStrategy) (string, func(context.C
 		t.Fatal(err)
 	}
 	return cfg.BearerToken, func(ctx context.Context) error {
-		kept, err := finish(ctx, false)
+		kept, err := finish(ctx)
 		if len(kept) != 0 {
 			t.Errorf("kept = %v", kept)
 		}
@@ -401,49 +402,44 @@ func rotate(t *testing.T, s adapter.ClusterAuthStrategy) (string, func(context.C
 	}
 }
 
-// With keep, finish deletes nothing and names the old Secrets of the cluster,
-// not the new one and not one of another cluster.
-func TestRotateFinishKeeps(t *testing.T) {
-	cs := fake.NewSimpleClientset(
-		saToken("old", "old-jwt", map[string]string{ManagedByLabel: ManagedByValue, TokenLabel: "argocd-manager"}),
-		saToken("of-c2", "c2-jwt", map[string]string{ManagedByLabel: ManagedByValue, TokenLabel: "argocd-manager", TokenClusterLabel: "c2"}))
+// While another live cluster shares the API server, only the Secrets with this
+// cluster's label go. One without a cluster label may be the login of the other
+// cluster: it stays, with the ServiceAccount and the binding, and is named.
+func TestSharedKeepsWhatAnotherClusterMayUse(t *testing.T) {
+	const why = "cluster c2 used the same API server then"
+	mine := func(name, cluster string) *corev1.Secret {
+		l := map[string]string{ManagedByLabel: ManagedByValue, TokenLabel: "argocd-manager"}
+		if cluster != "" {
+			l[TokenClusterLabel] = cluster
+		}
+		return saToken(name, name+"-jwt", l)
+	}
+	cs := fake.NewSimpleClientset(mine("old", ""), mine("of-c1", "c1"), mine("of-c2", "c2"))
 	tokenFiller(cs, 1)
-	_, finish, err := strategy(cs, time.Second).(adapter.TokenRotator).Rotate(ctx, input("c1"))
+	s := strategy(cs, time.Second)
+	in := input("c1")
+	in.Shared = why
+	_, finish, err := s.(adapter.TokenRotator).Rotate(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kept, err := finish(ctx, true)
+	kept, err := finish(ctx)
 	if err != nil || !reflect.DeepEqual(kept, []string{"kube-system/old"}) {
 		t.Errorf("kept = %v, %v", kept, err)
 	}
-	if n := secretNames(t, cs); len(n) != 3 {
-		t.Errorf("secrets = %v, want all 3", n)
+	if n := secretsOf(t, cs, "c1"); len(n) != 1 || n[0] == "of-c1" || len(secretNames(t, cs)) != 3 {
+		t.Errorf("secrets after the rotation = %v", secretNames(t, cs))
 	}
-}
-
-// Cleanup also removes what an offboarded cluster left on the API server, and
-// still nothing of any other cluster.
-func TestCleanupOfFormerClusters(t *testing.T) {
-	cs := fake.NewSimpleClientset()
-	tokenFiller(cs, 1)
-	s := strategy(cs, time.Second)
-	for _, c := range []string{"c1", "former", "c2"} {
-		login(t, s, adapter.ClusterInfo{Name: c})
+	err = s.(adapter.Cleaner).Cleanup(ctx, in)
+	want := "serviceaccount-token: kept ServiceAccount kube-system/argocd-manager, ClusterRoleBinding argocd-manager, token Secret kube-system/old: " + why
+	if err == nil || err.Error() != want {
+		t.Errorf("cleanup = %v, want %s", err, want)
 	}
-	in := input("c1")
-	in.FormerClusters = []string{"former"}
-	if err := s.(adapter.Cleaner).Cleanup(ctx, in); err == nil || !strings.Contains(err.Error(), "another login uses it") {
-		t.Errorf("cleanup = %v", err)
+	if n := secretNames(t, cs); !reflect.DeepEqual(n, []string{"of-c2", "old"}) {
+		t.Errorf("secrets after the cleanup = %v", n)
 	}
-	if n := secretNames(t, cs); !reflect.DeepEqual(n, secretsOf(t, cs, "c2")) {
-		t.Errorf("secrets = %v, want only the one of c2", n)
-	}
-	in = input("c2")
-	if err := s.(adapter.Cleaner).Cleanup(ctx, in); err != nil {
-		t.Error(err)
-	}
-	if sa, crb := account(t, cs); sa || crb {
-		t.Errorf("left: ServiceAccount %v, binding %v", sa, crb)
+	if sa, crb := account(t, cs); !sa || !crb {
+		t.Errorf("ServiceAccount %v, binding %v; want both kept", sa, crb)
 	}
 }
 
@@ -570,10 +566,18 @@ func TestValidateConfigIsStrict(t *testing.T) {
 }
 
 func TestSATokenConformance(t *testing.T) {
-	cs := fake.NewSimpleClientset()
+	old := saToken("old", "old-jwt", map[string]string{ManagedByLabel: ManagedByValue, TokenLabel: "argocd-manager"})
+	cs := fake.NewSimpleClientset(old)
 	tokenFiller(cs, 1)
 	conformance.ClusterAuthStrategy(t, strategy(cs, time.Second), conformance.StrategyFixture{
 		Input:     adapter.LoginInput{Cluster: adapter.ClusterInfo{Name: "c1"}, Kubeconfig: []byte("kubeconfig")},
 		BadConfig: json.RawMessage(`{"token":"abc"}`),
+		SharedKept: func() error {
+			if sa, crb := account(t, cs); !sa || !crb {
+				return fmt.Errorf("ServiceAccount %v, binding %v", sa, crb)
+			}
+			_, err := cs.CoreV1().Secrets(old.Namespace).Get(ctx, old.Name, metav1.GetOptions{})
+			return err
+		},
 	})
 }
