@@ -59,7 +59,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 
 	// Step 1.
 	apps, err := c.ListApplications(ctx, project)
-	if err != nil && !errors.Is(err, argocd.ErrNotFound) {
+	if err != nil {
 		_ = m.progress(ctx, op, "listing the Applications", err.Error())
 		return err
 	}
@@ -308,7 +308,7 @@ func (m *Manager) deleteRecords(ctx context.Context, c *argocd.Client, name stri
 // itself again, so a list that ignored the filter deletes nothing of others.
 func named(ctx context.Context, c *argocd.Client, name string) ([]api.Cluster, error) {
 	recs, err := c.ListClusters(ctx, name, "")
-	if err != nil && !errors.Is(err, argocd.ErrNotFound) {
+	if err != nil {
 		return nil, err
 	}
 	var out []api.Cluster

@@ -18,7 +18,7 @@ Before the adopt, delete the other tool's Application without cascade (`cascade=
 
 An adopt stops (`FAILED`, "adopt stopped: ...") when:
 
-- ArgoCD reports a `SharedResourceWarning` and `previous_applications` is empty. With a list, it still stops when a live object is tracked by an Application that is neither the new one nor in the list, or has no tracking-id. It also stops when an Application in the list still exists ("Application <name> still exists; delete it first"): runtime-manager reads each one with its own token first, and only a `404` or a `403` counts as removed. runtime-manager reads the tracking-id of each live object, never the warning text.
+- ArgoCD reports a `SharedResourceWarning` and `previous_applications` is empty. With a list, it still stops when a live object is tracked by an Application that is neither the new one nor in the list, or has no tracking-id. It also stops when an Application in the list still exists ("Application <name> still exists; delete it first"): runtime-manager reads each one with its own token first, and only a `404` or a `403` from ArgoCD itself counts as removed. The same status from a proxy in front of ArgoCD does not count, and runtime-manager reads again. runtime-manager reads the tracking-id of each live object, never the warning text.
 - An object's live state is not what the chart gives, for example `Deployment/legacy/legacy-podinfo: spec.replicas`. The message names up to 5 objects and the first path that differs in each.
 - An object is missing on the cluster, or it runs but the chart does not have it.
 

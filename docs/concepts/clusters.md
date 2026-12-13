@@ -229,6 +229,8 @@ A release also works while the cluster is `ONBOARDING`. Use it for an adopt that
 
 Then runtime-manager deletes the AppProject and the ArgoCD cluster record, and the ServiceAccount when it can still reach the cluster. Namespaces always stay. The name can be onboarded again later.
 
+runtime-manager counts an object as deleted only when ArgoCD itself says so. When a proxy or an ingress in front of ArgoCD answers `404` or a web page, the Operation shows the error and waits. After ArgoCD is back, the offboard goes on, unless the Operation timed out first. Then send the `DELETE` again.
+
 ## ArgoCD instances
 
 Register each ArgoCD instance once, with a token that has the [permissions it needs](../setup/argocd.md). A `draining` instance takes no new clusters and keeps the ones it has.

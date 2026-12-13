@@ -114,7 +114,7 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 		// record), not the whole list for each cluster. The name is
 		// checked here, so a record of another cluster is never read.
 		recs, err := c.ListClusters(ctx, cl.Name, cl.Endpoint.Server)
-		if err != nil && !errors.Is(err, argocd.ErrNotFound) {
+		if err != nil {
 			return err
 		}
 		for _, rec := range recs {

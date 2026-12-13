@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"reflect"
 	"sort"
 	"strconv"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
@@ -223,20 +224,25 @@ func previousApplications(op *store.Operation) []string {
 
 // previousExists reads a previous Application with our client. The name has
 // the tracking-id form: "<name>", or "<namespace>_<name>" for an Application
-// outside ArgoCD's own namespace (a Kubernetes name has no "_"). A 404 or a
-// 403 (our token may not read it) is "not found"; any other error is
-// returned, so the next pass tries again.
+// outside ArgoCD's own namespace (a Kubernetes name has no "_"). ArgoCD's own
+// 404 or 403 (our token may not read it) is "not found". Any other error, also
+// a 404 or a 403 from a proxy, is returned, so the next pass tries again. A
+// name that no Kubernetes object can have does not exist. It is not sent:
+// ArgoCD's gateway may have no route for it, and answers as a proxy does.
 func previousExists(ctx context.Context, c *argocd.Client, name string) (bool, error) {
 	appNS, app, ok := strings.Cut(name, "_")
 	if !ok {
 		appNS, app = "", name
+	}
+	if len(validation.IsDNS1123Subdomain(app)) > 0 {
+		return false, nil
 	}
 	_, err := c.GetApplication(ctx, app, appNS, "")
 	var ae *argocd.Error
 	switch {
 	case err == nil:
 		return true, nil
-	case errors.Is(err, argocd.ErrNotFound), errors.As(err, &ae) && ae.Status == http.StatusForbidden:
+	case errors.Is(err, argocd.ErrNotFound), errors.As(err, &ae) && ae.Denied():
 		return false, nil
 	}
 	return false, err

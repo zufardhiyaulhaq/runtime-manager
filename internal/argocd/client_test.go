@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
@@ -313,5 +315,156 @@ func TestFindProject(t *testing.T) {
 			t.Errorf("a proxy's 404 %s: found %v err %v, want an error", body, found, err)
 		}
 		proxy.Close()
+	}
+}
+
+// answering returns a client of a server that gives every request the same
+// answer. length, when set, is the Content-Length it claims.
+func answering(t *testing.T, code int, body string, length int) *argocd.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if length > 0 {
+			w.Header().Set("Content-Length", strconv.Itoa(length))
+		}
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return argocd.New(adapter.ArgoCDInstance{URL: srv.URL}, nil)
+}
+
+// Which answers say "not found", "ArgoCD failed" and "ArgoCD is not there".
+func TestErrorKinds(t *testing.T) {
+	const front = "argocd: 404 from something in front of ArgoCD: "
+	for _, tc := range []struct {
+		name                          string
+		code                          int
+		body                          string
+		notFound, unavailable, server bool
+		msg                           string
+	}{
+		{"404 HTML", 404, "<html>no route</html>\n", false, true, false, front + "<html>no route</html>"},
+		{"404 empty", 404, "", false, true, false, front},
+		{"404 JSON without a code", 404, `{"message":"no route"}`, false, true, false, front + "no route"},
+		{"404 JSON with the HTTP code", 404, `{"message":"no route","code":404}`, false, true, false, front + "no route"},
+		{"404 with another gRPC code", 404, `{"message":"no route","code":12}`, false, true, false, front + "no route"},
+		{"404 long text", 404, strings.Repeat("é", 300), false, true, false, front + strings.Repeat("é", 200)},
+		{"404 from ArgoCD", 404, `{"error":"gone","message":"gone","code":5}`, true, false, false, "argocd: 404: gone"},
+		{"code 5 without a 404", 400, `{"message":"odd","code":5}`, false, false, false, "argocd: 400: odd"},
+		{"500 from ArgoCD", 500, `{"message":"boom","code":13}`, false, true, true, "argocd: 500: boom"},
+		{"429 from ArgoCD", 429, `{"message":"slow down","code":8}`, false, true, true, "argocd: 429: slow down"},
+		{"500 HTML", 500, "<html>oops</html>", false, true, false, "argocd: 500: <html>oops</html>"},
+		{"502 JSON without a code", 502, `{"message":"bad gateway"}`, false, true, false, "argocd: 502: bad gateway"},
+		{"429 from a proxy", 429, "slow down", false, true, false, "argocd: 429: slow down"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := answering(t, tc.code, tc.body, 0).GetApplication(ctx, "c1-x", "argocd", "addons-c1")
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if got := errors.Is(err, argocd.ErrNotFound); got != tc.notFound {
+				t.Errorf("ErrNotFound = %v, want %v", got, tc.notFound)
+			}
+			if got := errors.Is(err, argocd.ErrUnavailable); got != tc.unavailable {
+				t.Errorf("ErrUnavailable = %v, want %v", got, tc.unavailable)
+			}
+			if got := errors.Is(err, argocd.ErrServer); got != tc.server {
+				t.Errorf("ErrServer = %v, want %v", got, tc.server)
+			}
+			if err.Error() != tc.msg {
+				t.Errorf("message = %q, want %q", err, tc.msg)
+			}
+		})
+	}
+}
+
+// Only ArgoCD's own 403 says that the token may not do this.
+func TestDenied(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		body string
+		want bool
+	}{
+		{403, `{"message":"permission denied","code":7}`, true},
+		{403, `{"message":"blocked"}`, false},
+		{403, "<html>blocked</html>", false},
+		{401, `{"message":"no session","code":16}`, false},
+	} {
+		_, err := answering(t, tc.code, tc.body, 0).GetApplication(ctx, "c1-x", "argocd", "addons-c1")
+		var ae *argocd.Error
+		if !errors.As(err, &ae) || ae.Denied() != tc.want {
+			t.Errorf("%d %s: %v, want Denied %v", tc.code, tc.body, err, tc.want)
+		}
+	}
+}
+
+// A 200 that is not ArgoCD's whole JSON answer is never read as "nothing
+// there" or as "done".
+func TestAnswerMustBeWholeJSON(t *testing.T) {
+	const list = `{"items":[{"name":"c1","server":"https://10.0.0.10:6443"}]}`
+	for _, tc := range []struct {
+		name, body string
+		length     int
+	}{
+		{"empty", "", 0},
+		{"HTML", "<html>sign in</html>", 0},
+		{"lost before the first byte", "", len(list)},
+		{"cut halfway", list[:20], len(list)},
+		{"whole JSON, more announced", list, 2 * len(list)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := answering(t, 200, tc.body, tc.length)
+			_, lerr := c.ListClusters(ctx, "", "")
+			_, aerr := c.ListApplications(ctx, "addons-c1")
+			_, cerr := c.CreateApplication(ctx, app())
+			_, verr := c.Version(ctx)
+			for call, err := range map[string]error{
+				"list clusters": lerr, "list applications": aerr, "create application": cerr, "version": verr,
+				"delete application": c.DeleteApplication(ctx, "c1-x", "argocd", "addons-c1", true),
+				"delete project":     c.DeleteProject(ctx, "addons-c1"),
+				"delete cluster":     c.DeleteClusterByServer(ctx, "https://10.0.0.10:6443"),
+			} {
+				if !errors.Is(err, argocd.ErrUnavailable) || errors.Is(err, argocd.ErrNotFound) {
+					t.Errorf("%s: err = %v, want ErrUnavailable", call, err)
+				}
+			}
+		})
+	}
+}
+
+// The token check needs ArgoCD's answer too: a login page is no proof.
+func TestVersionTokenProofMustBeJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/version" {
+			_, _ = w.Write([]byte(`{"Version":"v3"}`))
+			return
+		}
+		_, _ = w.Write([]byte("<html>sign in</html>"))
+	}))
+	t.Cleanup(srv.Close)
+	if _, err := argocd.New(adapter.ArgoCDInstance{URL: srv.URL}, nil).Version(ctx); !errors.Is(err, argocd.ErrUnavailable) {
+		t.Errorf("err = %v, want ErrUnavailable", err)
+	}
+}
+
+// JSON of another shape is a problem of that one answer, not of ArgoCD.
+func TestAnswerOfAnotherShape(t *testing.T) {
+	_, err := answering(t, 200, `{"items":"x"}`, 0).ListClusters(ctx, "", "")
+	if err == nil || errors.Is(err, argocd.ErrUnavailable) {
+		t.Errorf("err = %v, want an error that is not ErrUnavailable", err)
+	}
+}
+
+func TestAnswerSize(t *testing.T) {
+	const mib = 1 << 20
+	const list = `{"items":[{"name":"c1","server":"https://10.0.0.10:6443"}]}`
+	got, err := answering(t, 200, strings.Repeat(" ", 17*mib)+list, 0).ListClusters(ctx, "", "")
+	if err != nil || len(got) != 1 {
+		t.Errorf("17 MiB: %d records, err %v", len(got), err)
+	}
+	// The answer is valid JSON up to the limit: it must not be cut there.
+	_, err = answering(t, 200, list+strings.Repeat(" ", 64*mib), 0).ListClusters(ctx, "", "")
+	if err == nil || !strings.Contains(err.Error(), "larger than 64 MiB") {
+		t.Errorf("over the limit: err = %v", err)
 	}
 }

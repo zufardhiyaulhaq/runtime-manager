@@ -312,6 +312,90 @@ func TestOffboardRunsCleanup(t *testing.T) {
 	}
 }
 
+// A 404 from something in front of ArgoCD is not "gone". For as long as it
+// lasts the offboard waits: nothing more is deleted and the login on the
+// cluster stays. When ArgoCD is back the offboard finishes.
+func TestOffboardWaitsForProxy404(t *testing.T) {
+	for _, mode := range []string{"orphan", "uninstall"} {
+		for _, tc := range []struct{ name, prefix, call string }{
+			{"every call", "/", "GET /api/v1/applications"},
+			{"application list", "GET /api/v1/applications", "GET /api/v1/applications"},
+			{"project delete", "DELETE /api/v1/projects/", "DELETE /api/v1/projects/addons-c1"},
+			{"record list", "GET /api/v1/clusters", "GET /api/v1/clusters"},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				h := newHarness(t)
+				h.seedArgoCD("a1")
+				h.catalog()
+				ctx := context.Background()
+				if err := h.creds.Put(ctx, "db://kubeconfigs/c1", []byte("admin-kubeconfig")); err != nil {
+					t.Fatal(err)
+				}
+				body := onboardBody("c1", "a1")
+				body["access"] = map[string]any{"kubeconfig_ref": "db://kubeconfigs/c1"}
+				if r := h.do("POST", "/v1/clusters", body); r.Code != 201 {
+					t.Fatalf("onboard: %d %s", r.Code, r.Body)
+				}
+				h.startReconciler(config.Reconcile{})
+				h.install("a", true)
+				h.install("b", false)
+
+				h.argo.ProxyNotFound(tc.prefix)
+				id := h.offboardOp(h.offboard("c1", mode))
+				start := h.argo.Calls(tc.call)
+				eventually(t, 10*time.Second, "3 passes", func() bool {
+					return h.argo.Calls(tc.call) >= start+3 || h.op(id).State != store.OpRunning
+				})
+				if op := h.op(id); op.State != store.OpRunning || !strings.Contains(op.Message, "404 from something in front of ArgoCD") {
+					t.Errorf("operation = %s %q, want RUNNING and the cause", op.State, op.Message)
+				}
+				if c := h.cluster("c1"); c.State != store.ClusterOffboarding {
+					t.Errorf("cluster state = %s", c.State)
+				}
+				if tc.prefix == "/" && (len(h.argo.Apps()) != 2 || len(h.argo.Projects()) != 1) {
+					t.Errorf("ArgoCD changed: apps %v, projects %v", h.argo.Apps(), h.argo.Projects())
+				}
+				if len(h.argo.ClustersNamed("c1")) != 1 {
+					t.Error("the record is gone")
+				}
+				if _, err := h.kube.CoreV1().ServiceAccounts("kube-system").Get(ctx, "argocd-manager", metav1.GetOptions{}); err != nil {
+					t.Errorf("ServiceAccount: %v", err)
+				}
+				if len(h.tokenSecrets(t)) == 0 {
+					t.Error("the token Secret is gone")
+				}
+
+				h.argo.EndProxyNotFound()
+				h.waitOp(id, store.OpSucceeded)
+				h.checkOffboarded("c1")
+				if _, err := h.kube.CoreV1().ServiceAccounts("kube-system").Get(ctx, "argocd-manager", metav1.GetOptions{}); err == nil {
+					t.Error("ServiceAccount still there after the offboard")
+				}
+			})
+		}
+	}
+}
+
+// A list never answers "not found" for an empty result, so a 404 on a list
+// is an error, also when it looks like ArgoCD's own.
+func TestOffboardList404IsNotEmpty(t *testing.T) {
+	for _, list := range []string{"GET /api/v1/applications", "GET /api/v1/clusters"} {
+		t.Run(list, func(t *testing.T) {
+			h := newHarness(t)
+			h.ready()
+			if r := put(h, "a", map[string]any{"addon": "a"}); r.Code != 201 {
+				t.Fatalf("install: %d %s", r.Code, r.Body)
+			}
+			h.argo.PutApp(argoapi.Application{Metadata: argoapi.ObjectMeta{Name: "c1-a", Namespace: "argocd"}, Spec: argoapi.ApplicationSpec{Project: "addons-c1"}})
+			id := h.offboardOp(h.offboard("c1", ""))
+			h.argo.FailNextWith(list, http.StatusNotFound, 5)
+			h.startReconciler(config.Reconcile{})
+			h.waitOp(id, store.OpSucceeded)
+			h.checkOffboarded("c1")
+		})
+	}
+}
+
 // Review Focus 4: once the cluster is OFFBOARDING no pass writes any of its
 // Applications, its AppProject or its cluster record.
 func TestNoUpsertWhileOffboarding(t *testing.T) {

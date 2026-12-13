@@ -18,9 +18,18 @@ import (
 )
 
 var (
+	// ErrNotFound means ArgoCD itself said that the object does not exist: a
+	// 404 with gRPC code NotFound. A 404 from a proxy or an ingress in front
+	// of it is ErrUnavailable. A list never answers it.
 	ErrNotFound     = errors.New("argocd: not found")
 	ErrUnauthorized = errors.New("argocd: unauthorized")
-	ErrUnavailable  = errors.New("argocd: unavailable")
+	// ErrUnavailable means there is no answer from ArgoCD that can be used:
+	// the network failed, something in front of ArgoCD answered, the answer
+	// was cut or is not JSON, or ArgoCD failed (ErrServer).
+	ErrUnavailable = errors.New("argocd: unavailable")
+	// ErrServer means ArgoCD itself answered that it failed or is too busy: a
+	// 5xx or 429 with a gRPC code. It is an ErrUnavailable too.
+	ErrServer = fmt.Errorf("argocd: server error: %w", ErrUnavailable)
 	// ErrTargetUnreachable means ArgoCD answered, but could not reach the
 	// target cluster's API server (a cluster create or update). It is a
 	// problem of that one cluster, not of ArgoCD.
@@ -40,16 +49,39 @@ type Error struct {
 	code int
 }
 
-func (e *Error) Error() string { return fmt.Sprintf("argocd: %d: %s", e.Status, e.Message) }
+func (e *Error) Error() string {
+	if e.Status == http.StatusNotFound && e.code != codeNotFound {
+		return "argocd: 404 from something in front of ArgoCD: " + e.Message
+	}
+	return fmt.Sprintf("argocd: %d: %s", e.Status, e.Message)
+}
+
 func (e *Error) Unwrap() error { return e.kind }
 
-// codeNotFound is gRPC's NotFound.
-const codeNotFound = 5
+// gRPC codes in ArgoCD's errors.
+const (
+	codeNotFound         = 5
+	codePermissionDenied = 7
+)
+
+const (
+	// maxAnswerMiB is the largest answer the client reads.
+	maxAnswerMiB = 64
+	// maxProxyText is how many characters of a proxy's 404 an error keeps.
+	maxProxyText = 200
+)
 
 // Refused reports whether ArgoCD itself refused the request, so it changed
 // nothing: its own error with a 4xx status. A 408 is a timeout, not an answer.
 func (e *Error) Refused() bool {
 	return e.code != 0 && e.Status >= 400 && e.Status < 500 && e.Status != http.StatusRequestTimeout
+}
+
+// Denied reports whether ArgoCD itself said that the token may not do this
+// (403 with gRPC code PermissionDenied). ArgoCD also answers it for an object
+// that does not exist and that the token may not see.
+func (e *Error) Denied() bool {
+	return e.Status == http.StatusForbidden && e.code == codePermissionDenied
 }
 
 // Client talks to one ArgoCD instance with its token.
@@ -70,6 +102,9 @@ func New(inst adapter.ArgoCDInstance, hc *http.Client) *Client {
 // Instance returns the instance this client talks to.
 func (c *Client) Instance() adapter.ArgoCDInstance { return c.inst }
 
+// do sends one request. out, when set, gets the answer, which must then be
+// JSON: a 200 with a login page or with no body is an error. Every call sets
+// out, also a delete, because ArgoCD always answers JSON.
 func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -98,24 +133,44 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerMiB<<20+1))
+	if err != nil {
+		return fmt.Errorf("%w: read the answer: %v", ErrUnavailable, err)
+	}
+	if len(raw) > maxAnswerMiB<<20 {
+		// Not ErrUnavailable: ArgoCD is there, only this answer is too big.
+		return fmt.Errorf("argocd: the answer is larger than %d MiB", maxAnswerMiB)
+	}
 	if resp.StatusCode >= 300 {
 		msg, code, argoBody := message(raw)
 		e := &Error{Status: resp.StatusCode, Message: msg, argoBody: argoBody, code: code}
 		switch {
-		case resp.StatusCode == http.StatusNotFound:
+		case resp.StatusCode == http.StatusNotFound && code == codeNotFound:
 			e.kind = ErrNotFound
+		case resp.StatusCode == http.StatusNotFound:
+			e.kind = ErrUnavailable
+			if r := []rune(msg); len(r) > maxProxyText {
+				e.Message = string(r[:maxProxyText])
+			}
 		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 			e.kind = ErrUnauthorized
 		case resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests:
 			e.kind = ErrUnavailable
+			if code != 0 {
+				e.kind = ErrServer
+			}
 		}
 		return e
 	}
-	if out != nil && len(raw) > 0 {
-		return json.Unmarshal(raw, out)
+	if out == nil {
+		return nil
 	}
-	return nil
+	err = json.Unmarshal(raw, out)
+	var syntax *json.SyntaxError
+	if errors.As(err, &syntax) {
+		return fmt.Errorf("%w: the answer (%d) is empty or not JSON: %v", ErrUnavailable, resp.StatusCode, err)
+	}
+	return err
 }
 
 // message reads ArgoCD's JSON error. ok is false when the body is not one.
@@ -148,7 +203,7 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 	err := c.do(ctx, http.MethodGet, "/api/version", nil, nil, &v)
 	if err == nil {
 		// /api/version is public; prove the token with an authenticated call.
-		err = c.do(ctx, http.MethodGet, "/api/v1/session/userinfo", nil, nil, nil)
+		err = c.do(ctx, http.MethodGet, "/api/v1/session/userinfo", nil, nil, &struct{}{})
 	}
 	return v.Version, err
 }
@@ -211,7 +266,7 @@ func (c *Client) CreateCluster(ctx context.Context, cl api.Cluster, upsert bool)
 // the server again, never from the delete's status.
 func (c *Client) DeleteClusterByServer(ctx context.Context, server string) error {
 	id := strings.ReplaceAll(url.PathEscape(server), ":", "%3A")
-	return c.do(ctx, http.MethodDelete, "/api/v1/clusters/"+id, nil, nil, nil)
+	return c.do(ctx, http.MethodDelete, "/api/v1/clusters/"+id, nil, nil, &struct{}{})
 }
 
 // UpsertProject creates or replaces an AppProject.
@@ -229,12 +284,10 @@ func (c *Client) GetProject(ctx context.Context, name string) (api.AppProject, e
 }
 
 // FindProject reads an AppProject that may not exist. found is false only when
-// ArgoCD itself says so, with gRPC code NotFound: a 404 from a gateway in front
-// of it is an error, also when it is JSON.
+// ArgoCD itself says so (ErrNotFound).
 func (c *Client) FindProject(ctx context.Context, name string) (p api.AppProject, found bool, err error) {
 	p, err = c.GetProject(ctx, name)
-	var ae *Error
-	if errors.As(err, &ae) && ae.Status == http.StatusNotFound && ae.code == codeNotFound {
+	if errors.Is(err, ErrNotFound) {
 		return api.AppProject{}, false, nil
 	}
 	return p, err == nil, err
@@ -242,7 +295,7 @@ func (c *Client) FindProject(ctx context.Context, name string) (p api.AppProject
 
 // DeleteProject removes an AppProject.
 func (c *Client) DeleteProject(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(name), nil, nil, nil)
+	return c.do(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(name), nil, nil, &struct{}{})
 }
 
 // CreateApplication creates an Application. ArgoCD refuses it (400) when an
@@ -295,7 +348,7 @@ func (c *Client) ListApplications(ctx context.Context, project string) ([]api.Ap
 func (c *Client) DeleteApplication(ctx context.Context, name, appNamespace, project string, cascade bool) error {
 	q := appQuery(appNamespace, project)
 	q.Set("cascade", fmt.Sprint(cascade))
-	return c.do(ctx, http.MethodDelete, "/api/v1/applications/"+url.PathEscape(name), q, nil, nil)
+	return c.do(ctx, http.MethodDelete, "/api/v1/applications/"+url.PathEscape(name), q, nil, &struct{}{})
 }
 
 func appQuery(appNamespace, project string) url.Values {

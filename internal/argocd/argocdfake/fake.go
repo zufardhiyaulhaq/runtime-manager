@@ -36,7 +36,8 @@ type Server struct {
 	clusters map[string]api.Cluster // by server, as in ArgoCD
 	projects map[string]api.AppProject
 	deletes  []Delete
-	fail     map[string]int
+	fail     map[string]failure
+	proxy    []string // prefixes a proxy answers with its own 404
 	reject   map[string]int
 	queries  map[string]url.Values
 	calls    map[string]int
@@ -66,10 +67,14 @@ type lost struct {
 	thenDown bool // the next cluster list fails too
 }
 
+// failure is one injected answer. grpc is the gRPC code in its body, 0 for
+// none.
+type failure struct{ code, grpc int }
+
 // New starts a fake that accepts only token.
 func New(token string) *Server {
 	s := &Server{token: token, apps: map[string]api.Application{}, managed: map[string][]api.ResourceDiff{}, clusters: map[string]api.Cluster{},
-		projects: map[string]api.AppProject{}, fail: map[string]int{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{},
+		projects: map[string]api.AppProject{}, fail: map[string]failure{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{},
 		rejectServer: map[string]bool{}, unreachable: map[string]bool{}, failDelete: map[string]int{}, goneBeforeDelete: map[string]bool{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
@@ -80,10 +85,37 @@ func (s *Server) Close()      { s.srv.Close() }
 
 // FailNext makes the next request whose path starts with prefix return code.
 // A prefix with a method ("POST /api/v1/projects") fails only that method.
-func (s *Server) FailNext(prefix string, code int) {
+// The body is JSON without a gRPC code, as a gateway in front of ArgoCD may
+// answer.
+func (s *Server) FailNext(prefix string, code int) { s.FailNextWith(prefix, code, 0) }
+
+// FailNextWith is FailNext with the gRPC code that ArgoCD puts in its own
+// errors: 5 not found (404), 7 permission denied (403), 13 internal (500).
+func (s *Server) FailNextWith(prefix string, code, grpc int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.fail[prefix] = code
+	s.fail[prefix] = failure{code: code, grpc: grpc}
+}
+
+// ProxyNotFound makes every request whose path starts with prefix answer an
+// HTML 404, as an ingress does that lost its route to ArgoCD. "/" is every
+// request. Nothing reaches ArgoCD until EndProxyNotFound. A prefix with a
+// method works as in FailNext.
+func (s *Server) ProxyNotFound(prefix string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.proxy = append(s.proxy, prefix)
+}
+
+// EndProxyNotFound ends every ProxyNotFound.
+func (s *Server) EndProxyNotFound() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.proxy = nil
+}
+
+func matches(r *http.Request, prefix string) bool {
+	return strings.HasPrefix(r.URL.Path, prefix) || strings.HasPrefix(r.Method+" "+r.URL.Path, prefix)
 }
 
 // RejectApp makes every create or update of the named application return
@@ -433,7 +465,7 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 		if l := s.lostCreate; l != nil {
 			s.lostCreate = nil
 			if l.thenDown {
-				s.fail["GET /api/v1/clusters"] = http.StatusServiceUnavailable
+				s.fail["GET /api/v1/clusters"] = failure{code: http.StatusServiceUnavailable}
 			}
 			w.WriteHeader(l.code)
 			_, _ = io.WriteString(w, l.body)
@@ -504,10 +536,22 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		s.clusterCalls = append(s.clusterCalls, call)
 	}
-	for prefix, code := range s.fail {
-		if strings.HasPrefix(r.URL.Path, prefix) || strings.HasPrefix(r.Method+" "+r.URL.Path, prefix) {
+	for _, prefix := range s.proxy {
+		if matches(r, prefix) {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, "<html><body><h1>404 Not Found</h1></body></html>")
+			return
+		}
+	}
+	for prefix, f := range s.fail {
+		if matches(r, prefix) {
 			delete(s.fail, prefix)
-			writeJSON(w, code, map[string]any{"message": "injected failure"})
+			body := map[string]any{"message": "injected failure"}
+			if f.grpc != 0 {
+				body["code"] = f.grpc
+			}
+			writeJSON(w, f.code, body)
 			return
 		}
 	}
