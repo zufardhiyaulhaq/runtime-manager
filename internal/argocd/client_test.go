@@ -307,9 +307,11 @@ func TestFindProject(t *testing.T) {
 	if p, found, err := c.FindProject(ctx, "addons-c1"); !found || err != nil || p.Metadata.Name != "addons-c1" {
 		t.Errorf("there: %+v found %v err %v", p, found, err)
 	}
-	proxy := httptest.NewServer(http.NotFoundHandler())
-	defer proxy.Close()
-	if _, found, err := argocd.New(adapter.ArgoCDInstance{URL: proxy.URL}, nil).FindProject(ctx, "addons-c1"); found || err == nil {
-		t.Errorf("a proxy's 404: found %v err %v, want an error", found, err)
+	for _, body := range []string{"404 page not found", `{"message":"no route"}`, `{"message":"no route","code":404}`} {
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, body, http.StatusNotFound) }))
+		if _, found, err := argocd.New(adapter.ArgoCDInstance{URL: proxy.URL}, nil).FindProject(ctx, "addons-c1"); found || err == nil {
+			t.Errorf("a proxy's 404 %s: found %v err %v, want an error", body, found, err)
+		}
+		proxy.Close()
 	}
 }

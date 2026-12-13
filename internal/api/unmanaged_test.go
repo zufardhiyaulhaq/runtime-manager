@@ -11,7 +11,8 @@ import (
 
 const inClusterServer = "https://kubernetes.default.svc"
 
-// putRow inserts a runtime-manager cluster row without ArgoCD calls.
+// putRow inserts a runtime-manager cluster row without ArgoCD calls. An
+// ONBOARDING row is one whose onboarding made its ArgoCD record.
 func (h *harness) putRow(name, instance, server, state string) {
 	h.t.Helper()
 	err := h.store.InTx(h.t.Context(), func(tx *store.Tx) error {
@@ -19,6 +20,9 @@ func (h *harness) putRow(name, instance, server, state string) {
 			AuthStrategy: "external", State: state})
 		return err
 	})
+	if err == nil && state == store.ClusterOnboarding {
+		err = h.store.SetRecordServers(h.t.Context(), name, []string{strings.TrimRight(server, "/")})
+	}
 	if err != nil {
 		h.t.Fatal(err)
 	}

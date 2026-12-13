@@ -92,6 +92,7 @@ func (s *Service) Unmanaged(ctx context.Context, instance string) ([]Candidate, 
 // same checks as Unmanaged. It returns 404 when no record has the name, and
 // 409 when a live runtime-manager cluster of the instance already has it. The
 // row of a half-done adopt of name does not count: the next call finishes it.
+// An onboarding that made no record does not count either: it owns nothing.
 // A record that fails a check is returned with Adoptable false.
 func (s *Service) Find(ctx context.Context, instance, name string) (Record, error) {
 	records, err := s.records(ctx, instance)
@@ -136,7 +137,7 @@ func (s *Service) records(ctx context.Context, instance string) ([]api.Cluster, 
 // view is what the checks need: the live runtime-manager clusters, read once.
 type view struct {
 	instance string
-	live     []store.Cluster
+	live     []store.Cluster // without onboardings that made no record
 	managed  map[string]bool // names of live clusters of this instance
 	liveBy   map[string]store.Cluster
 	named    map[string]int // ArgoCD records per name
@@ -159,7 +160,7 @@ func (s *Service) view(ctx context.Context, instance string, records []api.Clust
 			return nil, err
 		}
 		for _, c := range items {
-			if c.State == store.ClusterOffboarded || (c.Name == resume && halfAdopted(c, instance)) {
+			if c.State == store.ClusterOffboarded || c.MadeNoRecord() || (c.Name == resume && halfAdopted(c, instance)) {
 				continue
 			}
 			v.live = append(v.live, c)

@@ -301,9 +301,10 @@ paths:
         Returns 409 when another cluster already has an ArgoCD record at the same server, when ArgoCD already
         has a record with this name at any server (onboarding never replaces or deletes a record it did not
         create; use :adopt for such a record), when the name is adopted, or when another call for this cluster
-        is running. Only the record of an earlier failed attempt of this onboarding is replaced or deleted. The
-        records are checked before the cluster is stored, so a refused call leaves nothing behind. After an
-        attempt that made no record, the ONBOARDING cluster does not keep the argocd_endpoint.server of that attempt.
+        is running. Only the records of earlier failed attempts of this onboarding are replaced or deleted. The
+        records are checked before the cluster is stored, so a refused call leaves nothing behind. An onboarding
+        that failed is finished by a call with the same or another server, or, when it made no ArgoCD record,
+        by :adopt.
         A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does.
         With inventory set, env, provider, labels and argocd_endpoint come from that inventory before anything is
         stored: an inventory that is not configured, or that does not know the cluster, is 422; an inventory that
@@ -448,9 +449,11 @@ paths:
         copied once. 201 when this call made the cluster READY. Idempotent: on a READY adopted cluster, a call
         whose given fields all match returns 200 with the cluster and does not call ArgoCD, also with
         dry_run=true. A call that failed half-way leaves the cluster ONBOARDING; send it again to finish.
+        It also takes over an ONBOARDING cluster whose onboarding failed and made no ArgoCD record.
         With dry_run=true every check runs, nothing is written, and the answer is 200 with the plan.
         404 when ArgoCD has no record with the name. 409 when it has more than one, when the server or the name
         is used by another cluster, when the cluster is onboarded, OFFBOARDING or adopted with other values, when
+        its onboarding is not finished and may have made a record (send the onboard call again), when
         the ArgoCD instance is not active, when a project addons-<cluster> exists that runtime-manager did not
         make, or when another call for this cluster is running. 422 for a bad name or label, an unknown ArgoCD
         instance, or no env in the request and in the record's labels. 502 when ArgoCD fails.

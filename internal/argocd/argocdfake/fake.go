@@ -49,6 +49,7 @@ type Server struct {
 	forbidMissing    bool
 	goneBeforeDelete map[string]bool
 	holdCreate       *hold
+	lostCreate       *lost
 	// slowDelete makes a cascade delete keep the application with a
 	// deletionTimestamp, like ArgoCD while its finalizer runs.
 	slowDelete bool
@@ -57,6 +58,13 @@ type Server struct {
 // hold is a held cluster create: in is closed when it arrived, out releases
 // it, done is closed when it was handled.
 type hold struct{ in, out, done chan struct{} }
+
+// lost is the answer a proxy gives instead of ArgoCD's.
+type lost struct {
+	code     int
+	body     string
+	thenDown bool // the next cluster list fails too
+}
 
 // New starts a fake that accepts only token.
 func New(token string) *Server {
@@ -216,6 +224,22 @@ func (s *Server) HoldNextClusterCreate() (entered <-chan struct{}, release func(
 			}
 		})
 	}
+}
+
+// LoseNextClusterCreateAnswer makes the next cluster create save the record
+// and then answer code and body, as a proxy does that lost ArgoCD's answer.
+func (s *Server) LoseNextClusterCreateAnswer(code int, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lostCreate = &lost{code: code, body: body}
+}
+
+// LoseNextClusterCreateAnswerAndList is LoseNextClusterCreateAnswer, and the
+// next cluster list after that create fails with 503.
+func (s *Server) LoseNextClusterCreateAnswerAndList(code int, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lostCreate = &lost{code: code, body: body, thenDown: true}
 }
 
 // ClusterCalls lists every cluster request in order, as "METHOD path" with
@@ -392,13 +416,13 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.rejectServer[c.Server] {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "failed to get server version: dial tcp: connect: connection refused (fake)"})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "failed to get server version: dial tcp: connect: connection refused (fake)", "code": 3})
 			return
 		}
 		old, ok := s.clusters[c.Server]
 		if ok && r.URL.Query().Get("upsert") != "true" {
 			if !sameRecord(old, c) {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"message": "existing cluster spec is different; use upsert flag to force update"})
+				writeJSON(w, http.StatusBadRequest, map[string]any{"message": "existing cluster spec is different; use upsert flag to force update", "code": 3})
 				return
 			}
 			writeJSON(w, 200, redact(old))
@@ -406,6 +430,15 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 		}
 		c.Info = old.Info
 		s.clusters[c.Server] = c
+		if l := s.lostCreate; l != nil {
+			s.lostCreate = nil
+			if l.thenDown {
+				s.fail["GET /api/v1/clusters"] = http.StatusServiceUnavailable
+			}
+			w.WriteHeader(l.code)
+			_, _ = io.WriteString(w, l.body)
+			return
+		}
 		writeJSON(w, 200, redact(c))
 	case strings.HasPrefix(r.URL.EscapedPath(), prefix) && r.Method == http.MethodDelete:
 		// The id is the server URL, escaped; ArgoCD's default id type. Like

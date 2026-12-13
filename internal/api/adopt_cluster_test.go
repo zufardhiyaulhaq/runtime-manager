@@ -422,9 +422,9 @@ func TestAdoptOnboardedName409(t *testing.T) {
 	h.seedArgoCD("a2")
 	h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod"}))
 	h.putRow("c1", "a1", ownerServer, store.ClusterOnboarding)
-	for _, st := range []string{store.ClusterOnboarding, store.ClusterReady, store.ClusterOffboarding} {
-		h.setState("c1", st)
-		wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1"}), 409, "onboarded")
+	for _, c := range [][2]string{{store.ClusterOnboarding, "onboarding of cluster c1"}, {store.ClusterReady, "onboarded"}, {store.ClusterOffboarding, "OFFBOARDED"}} {
+		h.setState("c1", c[0])
+		wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1"}), 409, c[1])
 	}
 	if m := h.do("GET", "/v1/clusters/c1", nil).json(t); m["origin"] != "onboarded" || m["state"] != "OFFBOARDING" {
 		t.Errorf("cluster = %v", m)
@@ -506,7 +506,7 @@ func TestOnboardOverHalfAdopted409(t *testing.T) {
 	b := onboardBody("c1", "a1")
 	b["argocd_endpoint"] = map[string]any{"server": ownerServer}
 	for i := 0; i < 2; i++ {
-		wantError(t, h.do("POST", "/v1/clusters", b), 409, "adopted")
+		wantError(t, h.do("POST", "/v1/clusters", b), 409, "adopt of cluster c1", ":adopt")
 	}
 	h.noClusterWrite()
 	h.recordKept("c1", ownerServer)

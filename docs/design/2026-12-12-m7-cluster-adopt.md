@@ -16,7 +16,7 @@ A team that already runs ArgoCD has its clusters registered there. Onboarding re
 
 ## 3. Two origins
 
-Every cluster has an `origin`: `onboarded` (runtime-manager created its ArgoCD record) or `adopted` (the record was already there). The origin is fixed from ONBOARDING until OFFBOARDED. After that the name is free, and a new onboard or adopt sets it again.
+Every cluster has an `origin`: `onboarded` (runtime-manager created its ArgoCD record) or `adopted` (the record was already there). The origin is fixed from ONBOARDING until OFFBOARDED, with one exception: adopt may take a cluster whose onboarding failed and made no ArgoCD record. After OFFBOARDED the name is free, and a new onboard or adopt sets it again.
 
 | | onboarded | adopted |
 |---|---|---|
@@ -42,7 +42,7 @@ runtime-manager writes nothing to an adopted record, not even a marker label. Th
 GET /v1/argocd-instances/{i}/unmanaged-clusters        (read)
 → {items: [{name, server, server_version, connection_state, adoptable, reason}], next_cursor}
 ```
-A record is unmanaged when no runtime-manager cluster of this ArgoCD instance in state ONBOARDING, READY or OFFBOARDING has its name. A cluster that was released (OFFBOARDED) is unmanaged again. `adoptable` is false, with a `reason`, when:
+A record is unmanaged when no runtime-manager cluster of this ArgoCD instance in state ONBOARDING, READY or OFFBOARDING has its name. An onboarding that failed and made no record does not count, here and in the checks below. A cluster that was released (OFFBOARDED) is unmanaged again. `adoptable` is false, with a `reason`, when:
 - the name fails runtime-manager's cluster name rules;
 - ArgoCD has more than one record with that name;
 - a runtime-manager cluster of another ArgoCD instance uses the name (cluster names are unique in runtime-manager);
@@ -66,7 +66,15 @@ POST /v1/clusters/{c}:adopt?dry_run=true|false         (admin)
 
 The call is idempotent. On a READY adopted cluster, a call whose given fields (instance, `env`, `provider`, each label) all match the stored cluster returns that cluster, without reading the record again. Any other value returns `409`, as with onboard. A call that failed half-way leaves ONBOARDING, and the same call again finishes it. `POST /v1/clusters` (onboard) for a name that is adopted returns `409`, and so does adopt for a name that is onboarded, in every state but OFFBOARDED.
 
-Onboard also returns `409`, and names `:adopt`, when ArgoCD has a record with the same name and the same server that no earlier attempt of this onboard made. The check runs before the cluster row is written, so a refused call leaves nothing behind. Before M7 it replaced the login in that record.
+Adopt has one way into an onboarding that is not finished. When the cluster is ONBOARDING and runtime-manager made no ArgoCD record for it (`record_servers` is empty, section 5), adopt takes the cluster, from any ArgoCD instance, and the origin becomes `adopted`. This is the way out when an onboard fails and the owner then registers the cluster in ArgoCD. When runtime-manager may have made a record, adopt returns `409` and says to send the onboard call again.
+
+Onboard also returns `409`, and names `:adopt`, when ArgoCD has a record with the same name and the same server that no earlier attempt of this onboard made. The check runs before the cluster row is written, so a refused call leaves nothing behind. Before M7 it replaced the login in that record. The check runs again right before the push, for a record made in between.
+
+Onboard knows its own records from `record_servers`:
+- The server is added right before ArgoCD is asked to create the record. A lost answer or a crash then does not lose the record.
+- It is removed when ArgoCD itself refused the create, or when a new list shows no record there. After any other failure it stays.
+- A retry may use the same server or another one. It replaces the record at its own server and deletes the other records in the list.
+- A refused check also removes the servers where ArgoCD has no record of ours any more, so its advice to adopt is correct.
 
 `GET /v1/clusters` and `GET /v1/clusters/{c}` return `origin`. A list filter `?origin=` is added.
 
@@ -74,6 +82,7 @@ Onboard also returns `409`, and names `:adopt`, when ArgoCD has a record with th
 
 Migration `0006_cluster_origin.sql`:
 - `clusters.origin text NOT NULL DEFAULT 'onboarded' CHECK (origin IN ('onboarded','adopted'))`
+- `clusters.record_servers text[] NOT NULL DEFAULT '{}'`: the servers at which an onboarding that is not finished made, or may have made, an ArgoCD record. READY clears it. It is the only proof that a record belongs to runtime-manager; `argocd_endpoint` only shows the last attempt. It is internal: not in the API, the events or the audit log. The migration fills it with the server of each cluster that is ONBOARDING at that time.
 - `cluster_event()` is replaced: the type depends on `origin`, and the data gains `origin`.
 
 ## 6. Reconciler and offboard

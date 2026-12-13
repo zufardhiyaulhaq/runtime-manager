@@ -205,10 +205,15 @@ func TestPushDeleteMissingIsGone(t *testing.T) {
 	}
 }
 
+// mine is a Mine that saves nowhere.
+func mine(servers ...string) *clusterlogin.Mine {
+	return &clusterlogin.Mine{Servers: servers, Save: func([]string) error { return nil }}
+}
+
 func TestPushNewForeignRecordConflict(t *testing.T) {
 	c, f := argo(t)
 	f.PutCluster(rec("c1", oldServer, "foreign"))
-	_, err := clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), "")
+	err := clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), mine())
 	if !errors.Is(err, clusterlogin.ErrNameTaken) || !strings.Contains(err.Error(), oldServer) {
 		t.Fatalf("err = %v", err)
 	}
@@ -223,9 +228,9 @@ func TestPushNewForeignRecordConflict(t *testing.T) {
 func TestPushNewDeletesOnlyEarlierAttempt(t *testing.T) {
 	c, f := argo(t)
 	f.PutCluster(rec("c1", oldServer, "earlier"))
-	stale, err := clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), oldServer+"/")
-	if err != nil || len(stale) != 0 {
-		t.Fatalf("stale %v err %v", stale, err)
+	m := mine(oldServer)
+	if err := clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), m); err != nil || !reflect.DeepEqual(m.Servers, []string{newServer}) {
+		t.Fatalf("mine %v err %v", m.Servers, err)
 	}
 	if got := f.ClustersNamed("c1"); len(got) != 1 || got[0].Server != newServer {
 		t.Errorf("records = %+v", got)
@@ -259,20 +264,24 @@ func TestLeftoverMessageNamesRemedy(t *testing.T) {
 }
 
 // A record with the same name at the same server is not proof of ownership:
-// only prev is. PushNew never replaces the login in such a record.
+// only Mine is. PushNew never replaces the login in such a record.
 func TestPushNewSameServerForeignRecordConflict(t *testing.T) {
-	for _, prev := range []string{"", newServer} {
+	for _, prev := range [][]string{nil, {newServer}} {
 		c, f := argo(t)
 		f.PutCluster(rec("c1", oldServer, "foreign"))
-		_, err := clusterlogin.PushNew(ctx, c, rec("c1", oldServer+"/", "new"), prev)
+		m := mine(prev...)
+		err := clusterlogin.PushNew(ctx, c, rec("c1", oldServer+"/", "new"), m)
 		if !errors.Is(err, clusterlogin.ErrNameTaken) || !strings.Contains(err.Error(), "/v1/clusters/c1:adopt") {
-			t.Fatalf("prev %q: err = %v, want ErrNameTaken that names :adopt", prev, err)
+			t.Fatalf("mine %q: err = %v, want ErrNameTaken that names :adopt", prev, err)
 		}
 		if n := count(f.ClusterCalls(), "GET "); n != len(f.ClusterCalls()) {
-			t.Errorf("prev %q: calls = %v, want reads only", prev, f.ClusterCalls())
+			t.Errorf("mine %q: calls = %v, want reads only", prev, f.ClusterCalls())
 		}
 		if got := f.ClustersNamed("c1"); len(got) != 1 || got[0].Config.BearerToken != "foreign" {
-			t.Errorf("prev %q: the record changed", prev)
+			t.Errorf("mine %q: the record changed", prev)
+		}
+		if len(m.Servers) != 0 {
+			t.Errorf("mine %q: mine = %v, want none: ArgoCD has no record of ours", prev, m.Servers)
 		}
 	}
 }
@@ -280,10 +289,61 @@ func TestPushNewSameServerForeignRecordConflict(t *testing.T) {
 func TestPushNewSameServerAsEarlierAttemptUpserts(t *testing.T) {
 	c, f := argo(t)
 	f.PutCluster(rec("c1", oldServer, "earlier"))
-	if _, err := clusterlogin.PushNew(ctx, c, rec("c1", oldServer, "new"), oldServer); err != nil {
+	if err := clusterlogin.PushNew(ctx, c, rec("c1", oldServer, "new"), mine(oldServer)); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.ClustersNamed("c1"); len(got) != 1 || got[0].Config.BearerToken != "new" {
 		t.Errorf("records = %+v", got)
+	}
+}
+
+// next.Server is saved before the create is sent: after a crash the record is
+// still known as ours. A save that fails stops the push.
+func TestPushNewSavesBeforeCreate(t *testing.T) {
+	c, f := argo(t)
+	var atSave []int
+	m := mine()
+	m.Save = func([]string) error { atSave = append(atSave, len(f.Clusters())); return nil }
+	if err := clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), m); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(atSave, []int{0}) {
+		t.Errorf("records at each save = %v, want one save before the create", atSave)
+	}
+
+	c, f = argo(t)
+	m = mine()
+	m.Save = func([]string) error { return errors.New("database is down") }
+	if err := clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), m); !errors.Is(err, clusterlogin.ErrSave) || len(f.Clusters()) != 0 {
+		t.Errorf("err = %v, %d records, want ErrSave and no create", err, len(f.Clusters()))
+	}
+}
+
+// What a failed create leaves in mine.
+func TestPushNewFailedCreate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		before []string
+		fail   func(f *argocdfake.Server)
+		want   []string
+	}{
+		"refused":                      {nil, func(f *argocdfake.Server) { f.RejectServer(newServer) }, nil},
+		"nothing saved":                {nil, func(f *argocdfake.Server) { f.FailNext("POST /api/v1/clusters", 500) }, nil},
+		"saved, answer lost":           {nil, func(f *argocdfake.Server) { f.LoseNextClusterCreateAnswer(408, "timeout") }, []string{newServer}},
+		"unknown, the list fails too":  {nil, func(f *argocdfake.Server) { f.LoseNextClusterCreateAnswerAndList(502, "bad gateway") }, []string{newServer}},
+		"known, refused, no record":    {[]string{newServer}, func(f *argocdfake.Server) { f.RejectServer(newServer) }, nil},
+		"other record stays, refused":  {[]string{oldServer}, func(f *argocdfake.Server) { f.PutCluster(rec("c1", oldServer, "old")); f.RejectServer(newServer) }, []string{oldServer}},
+		"known, refused, record there": {[]string{newServer}, func(f *argocdfake.Server) { f.PutCluster(rec("c1", newServer, "old")); f.RejectServer(newServer) }, []string{newServer}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := argo(t)
+			tc.fail(f)
+			m := mine(tc.before...)
+			if err := clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), m); err == nil {
+				t.Fatal("want an error")
+			}
+			if len(m.Servers) != len(tc.want) || (len(tc.want) > 0 && !reflect.DeepEqual(m.Servers, tc.want)) {
+				t.Errorf("mine = %v, want %v", m.Servers, tc.want)
+			}
+		})
 	}
 }

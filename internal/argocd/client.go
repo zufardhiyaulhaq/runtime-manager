@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
@@ -34,10 +35,22 @@ type Error struct {
 	// argoBody is true when the body was ArgoCD's JSON error, not the text
 	// of a proxy in front of it.
 	argoBody bool
+	// code is the gRPC code in ArgoCD's JSON error, or 0 when the body has
+	// none. A gateway in front of ArgoCD may answer JSON too, but without it.
+	code int
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("argocd: %d: %s", e.Status, e.Message) }
 func (e *Error) Unwrap() error { return e.kind }
+
+// codeNotFound is gRPC's NotFound.
+const codeNotFound = 5
+
+// Refused reports whether ArgoCD itself refused the request, so it changed
+// nothing: its own error with a 4xx status. A 408 is a timeout, not an answer.
+func (e *Error) Refused() bool {
+	return e.code != 0 && e.Status >= 400 && e.Status < 500 && e.Status != http.StatusRequestTimeout
+}
 
 // Client talks to one ArgoCD instance with its token.
 type Client struct {
@@ -87,8 +100,8 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if resp.StatusCode >= 300 {
-		msg, argoBody := message(raw)
-		e := &Error{Status: resp.StatusCode, Message: msg, argoBody: argoBody}
+		msg, code, argoBody := message(raw)
+		e := &Error{Status: resp.StatusCode, Message: msg, argoBody: argoBody, code: code}
 		switch {
 		case resp.StatusCode == http.StatusNotFound:
 			e.kind = ErrNotFound
@@ -106,20 +119,25 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 }
 
 // message reads ArgoCD's JSON error. ok is false when the body is not one.
-func message(raw []byte) (msg string, ok bool) {
+// code is its gRPC code (1 to 16), or 0.
+func message(raw []byte) (msg string, code int, ok bool) {
 	var m struct {
-		Message string `json:"message"`
-		Error   string `json:"error"`
+		Message string          `json:"message"`
+		Error   string          `json:"error"`
+		Code    json.RawMessage `json:"code"`
 	}
 	if json.Unmarshal(raw, &m) == nil {
+		if n, err := strconv.Atoi(string(m.Code)); err == nil && n >= 1 && n <= 16 {
+			code = n
+		}
 		if m.Message != "" {
-			return m.Message, true
+			return m.Message, code, true
 		}
 		if m.Error != "" {
-			return m.Error, true
+			return m.Error, code, true
 		}
 	}
-	return strings.TrimSpace(string(raw)), false
+	return strings.TrimSpace(string(raw)), 0, false
 }
 
 // Version returns ArgoCD's version string; it also proves the token works.
@@ -211,11 +229,12 @@ func (c *Client) GetProject(ctx context.Context, name string) (api.AppProject, e
 }
 
 // FindProject reads an AppProject that may not exist. found is false only when
-// ArgoCD itself says so: a 404 from a proxy in front of it is an error.
+// ArgoCD itself says so, with gRPC code NotFound: a 404 from a gateway in front
+// of it is an error, also when it is JSON.
 func (c *Client) FindProject(ctx context.Context, name string) (p api.AppProject, found bool, err error) {
 	p, err = c.GetProject(ctx, name)
 	var ae *Error
-	if errors.As(err, &ae) && ae.Status == http.StatusNotFound && ae.argoBody {
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound && ae.code == codeNotFound {
 		return api.AppProject{}, false, nil
 	}
 	return p, err == nil, err

@@ -3,6 +3,13 @@
 ALTER TABLE clusters ADD COLUMN origin text NOT NULL DEFAULT 'onboarded'
     CHECK (origin IN ('onboarded', 'adopted'));
 
+-- The servers at which an onboarding that is not finished made, or may have
+-- made, an ArgoCD record. It is the only proof that such a record is ours.
+-- Before this column the server of an ONBOARDING row was the proof.
+ALTER TABLE clusters ADD COLUMN record_servers text[] NOT NULL DEFAULT '{}';
+UPDATE clusters SET record_servers = ARRAY[rtrim(argocd_endpoint->>'server', '/')]
+    WHERE state = 'ONBOARDING' AND rtrim(argocd_endpoint->>'server', '/') <> '';
+
 -- cluster.onboarded / cluster.adopted (ONBOARDING -> READY),
 -- cluster.offboarded / cluster.released (-> OFFBOARDED) and
 -- cluster.inventory_missing (false -> true). The type of the first two pairs

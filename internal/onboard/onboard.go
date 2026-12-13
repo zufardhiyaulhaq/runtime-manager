@@ -187,7 +187,7 @@ func sameSpec(a, b store.Cluster) bool {
 }
 
 // onboard runs the steps. created is true when this call made the cluster READY.
-func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request) (row store.Cluster, created bool, err error) {
+func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request) (store.Cluster, bool, error) {
 	if req.Access.Provider == "" {
 		req.Access.Provider = "inline"
 	}
@@ -249,28 +249,30 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	defer unlock()
 
 	// Before the row is written: a record in ArgoCD that is not ours is 409
-	// and leaves nothing behind. The lock is held, so step 0 sees this row.
+	// and leaves nothing behind.
 	if err := s.checkRecords(ctx, want, inst); err != nil {
 		return store.Cluster{}, false, err
 	}
 
-	// Step 0: record the cluster as ONBOARDING (or return the READY one).
-	// prev is the server of an earlier failed attempt, read before the row
-	// is overwritten: its ArgoCD record is ours to replace or delete.
-	var prev string
+	// Step 0: record the cluster as ONBOARDING (or return the READY one). The
+	// row shows the endpoint of this attempt. Which ArgoCD records are ours
+	// is in record_servers, which step 0 does not change.
+	var row store.Cluster
 	done := false
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
 		cur, err := tx.GetClusterForUpdate(req.Name)
-		if err == nil {
-			prev = earlierServer(cur)
-		}
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 		case err != nil:
 			return err
+		case cur.Origin == store.OriginAdopted && cur.State == store.ClusterOnboarding:
+			return fail(http.StatusConflict, "the adopt of cluster %s from ArgoCD instance %s is not finished: send POST /v1/clusters/%s:adopt again with that instance", req.Name, cur.ArgoCDInstance, req.Name)
+		case cur.State == store.ClusterOffboarding:
+			return fail(http.StatusConflict, "cluster %s (%s) is OFFBOARDING; onboard it again when it is OFFBOARDED", req.Name, cur.Origin)
 		case cur.Origin == store.OriginAdopted && cur.State != store.ClusterOffboarded:
-			// Its ArgoCD record belongs to someone else.
-			return fail(http.StatusConflict, "cluster %s is adopted; onboarding does not replace an adopted cluster", req.Name)
+			return fail(http.StatusConflict, "cluster %s is adopted already: its ArgoCD record belongs to someone else, and onboarding does not replace it", req.Name)
+		case cur.ArgoCDInstance != req.ArgoCDInstance && cur.State == store.ClusterOnboarding:
+			return fail(http.StatusConflict, "onboarding of cluster %s on ArgoCD instance %s is not finished: send it again with that instance", req.Name, cur.ArgoCDInstance)
 		case cur.ArgoCDInstance != req.ArgoCDInstance && cur.State != store.ClusterOffboarded:
 			return fail(http.StatusConflict, "cluster %s is managed by ArgoCD instance %s", req.Name, cur.ArgoCDInstance)
 		case cur.State == store.ClusterReady && sameSpec(cur, want) && cur.InventorySource == want.InventorySource:
@@ -287,7 +289,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 			}
 			done = true
 			return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "set-inventory", ObjectKind: "cluster", ObjectKey: req.Name, Before: cur, After: row})
-		case cur.State == store.ClusterReady || cur.State == store.ClusterOffboarding:
+		case cur.State == store.ClusterReady:
 			return fail(http.StatusConflict, "cluster %s is %s with another spec; onboarding does not change an onboarded cluster", req.Name, cur.State)
 		}
 		if inst.Status != "active" {
@@ -307,18 +309,6 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	// row never learns about.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DetachTimeout)
 	defer cancel()
-	// The server in an ONBOARDING row is the proof that the record there is
-	// ours. When this call made no record, take the proof back, or a retry
-	// would replace a record that someone else made in the meantime.
-	saved := false
-	defer func() {
-		if err == nil || saved {
-			return
-		}
-		if ferr := s.forgetServer(ctx, row, prev); ferr != nil {
-			err = fmt.Errorf("onboarding of %s failed (%v), and its row was not cleaned: %w", req.Name, err, ferr)
-		}
-	}()
 
 	// Steps 1-4: build the login, push it, then the project.
 	in := clusterlogin.Input{Material: req.Auth.Material}
@@ -356,16 +346,9 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		return row, false, fail(http.StatusUnprocessableEntity, "%v", err)
 	}
 	ac := s.NewArgoCD(resolved)
-	// Only the record of an earlier failed attempt (prev) may be replaced or
-	// deleted; any other record with this name is someone else's: 409. This
-	// checks again, for a record made since checkRecords.
-	_, err = clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, prev)
-	saved = !clusterlogin.NotSaved(err)
-	switch {
-	case errors.Is(err, clusterlogin.ErrServerTaken), errors.Is(err, clusterlogin.ErrNameTaken):
-		return row, false, fail(http.StatusConflict, "%v", err)
-	case err != nil:
-		return row, false, fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
+	// The push checks the records again, for one made since checkRecords.
+	if err := clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, s.mine(ctx, row)); err != nil {
+		return row, false, recordErr(err)
 	}
 	repos, err := s.Store.CatalogRepoURLs(ctx)
 	if err != nil {
@@ -377,6 +360,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 
 	// Step 5: READY. The row is locked first: when a parallel call got here
 	// before us, the cluster is READY already and this call did not make it so.
+	created := false
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
 		created = false
 		cur, err := tx.GetClusterForUpdate(req.Name)
@@ -408,14 +392,29 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	return row, err == nil && created, err
 }
 
-// earlierServer is the server that an earlier failed attempt of this
-// onboarding used, or "". Only an onboarded row proves it: the record of an
-// adopted cluster was never ours.
-func earlierServer(cur store.Cluster) string {
-	if cur.State == store.ClusterOnboarding && cur.Origin == store.OriginOnboarded {
-		return cur.Endpoint.Server
+// saveTimeout bounds one write of record_servers. It has its own deadline: the
+// push may have used up the one of the call, and the write after it decides
+// whether a retry knows its own record.
+const saveTimeout = 10 * time.Second
+
+// mine is what the row cur says about the ArgoCD records of its onboarding.
+func (s *Service) mine(ctx context.Context, cur store.Cluster) *clusterlogin.Mine {
+	return &clusterlogin.Mine{Servers: cur.RecordServers, Save: func(servers []string) error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
+		defer cancel()
+		return s.Store.SetRecordServers(ctx, cur.Name, servers)
+	}}
+}
+
+// recordErr maps an error of CheckNew or PushNew.
+func recordErr(err error) error {
+	switch {
+	case errors.Is(err, clusterlogin.ErrSave):
+		return err
+	case errors.Is(err, clusterlogin.ErrServerTaken), errors.Is(err, clusterlogin.ErrNameTaken):
+		return fail(http.StatusConflict, "%v", err)
 	}
-	return ""
+	return fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
 }
 
 // checkRecords refuses, with 409, an onboarding that would touch an ArgoCD
@@ -436,32 +435,10 @@ func (s *Service) checkRecords(ctx context.Context, want store.Cluster, inst sto
 	if err != nil {
 		return fail(http.StatusUnprocessableEntity, "%v", err)
 	}
-	err = clusterlogin.CheckNew(ctx, s.NewArgoCD(resolved), want.Name, want.Endpoint.Server, earlierServer(cur))
-	switch {
-	case errors.Is(err, clusterlogin.ErrServerTaken), errors.Is(err, clusterlogin.ErrNameTaken):
-		return fail(http.StatusConflict, "%v", err)
-	case err != nil:
-		return fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
+	if err := clusterlogin.CheckNew(ctx, s.NewArgoCD(resolved), want.Name, want.Endpoint.Server, s.mine(ctx, cur)); err != nil {
+		return recordErr(err)
 	}
 	return nil
-}
-
-// forgetServer puts the server prev back in the ONBOARDING row of an attempt
-// that made no ArgoCD record. It has its own deadline: the work may have used
-// up the one of ctx.
-func (s *Service) forgetServer(ctx context.Context, row store.Cluster, prev string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	return s.Store.InTx(ctx, func(tx *store.Tx) error {
-		cur, err := tx.GetClusterForUpdate(row.Name)
-		if err != nil || cur.State != store.ClusterOnboarding {
-			return err
-		}
-		ep := row.Endpoint
-		ep.Server = prev
-		_, err = tx.SetClusterLogin(row.Name, ep, row.AuthConfig, cur.RefsHash)
-		return err
-	})
 }
 
 // Project is the AppProject of a cluster: this cluster is the only

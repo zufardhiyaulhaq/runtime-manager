@@ -88,6 +88,10 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, r
 		return cl, nil, false, fail(http.StatusConflict, "ArgoCD instance %s is %s and takes no new clusters", inst.Name, inst.Status)
 	}
 	rec, err := s.Find(ctx, inst.Name, name)
+	var ae *Error
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound && halfAdopted(cur, inst.Name) {
+		return cl, nil, false, fail(ae.Status, "%s; its adopt is not finished: register it in ArgoCD again, then send this call again", ae.Msg)
+	}
 	if err != nil {
 		return cl, nil, false, err
 	}
@@ -116,15 +120,22 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, r
 }
 
 // refuseLive returns a 409 that says why a live cluster cannot be adopted by
-// req, or nil: it is READY and matches req, or its adopt is half done.
+// req, or nil: it is READY and matches req, its adopt is half done, or its
+// onboarding made no record, so the adopt takes the row over.
 func refuseLive(cur store.Cluster, req Request) error {
 	switch {
-	case cur.Origin != store.OriginAdopted:
-		return fail(http.StatusConflict, "cluster %s is onboarded (%s): runtime-manager made its ArgoCD record, so there is nothing to adopt", cur.Name, cur.State)
+	case cur.MadeNoRecord():
+		return nil
+	case cur.State == store.ClusterOffboarding:
+		return fail(http.StatusConflict, "cluster %s (%s) is OFFBOARDING; adopt it when it is OFFBOARDED", cur.Name, cur.Origin)
+	case cur.Origin == store.OriginOnboarded && cur.State == store.ClusterOnboarding:
+		return fail(http.StatusConflict, "onboarding of cluster %s on ArgoCD instance %s is not finished, and runtime-manager may have made an ArgoCD record for it: send the onboard call (POST /v1/clusters) again", cur.Name, cur.ArgoCDInstance)
+	case cur.Origin == store.OriginOnboarded:
+		return fail(http.StatusConflict, "cluster %s is onboarded: runtime-manager made its ArgoCD record, so there is nothing to adopt", cur.Name)
+	case cur.ArgoCDInstance != req.ArgoCDInstance && cur.State == store.ClusterOnboarding:
+		return fail(http.StatusConflict, "the adopt of cluster %s from ArgoCD instance %s is not finished: send it again with that instance", cur.Name, cur.ArgoCDInstance)
 	case cur.ArgoCDInstance != req.ArgoCDInstance:
 		return fail(http.StatusConflict, "cluster %s is adopted from ArgoCD instance %s", cur.Name, cur.ArgoCDInstance)
-	case cur.State == store.ClusterOffboarding:
-		return fail(http.StatusConflict, "cluster %s is %s; adopt it again when it is OFFBOARDED", cur.Name, cur.State)
 	case cur.State == store.ClusterOnboarding:
 		return nil
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -43,22 +44,34 @@ type Cluster struct {
 	InventoryMissing bool              `db:"inventory_missing" json:"inventory_missing"`
 	InventoryNote    string            `db:"inventory_note" json:"inventory_note"`
 	Origin           string            `db:"origin" json:"origin"`
-	State            string            `db:"state" json:"state"`
-	K8sVersion       string            `db:"k8s_version" json:"k8s_version"`
-	K8sCheckedAt     *time.Time        `db:"k8s_version_checked_at" json:"-"`
-	RefsHash         string            `db:"refs_hash" json:"-"`
-	RefsCheckedAt    *time.Time        `db:"refs_checked_at" json:"-"`
-	LastError        string            `db:"last_error" json:"last_error"`
-	RV               int64             `db:"rv" json:"-"`
-	CreatedAt        time.Time         `db:"created_at" json:"created_at"`
-	UpdatedAt        time.Time         `db:"updated_at" json:"updated_at"`
+	// RecordServers are the servers (no trailing '/') at which an onboarding
+	// that is not finished made, or may have made, an ArgoCD record. Only a
+	// record at one of them is ours to replace or delete. It is internal and
+	// empty in every state but ONBOARDING.
+	RecordServers []string   `db:"record_servers" json:"-"`
+	State         string     `db:"state" json:"state"`
+	K8sVersion    string     `db:"k8s_version" json:"k8s_version"`
+	K8sCheckedAt  *time.Time `db:"k8s_version_checked_at" json:"-"`
+	RefsHash      string     `db:"refs_hash" json:"-"`
+	RefsCheckedAt *time.Time `db:"refs_checked_at" json:"-"`
+	LastError     string     `db:"last_error" json:"last_error"`
+	RV            int64      `db:"rv" json:"-"`
+	CreatedAt     time.Time  `db:"created_at" json:"created_at"`
+	UpdatedAt     time.Time  `db:"updated_at" json:"updated_at"`
 }
 
-const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, inventory_missing, inventory_note, origin, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, rv, created_at, updated_at`
+const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, inventory_missing, inventory_note, origin, record_servers, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, rv, created_at, updated_at`
 
 // Info converts the row into what adapters see.
 func (c Cluster) Info() adapter.ClusterInfo {
 	return adapter.ClusterInfo{Name: c.Name, Env: c.Env, Provider: c.Provider, Labels: c.Labels, Endpoint: c.Endpoint, AuthConfig: c.AuthConfig, AccessConfig: c.AccessConfig}
+}
+
+// MadeNoRecord reports whether c is an onboarding that is not finished and
+// certainly made no ArgoCD record. Such a row owns nothing in ArgoCD, so an
+// adopt may take its name.
+func (c Cluster) MadeNoRecord() bool {
+	return c.State == ClusterOnboarding && c.Origin == OriginOnboarded && len(c.RecordServers) == 0
 }
 
 func (c *Cluster) defaults() {
@@ -103,9 +116,27 @@ func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 	return one[Cluster](rows, err)
 }
 
-// SetClusterState changes a cluster's state.
+// SetRecordServers replaces record_servers of a cluster whose onboarding is
+// not finished. Any other cluster is an error: the caller must then not write
+// to ArgoCD. It does not bump rv: nothing a caller sees changed.
+func (s *Store) SetRecordServers(ctx context.Context, name string, servers []string) error {
+	if servers == nil {
+		servers = []string{}
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state = 'ONBOARDING' AND origin = 'onboarded'`, name, servers)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("store: cluster %s is not being onboarded", name)
+	}
+	return nil
+}
+
+// SetClusterState changes a cluster's state. READY ends an onboarding, so it
+// clears record_servers.
 func (t *Tx) SetClusterState(name, state string) (Cluster, error) {
-	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET state = $2, rv = rv + 1, updated_at = now() WHERE name = $1 RETURNING `+clusterCols, name, state)
+	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET state = $2, record_servers = CASE WHEN $2 = 'READY' THEN '{}' ELSE record_servers END, rv = rv + 1, updated_at = now() WHERE name = $1 RETURNING `+clusterCols, name, state)
 	return one[Cluster](rows, err)
 }
 

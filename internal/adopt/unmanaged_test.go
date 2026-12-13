@@ -103,6 +103,18 @@ func TestFindHalfDoneAdopt(t *testing.T) {
 	if items, err := svc.Unmanaged(ctx, "a1"); err != nil || len(items) != 0 {
 		t.Errorf("list = %v, %v, want it hidden", items, err)
 	}
+	// An onboarding that made no record owns nothing: free to adopt. Once it
+	// may have made one, it is live.
+	put(store.ClusterOnboarding, store.OriginOnboarded)
+	if r, err := svc.Find(ctx, "a1", "c1"); err != nil || !r.Adoptable {
+		t.Errorf("onboarding with no record: %+v, %v", r.Candidate, err)
+	}
+	if items, err := svc.Unmanaged(ctx, "a1"); err != nil || len(items) != 1 || !items[0].Adoptable {
+		t.Errorf("list = %v, %v, want c1 adoptable", items, err)
+	}
+	if err := st.SetRecordServers(ctx, "c1", []string{"https://10.0.0.1:6443"}); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range [][2]string{{store.ClusterOnboarding, store.OriginOnboarded}, {store.ClusterReady, store.OriginAdopted}} {
 		put(c[0], c[1])
 		if _, err := svc.Find(ctx, "a1", "c1"); status(err) != 409 {
