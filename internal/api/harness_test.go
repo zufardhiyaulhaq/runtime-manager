@@ -27,6 +27,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	apispec "github.com/zufardhiyaulhaq/runtime-manager/api"
+	adoptpkg "github.com/zufardhiyaulhaq/runtime-manager/internal/adopt"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
@@ -294,7 +295,7 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 			{Name: "viewer", Token: "viewer-token", Groups: []string{"view"}},
 		})},
 		Authorizer: authz,
-		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss, Approval: appr,
+		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Adopt: &adoptpkg.Service{Store: st, Registry: reg, NewArgoCD: newArgo}, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss, Approval: appr,
 			Inventory: invSvc, Catalog: catSync},
 	}
 	for _, opt := range opts {

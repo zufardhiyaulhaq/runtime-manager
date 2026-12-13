@@ -76,6 +76,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/argocd-instances/{i}/unmanaged-clusters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                i: string;
+            };
+            cookie?: never;
+        };
+        /** @description Lists the cluster records of this ArgoCD instance that no live runtime-manager cluster of the instance owns. A record that cannot be adopted has adoptable false and a reason. It never returns the record's login or labels. 502 when ArgoCD fails or refuses the token. */
+        get: operations["listUnmanagedClusters"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/addons": {
         parameters: {
             query?: never;
@@ -1061,6 +1080,19 @@ export interface components {
             /** @description Empty on the last page */
             next_cursor?: string;
         };
+        UnmanagedCluster: {
+            /** @description The record's name, as ArgoCD has it. It may break the cluster name rules. */
+            name: string;
+            server: string;
+            server_version?: string;
+            connection_state?: string;
+            adoptable: boolean;
+            /** @description Which check failed, naming the other cluster or instance. Empty when adoptable. */
+            reason?: string;
+        };
+        UnmanagedClusterList: components["schemas"]["Page"] & {
+            items: components["schemas"]["UnmanagedCluster"][];
+        };
         ArgoCDInstanceList: components["schemas"]["Page"] & {
             items: components["schemas"]["ArgoCDInstance"][];
         };
@@ -1125,6 +1157,15 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["ArgoCDInstance"];
+            };
+        };
+        /** @description ArgoCD cluster records runtime-manager does not manage */
+        UnmanagedClusterList: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["UnmanagedClusterList"];
             };
         };
         /** @description ArgoCD instances */
@@ -1498,6 +1539,21 @@ export interface operations {
                 };
                 content?: never;
             };
+            default: components["responses"]["Problem"];
+        };
+    };
+    listUnmanagedClusters: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                i: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["UnmanagedClusterList"];
             default: components["responses"]["Problem"];
         };
     };

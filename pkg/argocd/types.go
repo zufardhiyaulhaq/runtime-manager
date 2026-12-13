@@ -13,6 +13,9 @@ type Cluster struct {
 	Server string        `json:"server"`
 	Config ClusterConfig `json:"config"`
 	Info   ClusterInfo   `json:"info,omitempty"`
+	// Labels are the record's own labels. Only adopt reads them; onboard
+	// never sets them.
+	Labels map[string]string `json:"labels,omitempty"`
 }
 
 // ClusterConfig is how ArgoCD logs in to the cluster.

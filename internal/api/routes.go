@@ -37,6 +37,7 @@ var routes = []route{
 	{"DELETE", "/v1/argocd-instances/{i}", "deleteArgoCDInstance", admin},
 	{"PUT", "/v1/argocd-instances/{i}/credentials", "putArgoCDCredentials", admin},
 	{"POST", "/v1/argocd-instances/{i}:reset-delete-breaker", "resetDeleteBreaker", admin},
+	{"GET", "/v1/argocd-instances/{i}/unmanaged-clusters", "listUnmanagedClusters", read},
 	{"GET", "/v1/addons", "listAddons", read},
 	{"POST", "/v1/addons", "createAddon", admin},
 	{"GET", "/v1/addons/{a}", "getAddon", read},

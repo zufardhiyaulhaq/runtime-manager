@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/adopt"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
@@ -212,7 +213,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		flow = lp.flow
 	}
 	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Authenticators: authn, Authorizer: authz, ExternalURL: cfg.ExternalURL,
-		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Onboard: ob, Instances: inst, ClusterOps: cops,
+		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Adopt: &adopt.Service{Store: st, Registry: reg, NewArgoCD: newArgo}, Onboard: ob, Instances: inst, ClusterOps: cops,
 			Namespaces: nss, Approval: appr, Inventory: invs, Catalog: cats, Login: flow}})
 	// /v1/ and /auth/ go to the API; every other path is the UI.
 	uiMux := http.NewServeMux()

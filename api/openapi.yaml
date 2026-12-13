@@ -139,6 +139,18 @@ paths:
       responses:
         "204": {description: Stored}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/argocd-instances/{i}/unmanaged-clusters:
+    parameters: [{name: i, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: listUnmanagedClusters
+      tags: [argocd]
+      description: >-
+        Lists the cluster records of this ArgoCD instance that no live runtime-manager cluster
+        of the instance owns. A record that cannot be adopted has adoptable false and a reason.
+        It never returns the record's login or labels. 502 when ArgoCD fails or refuses the token.
+      responses:
+        "200": {$ref: '#/components/responses/UnmanagedClusterList'}
+        default: {$ref: '#/components/responses/Problem'}
   /v1/addons:
     get:
       operationId: listAddons
@@ -911,6 +923,9 @@ components:
       description: ArgoCD instance
       headers: {ETag: {$ref: '#/components/headers/ETag'}}
       content: {application/json: {schema: {$ref: '#/components/schemas/ArgoCDInstance'}}}
+    UnmanagedClusterList:
+      description: ArgoCD cluster records runtime-manager does not manage
+      content: {application/json: {schema: {$ref: '#/components/schemas/UnmanagedClusterList'}}}
     ArgoCDInstanceList:
       description: ArgoCD instances
       content: {application/json: {schema: {$ref: '#/components/schemas/ArgoCDInstanceList'}}}
@@ -1381,6 +1396,18 @@ components:
       type: object
       properties:
         next_cursor: {type: string, description: Empty on the last page}
+    UnmanagedCluster:
+      type: object
+      required: [name, server, adoptable]
+      properties:
+        name: {type: string, description: "The record's name, as ArgoCD has it. It may break the cluster name rules."}
+        server: {type: string}
+        server_version: {type: string}
+        connection_state: {type: string}
+        adoptable: {type: boolean}
+        reason: {type: string, description: "Which check failed, naming the other cluster or instance. Empty when adoptable."}
+    UnmanagedClusterList:
+      allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/UnmanagedCluster'}}}}]
     ArgoCDInstanceList:
       allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/ArgoCDInstance'}}}}]
     AddonList:
