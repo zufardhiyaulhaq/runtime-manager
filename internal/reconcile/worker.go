@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"reflect"
 	"strings"
 	"sync"
@@ -64,9 +63,10 @@ func (m *Manager) pass(ctx context.Context, name string) (err error) {
 	if err != nil {
 		return err
 	}
+	p := &passWork{c: c, inst: inst, repos: repos}
 	// Every cluster record of the instance, read at most once per pass. A
 	// failure is logged here, once for all clusters that need the list.
-	records := sync.OnceValues(func() ([]api.Cluster, error) {
+	p.records = sync.OnceValues(func() ([]api.Cluster, error) {
 		recs, err := c.ListClusters(ctx, "", "")
 		if err != nil && ctx.Err() == nil {
 			m.d.Logger.Warn("reconciler: list the cluster records", "argocd", name, "err", err)
@@ -79,53 +79,91 @@ func (m *Manager) pass(ctx context.Context, name string) (err error) {
 			ready = append(ready, cl.Name)
 		}
 	}
+	tried, failed := 0, 0
+	var last error // of a cluster that failed as a whole
 	for _, cl := range clusters {
-		if cl.State == store.ClusterOffboarding {
-			if err := m.offboard(ctx, c, inst, cl); err != nil {
-				if workerWide(err) {
-					_ = m.d.Store.SetInstancesUnknown(ctx, ready)
-					return err
-				}
-				m.d.Logger.Warn("reconciler: offboard", "cluster", cl.Name, "err", err)
-			}
-			continue
+		did, err := m.clusterPass(ctx, p, cl)
+		if workerWide(err) {
+			_ = m.d.Store.SetInstancesUnknown(ctx, ready)
+			return err
 		}
-		if cl.State != store.ClusterReady {
-			continue
+		if did {
+			tried++
 		}
-		// A refresh problem is shown on the cluster and logged here, once
-		// per pass. It never stops the instance work or the worker.
-		if err := m.refresh(ctx, c, cl); err != nil && ctx.Err() == nil {
-			m.d.Logger.Warn("reconciler: refresh credentials", "cluster", cl.Name, "err", err)
+		if isClusterError(err) {
+			failed, last = failed+1, err
 		}
-		if err := m.checkRecords(ctx, records, cl); err != nil && ctx.Err() == nil {
-			m.d.Logger.Warn("reconciler: check for other cluster records", "cluster", cl.Name, "err", err)
-		}
-		foreign := false // the project is someone else's
-		if err := m.cluster(ctx, c, inst, cl, repos); err != nil {
-			if workerWide(err) {
-				_ = m.d.Store.SetInstancesUnknown(ctx, ready)
-				return err
-			}
-			m.d.Logger.Warn("reconciler: cluster", "cluster", cl.Name, "err", err)
-			foreign = isNotOurs(err)
-		}
-		if err := m.endpoint(ctx, cl); err != nil && ctx.Err() == nil {
-			m.d.Logger.Warn("reconciler: endpoint change", "cluster", cl.Name, "err", err)
-		}
-		if foreign {
-			continue // so are the Applications in it: they are not orphans
-		}
-		// A list problem is logged here and never stops the pass.
-		if err := m.orphans(ctx, c, inst, cl); err != nil && ctx.Err() == nil {
-			m.d.Logger.Warn("reconciler: orphan scan", "cluster", cl.Name, "err", err)
-		}
+	}
+	if failed > 0 && failed == tried {
+		return fmt.Errorf("%w: %w", errEveryCluster, last)
 	}
 	return nil
 }
 
+// passWork is what the clusters of one pass share.
+type passWork struct {
+	c       *argocd.Client
+	inst    adapter.ArgoCDInstance
+	repos   []string
+	records func() ([]api.Cluster, error)
+}
+
+// clusterPass does the work of one cluster in a pass. Every error is logged
+// here, except one that is workerWide. did is false when the cluster had no work
+// that needs ArgoCD: it then says nothing about ArgoCD.
+func (m *Manager) clusterPass(ctx context.Context, p *passWork, cl store.Cluster) (did bool, err error) {
+	switch cl.State {
+	case store.ClusterOffboarding:
+		op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, approval.KindOffboard)
+		if err == nil && op != nil {
+			did = true
+			err = m.offboard(ctx, p.c, p.inst, cl, op)
+		}
+		if err != nil && !workerWide(err) {
+			m.d.Logger.Warn("reconciler: offboard", "cluster", cl.Name, "err", err)
+		}
+		return did, err
+	case store.ClusterReady:
+	default:
+		return false, nil
+	}
+	// A refresh problem is shown on the cluster and logged here, once
+	// per pass. It never stops the instance work or the worker.
+	if err := m.refresh(ctx, p.c, cl); err != nil && ctx.Err() == nil {
+		m.d.Logger.Warn("reconciler: refresh credentials", "cluster", cl.Name, "err", err)
+	}
+	if err := m.checkRecords(ctx, p.records, cl); err != nil && ctx.Err() == nil {
+		m.d.Logger.Warn("reconciler: check for other cluster records", "cluster", cl.Name, "err", err)
+	}
+	err = m.cluster(ctx, p.c, p.inst, cl, p.repos)
+	if workerWide(err) {
+		return true, err
+	}
+	if err != nil {
+		m.d.Logger.Warn("reconciler: cluster", "cluster", cl.Name, "err", err)
+	}
+	if isClusterError(err) {
+		_ = m.d.Store.SetInstancesUnknown(ctx, []string{cl.Name})
+	}
+	if err := m.endpoint(ctx, cl); err != nil && ctx.Err() == nil {
+		m.d.Logger.Warn("reconciler: endpoint change", "cluster", cl.Name, "err", err)
+	}
+	if isNotOurs(err) || isClusterError(err) {
+		// The project is someone else's, and so are the Applications in it:
+		// they are not orphans. Or ArgoCD cannot work on this cluster now.
+		return true, err
+	}
+	// A list problem is logged here and never stops the pass.
+	if err := m.orphans(ctx, p.c, p.inst, cl); err != nil && ctx.Err() == nil {
+		m.d.Logger.Warn("reconciler: orphan scan", "cluster", cl.Name, "err", err)
+	}
+	return true, err
+}
+
 // cluster does the project and Application work of one READY cluster. When
-// the AppProject is not ours it changes nothing and returns a notOurs error.
+// the AppProject is not ours it changes nothing and returns a notOurs error. A
+// failure of ArgoCD itself before the first instance is a clusterError. After
+// that an error is about one object: it is logged here, unless it is workerWide.
 func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, repos []string) error {
 	now := m.d.Now()
 	if cl.K8sVersion == "" || cl.K8sCheckedAt == nil || now.Sub(*cl.K8sCheckedAt) >= time.Hour {
@@ -136,7 +174,7 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 		// checked here, so a record of another cluster is never read.
 		recs, err := c.ListClusters(ctx, cl.Name, cl.Endpoint.Server)
 		if err != nil {
-			return err
+			return aboutCluster(err)
 		}
 		for _, rec := range recs {
 			if rec.Info.ServerVersion == "" {
@@ -152,7 +190,7 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 	want := onboard.Project(cl.Name, repos)
 	got, found, err := c.FindProject(ctx, want.Metadata.Name)
 	if err != nil {
-		return err
+		return aboutCluster(err)
 	}
 	if found && !onboard.ManagedByUs(got.Metadata) {
 		return m.foreignProject(ctx, cl)
@@ -168,7 +206,7 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 			return err
 		})
 		if err != nil {
-			return err
+			return aboutCluster(err)
 		}
 		if !ran {
 			return nil
@@ -225,10 +263,12 @@ func (m *Manager) instance(ctx context.Context, c *argocd.Client, inst adapter.A
 	if err == nil || workerWide(err) {
 		return err
 	}
-	// ArgoCD refused this one object (a bad source, a forbidden project), or
-	// the Application is not ours: show it on the instance and let the
-	// Operation time out, but keep going with the other instances.
-	_ = m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, store.InstanceStatus{State: i.State, Health: i.Health, LastError: err.Error(), Warnings: i.Warnings})
+	// ArgoCD refused this one object (a bad source, a forbidden project) or
+	// failed on it (it cannot reach the cluster), or the Application is not
+	// ours: show it on the instance and let the Operation time out, but keep
+	// going with the other instances.
+	last := m.steadyError("instance/"+cl.Name+"/"+i.Instance, i.LastError, err, err.Error())
+	_ = m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, store.InstanceStatus{State: i.State, Health: i.Health, LastError: last, Warnings: i.Warnings})
 	msg, cause := refusal(err)
 	if perr := m.progress(ctx, op, msg, cause); perr != nil {
 		return perr
@@ -392,17 +432,6 @@ func (m *Manager) progress(ctx context.Context, op *store.Operation, msg, cause 
 		msg += ": " + cause
 	}
 	return m.d.Store.SetOperationMessage(ctx, op.ID, msg)
-}
-
-// workerWide reports an error that stops the whole worker: ArgoCD cannot be
-// reached, or it refuses the token itself (401). A 403 or 400 is about one
-// object and stays with that instance.
-func workerWide(err error) bool {
-	if errors.Is(err, argocd.ErrUnavailable) {
-		return true
-	}
-	var ae *argocd.Error
-	return errors.As(err, &ae) && ae.Status == http.StatusUnauthorized
 }
 
 // errorConditions are the Application condition types that mean something is

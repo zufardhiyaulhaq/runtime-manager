@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -29,7 +30,12 @@ func (m *Manager) namespaces(ctx context.Context, c *argocd.Client, inst adapter
 		if workerWide(err) {
 			return err
 		}
-		if serr := m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, namespacesErrPrefix, namespacesErrPrefix+err.Error()); serr != nil {
+		old := cl.LastError
+		if !strings.HasPrefix(old, namespacesErrPrefix) {
+			old = "" // not the error of this step
+		}
+		last := m.steadyError("namespaces/"+cl.Name, old, err, namespacesErrPrefix+err.Error())
+		if serr := m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, namespacesErrPrefix, last); serr != nil {
 			return serr
 		}
 		return err

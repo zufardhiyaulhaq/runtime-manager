@@ -280,6 +280,8 @@ There is no CLI. Scripts call the REST API with a bearer token.
 | Failure | Behaviour |
 |---|---|
 | ArgoCD instance down | That worker retries with backoff (max 5 min); its clusters show `UNKNOWN`; writes are still accepted and queued |
+| ArgoCD answers with its own error for one cluster | Only the instances of that cluster show `UNKNOWN`; the other clusters go on; when every cluster fails, it counts as ArgoCD down |
+| ArgoCD answers with its own error for one Application | It shows on that instance, and its Operation fails after the timeout; everything else goes on |
 | ArgoCD instance without a token | No worker runs and no call goes out; Operations stay `RUNNING` with a message that names the missing token; a call that needs ArgoCD is `422` and changes nothing |
 | Two writers | `If-Match` refuses stale writes; a newer `PUT` supersedes the running Operation |
 | Replica crash | Another replica takes the lock and continues |

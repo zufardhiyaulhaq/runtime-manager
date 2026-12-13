@@ -324,4 +324,14 @@ Register each ArgoCD instance once, with a token that has the [permissions it ne
 
 A change of the `url` removes the stored token, and you must set the token again. Until then nothing runs on the clusters of the instance. runtime-manager accepts the token only when that ArgoCD has the record of one of these clusters. The `namespace` cannot change while the instance has a cluster that is not `OFFBOARDED` (`409`). See [Move an ArgoCD to a new URL](../setup/argocd.md#move-an-argocd-to-a-new-url).
 
+A failure stops as little as it can:
+
+| What fails | What you see |
+|---|---|
+| ArgoCD does not answer, a proxy answers instead of it, or it refuses the token | Every instance on its `READY` clusters is `UNKNOWN`. runtime-manager waits before the next try, at most `reconcile.max_backoff`. |
+| ArgoCD answers with its own error for one cluster (its project, its list of Applications or its cluster record) | Only the instances of that cluster are `UNKNOWN`, and their Operations wait. The other clusters go on. When this is true for every cluster, it counts as the first row. |
+| ArgoCD answers with its own error for one Application, for example because it cannot reach the cluster | The `last_error` of that instance shows ArgoCD's text, and its Operation fails after `reconcile.operation_timeout`. Everything else goes on. |
+
+An instance leaves `UNKNOWN` by itself when ArgoCD works again.
+
 Each instance has a **delete breaker**. When too many cascade deletes happen in a short time (`reconcile.max_cascade_deletes_per_minute`, default 10), runtime-manager stops sending them until an admin resets the breaker. This keeps one bad change from removing addons from many clusters at once.

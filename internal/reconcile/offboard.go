@@ -19,9 +19,9 @@ import (
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
-// offboard moves an OFFBOARDING cluster one step toward OFFBOARDED, while an
-// offboard Operation runs. Without one it does nothing: the last offboard
-// failed, and DELETE /v1/clusters/{c} starts a new one.
+// offboard moves an OFFBOARDING cluster one step toward OFFBOARDED. op is its
+// running offboard Operation. Without one the pass does not call it: the last
+// offboard failed, and DELETE /v1/clusters/{c} starts a new one.
 //
 // Each step reads ArgoCD again, so a pass that stops anywhere continues from
 // the first step that is not done:
@@ -48,12 +48,9 @@ import (
 // label.
 //
 // Timeouts follow progress: the Operation fails and the cluster stays
-// OFFBOARDING.
-func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster) error {
-	op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, approval.KindOffboard)
-	if err != nil || op == nil {
-		return err
-	}
+// OFFBOARDING. A failure of ArgoCD on the project, the list or a record is a
+// clusterError.
+func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, op *store.Operation) error {
 	if err := m.clearProjectError(ctx, cl); err != nil {
 		return err
 	}
@@ -67,7 +64,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	p, found, err := c.FindProject(ctx, project)
 	if err != nil {
 		_ = m.progress(ctx, op, "reading the AppProject", err.Error())
-		return err
+		return aboutCluster(err)
 	}
 	foreign := found && !onboard.ManagedByUs(p.Metadata) // someone else's
 
@@ -75,7 +72,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	apps, err := c.ListApplications(ctx, project)
 	if err != nil {
 		_ = m.progress(ctx, op, "listing the Applications", err.Error())
-		return err
+		return aboutCluster(err)
 	}
 	live := map[string]bool{}
 	// deleting holds the Applications that ArgoCD is still deleting: they
@@ -186,7 +183,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	if found && !foreign {
 		if err := c.DeleteProject(ctx, project); err != nil && !errors.Is(err, argocd.ErrNotFound) {
 			_ = m.progress(ctx, op, "deleting the AppProject", err.Error())
-			return err
+			return aboutCluster(err)
 		}
 	}
 	kept := ""
@@ -200,7 +197,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		others, err := m.deleteRecords(ctx, c, cl.Name)
 		if err != nil {
 			_ = m.progress(ctx, op, "deleting the ArgoCD cluster record", err.Error())
-			return err
+			return aboutCluster(err)
 		}
 
 		// Step 4.

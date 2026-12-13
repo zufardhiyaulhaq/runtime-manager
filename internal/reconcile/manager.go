@@ -117,6 +117,11 @@ type Manager struct {
 	// checkRecords).
 	recordMu     sync.Mutex
 	recordChecks map[string]time.Time
+
+	// errMu guards errTimes: when the text of an ArgoCD failure was last
+	// written on each row, kept in leader memory (see steadyError).
+	errMu    sync.Mutex
+	errTimes map[string]time.Time
 }
 
 // New returns a Manager.
@@ -157,7 +162,7 @@ func New(d Deps) *Manager {
 	if d.Config.OrphanScanInterval <= 0 {
 		d.Config.OrphanScanInterval = time.Hour
 	}
-	return &Manager{d: d, breakers: map[string]*breaker{}, scans: map[string]time.Time{}, recordChecks: map[string]time.Time{}}
+	return &Manager{d: d, breakers: map[string]*breaker{}, scans: map[string]time.Time{}, recordChecks: map[string]time.Time{}, errTimes: map[string]time.Time{}}
 }
 
 // IsLeader reports whether this replica runs the workers now.

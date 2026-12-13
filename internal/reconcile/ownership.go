@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
@@ -46,6 +47,9 @@ func foreignApp(name string) error {
 func refusal(err error) (msg, cause string) {
 	if isNotOurs(err) {
 		return err.Error(), ""
+	}
+	if errors.Is(err, argocd.ErrServer) {
+		return "ArgoCD failed on this Application", err.Error()
 	}
 	return "ArgoCD refused the change", err.Error()
 }
