@@ -1411,6 +1411,92 @@ func TestE2E(t *testing.T) {
 	// Upgrade and uninstall are the M1 flows; they run here on target 1.
 	ok = ok && t.Run("TestE2EUpgrade", func(t *testing.T) { flowUpgrade(t, m1) })
 	ok = ok && t.Run("TestE2EUninstallAndInstall", func(t *testing.T) { flowUninstallAndInstall(t, m1) })
+	ok = ok && t.Run("TestE2EPausedCluster", func(t *testing.T) {
+		use(t)
+		// The node of target 2 is paused: it takes packets and answers none, so
+		// ArgoCD waits for it. Target 1 must not notice.
+		const addon = "podinfo-paused"
+		node := t2 + "-control-plane" // a container of setup.sh
+		docker := func(verb string) error {
+			out, err := exec.Command("docker", verb, node).CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("docker %s %s: %w: %s", verb, node, err, out)
+			}
+			return nil
+		}
+		c.must(201, "POST", "/v1/addons", map[string]any{"name": addon, "category": "demo", "target_namespace": addon})
+		c.must(201, "POST", "/v1/addons/"+addon+"/versions", map[string]any{"version": env["E2E_CHART_OLD"], "artifact": art(env["E2E_CHART_OLD"]), "status": "default", "values_schema": schema})
+		if err := docker("pause"); err != nil {
+			t.Fatal(err)
+		}
+		paused := true
+		t.Cleanup(func() {
+			if paused {
+				if err := docker("unpause"); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		start := time.Now()
+		path1, path2 := clusterPath(t1)+"/instances/"+addon, clusterPath(t2)+"/instances/"+addon
+		// Target 2 first, so its call to ArgoCD is already waiting.
+		m, _ := c.must(201, "PUT", path2, map[string]any{"addon": addon})
+		op2 := opID(m)
+		m, _ = c.must(201, "PUT", path1, map[string]any{"addon": addon})
+		op1 := opID(m)
+
+		// At least 100 s: 2 waits of our client (45 s each) fit in it. Every
+		// new text about target 2 is printed, so the log shows what a real
+		// ArgoCD says and when.
+		var said string
+		done1 := false
+		for !done1 || time.Since(start) < 100*time.Second {
+			if time.Since(start) > 6*time.Minute {
+				t.Fatalf("the install on %s did not end in 6 minutes while %s is paused", t1, t2)
+			}
+			if p, _ := c.must(200, "GET", clusterPath(t1)+"/instances/podinfo", nil); p["state"] != "READY" {
+				t.Fatalf("%s/podinfo = %v after %s, want READY while %s is paused", t1, p, time.Since(start).Round(time.Second), t2)
+			}
+			i, _ := c.must(200, "GET", path2, nil)
+			op, _ := c.must(200, "GET", "/v1/operations/"+op2, nil)
+			if now := fmt.Sprintf("state %v, last_error %q, operation %v %q", i["state"], i["last_error"], op["state"], op["message"]); now != said {
+				said = now
+				t.Logf("%s after %s: %s", t2, time.Since(start).Round(time.Second), said)
+			}
+			if !done1 {
+				switch op, _ := c.must(200, "GET", "/v1/operations/"+op1, nil); op["state"] {
+				case "SUCCEEDED":
+					done1 = true
+					t.Logf("installed on %s after %s", t1, time.Since(start).Round(time.Second))
+				case "FAILED", "SUPERSEDED", "CANCELLED":
+					t.Fatalf("install on %s = %v", t1, op)
+				}
+			}
+			time.Sleep(time.Second)
+		}
+
+		paused = false
+		if err := docker("unpause"); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, 3*time.Minute, "the API server of "+t2, func() bool {
+			_, err := k2.CoreV1().Namespaces().Get(bg, "default", metav1.GetOptions{})
+			return err == nil
+		})
+		if op := c.waitOp(op2, 6*time.Minute); op["state"] != "SUCCEEDED" {
+			// It timed out while the cluster was away: send it again.
+			t.Logf("the install on %s = %v; trying again", t2, op)
+			m, _ := c.must(200, "PUT", path2, map[string]any{"addon": addon, "values": map[string]any{"replicaCount": 2}}, "If-Match", c.etag(path2))
+			c.succeeds(opID(m), 6*time.Minute, "the second install on "+t2)
+		}
+		if i, _ := c.must(200, "GET", path2, nil); i["last_error"] != "" {
+			t.Errorf("last_error of %s/%s = %v", t2, addon, i["last_error"])
+		}
+		for cl, path := range map[string]string{t1: path1, t2: path2} {
+			m, _ := c.must(202, "DELETE", path, nil, "If-Match", c.etag(path))
+			c.succeeds(opID(m), 6*time.Minute, "uninstall from "+cl)
+		}
+	})
 	ok = ok && t.Run("TestE2ENamespacesSurvive", func(t *testing.T) {
 		use(t)
 		ns := clusterPath(t1) + "/namespaces/team-a"
