@@ -221,6 +221,34 @@ func message(raw []byte) (msg string, code int, ok bool) {
 	return strings.TrimSpace(string(raw)), 0, false
 }
 
+// items is the list in an answer. seen is false when the answer has no items
+// key at all.
+type items[T any] struct {
+	list []T
+	seen bool
+}
+
+func (i *items[T]) UnmarshalJSON(b []byte) error {
+	i.seen = true
+	return json.Unmarshal(b, &i.list)
+}
+
+// list reads a list. ArgoCD always sends the items key, as null when the list
+// is empty. Without the key the answer is not ArgoCD's (a proxy may answer {}
+// to everything), and it must not read as "there is nothing".
+func list[T any](ctx context.Context, c *Client, path string, q url.Values) ([]T, error) {
+	var out struct {
+		Items items[T] `json:"items"`
+	}
+	if err := c.do(ctx, http.MethodGet, path, q, nil, &out); err != nil {
+		return nil, err
+	}
+	if !out.Items.seen {
+		return nil, fmt.Errorf("%w: %s: the answer has no items", ErrUnavailable, c.callName(http.MethodGet, path, q))
+	}
+	return out.Items.list, nil
+}
+
 // Version returns ArgoCD's version string; it also proves the token works.
 func (c *Client) Version(ctx context.Context) (string, error) {
 	var v struct {
@@ -247,17 +275,12 @@ func (c *Client) ListClusters(ctx context.Context, name, server string) ([]api.C
 	if server != "" {
 		q.Set("server", server)
 	}
-	var out struct {
-		Items []api.Cluster `json:"items"`
-	}
-	if err := c.do(ctx, http.MethodGet, clustersPath, q, nil, &out); err != nil {
-		return nil, err
-	}
-	if name == "" {
-		return out.Items, nil
+	recs, err := list[api.Cluster](ctx, c, clustersPath, q)
+	if err != nil || name == "" {
+		return recs, err
 	}
 	var named []api.Cluster
-	for _, r := range out.Items {
+	for _, r := range recs {
 		if r.Name == name {
 			named = append(named, r)
 		}
@@ -363,11 +386,7 @@ func (c *Client) ManagedResources(ctx context.Context, name, appNamespace, proje
 
 // ListApplications lists the Applications of a project.
 func (c *Client) ListApplications(ctx context.Context, project string) ([]api.Application, error) {
-	var out struct {
-		Items []api.Application `json:"items"`
-	}
-	err := c.do(ctx, http.MethodGet, "/api/v1/applications", url.Values{"projects": {project}}, nil, &out)
-	return out.Items, err
+	return list[api.Application](ctx, c, "/api/v1/applications", url.Values{"projects": {project}})
 }
 
 // DeleteApplication deletes an Application; cascade=false keeps its objects.

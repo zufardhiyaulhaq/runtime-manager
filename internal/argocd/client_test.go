@@ -455,6 +455,36 @@ func TestAnswerOfAnotherShape(t *testing.T) {
 	}
 }
 
+// A list without the items key is not ArgoCD's: a proxy may answer {} to
+// everything. ArgoCD sends null for an empty list.
+func TestListNeedsItems(t *testing.T) {
+	for _, tc := range []struct {
+		body  string
+		empty bool
+	}{
+		{`{}`, false}, {`{"message":"ok"}`, false}, {`{"metadata":{}}`, false}, {`null`, false},
+		{`{"items":null}`, true}, {`{"items":[]}`, true},
+	} {
+		c := answering(t, 200, tc.body, 0)
+		recs, cerr := c.ListClusters(ctx, "", "")
+		apps, aerr := c.ListApplications(ctx, "addons-c1")
+		for call, err := range map[string]error{"list clusters": cerr, "list applications": aerr} {
+			if tc.empty && err != nil {
+				t.Errorf("%s %s: err = %v, want an empty list", call, tc.body, err)
+			}
+			if !tc.empty && (!errors.Is(err, argocd.ErrUnavailable) || errors.Is(err, argocd.ErrServer)) {
+				t.Errorf("%s %s: err = %v, want ErrUnavailable and not ErrServer", call, tc.body, err)
+			}
+		}
+		if len(recs) != 0 || len(apps) != 0 {
+			t.Errorf("%s: %d records, %d Applications", tc.body, len(recs), len(apps))
+		}
+		if _, err := c.ManagedResources(ctx, "c1-x", "argocd", "addons-c1"); err != nil {
+			t.Errorf("managed resources %s: %v", tc.body, err)
+		}
+	}
+}
+
 func TestAnswerSize(t *testing.T) {
 	const mib = 1 << 20
 	const list = `{"items":[{"name":"c1","server":"https://10.0.0.10:6443"}]}`

@@ -288,4 +288,10 @@ func TestAdoptPreviousAppImpossibleName(t *testing.T) {
 	h.startReconciler(config.Reconcile{})
 	sharedPrev(h, "old-app")
 	h.stopped(op, "c1-legacy", "adopt stopped: "+sharedMsg)
+	if h.argo.Calls("GET /api/v1/applications/c1-legacy") == 0 {
+		t.Error("the Application of the adopt was never read, so this test proves nothing")
+	}
+	if n := h.argo.Calls("GET /api/v1/applications/old-app:apps/Deployment:demo/legacy"); n != 0 {
+		t.Errorf("the impossible name was sent %d times", n)
+	}
 }
