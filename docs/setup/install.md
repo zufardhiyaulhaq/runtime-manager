@@ -115,7 +115,7 @@ curl -X PUT http://localhost:8080/v1/argocd-instances/main/credentials \
   -d '{"token": "ARGOCD_API_TOKEN"}'
 ```
 
-The service tests the token with a call to ArgoCD before it stores it. The token is never returned.
+The service tests the token with a call to ArgoCD before it stores it. The token is never returned. A later change of the `url` removes it: see [Move an ArgoCD to a new URL](argocd.md#move-an-argocd-to-a-new-url).
 
 ## 6. Log in and look around
 

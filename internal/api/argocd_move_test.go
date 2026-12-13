@@ -1,0 +1,567 @@
+package api_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	argoapi "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
+)
+
+// front is another address of an ArgoCD. It records the Authorization header of
+// every request that it gets.
+type front struct {
+	*httptest.Server
+	mu   sync.Mutex
+	auth []string
+	// hold, when set, runs before each request goes on.
+	hold func(*http.Request)
+}
+
+func newFront(t *testing.T, target string) *front {
+	t.Helper()
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &front{}
+	proxy := httputil.NewSingleHostReverseProxy(u)
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.auth = append(f.auth, r.Header.Get("Authorization"))
+		hold := f.hold
+		f.mu.Unlock()
+		if hold != nil {
+			hold(r)
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(f.Close)
+	return f
+}
+
+func (f *front) seen() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.auth)
+}
+
+func (h *harness) patchArgoCD(name string, body map[string]any) resp {
+	h.t.Helper()
+	path := "/v1/argocd-instances/" + name
+	return h.do("PATCH", path, body, "If-Match", etag(h.do("GET", path, nil)))
+}
+
+func (h *harness) moveArgoCD(name, url string) {
+	h.t.Helper()
+	if r := h.patchArgoCD(name, map[string]any{"url": url}); r.Code != 200 {
+		h.t.Fatalf("patch url: %d %s", r.Code, r.Body)
+	}
+}
+
+func (h *harness) putToken(name, token string) resp {
+	h.t.Helper()
+	return h.do("PUT", "/v1/argocd-instances/"+name+"/credentials", map[string]any{"token": token})
+}
+
+// wantToken checks whether instance name has a token, in the API and in the
+// credential store, which must hold nothing else of it.
+func (h *harness) wantToken(name string, want bool) {
+	h.t.Helper()
+	if got := h.do("GET", "/v1/argocd-instances/"+name, nil).json(h.t)["has_credentials"]; got != want {
+		h.t.Errorf("has_credentials = %v, want %v", got, want)
+	}
+	n := h.count(`SELECT count(*) FROM credentials WHERE ref LIKE 'db://argocd/' || $1 || '/%'`, name)
+	if (want && n != 1) || (!want && n != 0) {
+		h.t.Errorf("%d stored tokens of %s, want one: %v", n, name, want)
+	}
+}
+
+const noTokenMsg = "ArgoCD instance a1 has no credentials; PUT /v1/argocd-instances/a1/credentials"
+
+func TestChangedURLGetsNoOldToken(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.startReconciler(config.Reconcile{})
+	h.install("a", true)
+	next := newFront(t, h.argo.URL())
+
+	// The same address with a '/' at the end is no change.
+	h.moveArgoCD("a1", h.argo.URL()+"/")
+	h.wantToken("a1", true)
+	h.moveArgoCD("a1", next.URL)
+	h.wantToken("a1", false)
+
+	wantError(t, h.as("viewer-token", "GET", "/v1/argocd-instances/a1/unmanaged-clusters", nil), 422, noTokenMsg)
+	time.Sleep(300 * time.Millisecond) // some ticks of the reconciler
+	if got := next.seen(); len(got) != 0 {
+		t.Errorf("the new address got requests with %q", got)
+	}
+	if s := h.logs.String() + h.rlogs.String(); strings.Contains(s, "argo-token") {
+		t.Error("a log shows the token")
+	}
+}
+
+// keepCreds is a credential store that cannot delete.
+type keepCreds struct{ adapter.CredentialStore }
+
+func (keepCreds) Delete(context.Context, string) error { return errors.New("the store is down") }
+
+// The row does not use the old token any more, also when it cannot be deleted.
+func TestChangedURLWhenDeleteFails(t *testing.T) {
+	h := newHarness(t, func(d *api.Deps) { d.Creds = keepCreds{d.Creds} })
+	h.seedArgoCD("a1")
+	h.moveArgoCD("a1", "https://argocd.example.com")
+	if got := h.do("GET", "/v1/argocd-instances/a1", nil).json(t)["has_credentials"]; got != false {
+		t.Errorf("has_credentials = %v", got)
+	}
+	if _, err := h.rdeps.Registry.Get(t.Context(), "a1"); err == nil || !strings.Contains(err.Error(), noTokenMsg) {
+		t.Errorf("err = %v", err)
+	}
+	if s := h.logs.String(); !strings.Contains(s, "could not delete ArgoCD token") || strings.Contains(s, "argo-token") {
+		t.Errorf("log = %s", s)
+	}
+}
+
+// The new address is the same ArgoCD: PATCH, then PUT credentials, and what was
+// running goes on.
+func TestMoveToNewAddressOfSameArgoCD(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.startReconciler(config.Reconcile{})
+	h.waitOp(h.install("a", true), store.OpSucceeded)
+	next := newFront(t, h.argo.URL())
+	h.moveArgoCD("a1", next.URL+"/")
+	id := h.offboardOp(h.offboard("c1", "uninstall"))
+	eventually(t, 5*time.Second, "a message that says what is missing", func() bool {
+		return strings.Contains(h.op(id).Message, "ArgoCD instance a1 has no token")
+	})
+	if r := h.putToken("a1", "argo-token"); r.Code != 204 {
+		t.Fatalf("credentials: %d %s", r.Code, r.Body)
+	}
+	h.wantToken("a1", true)
+	h.waitOp(id, store.OpSucceeded)
+	h.checkOffboarded("c1")
+	if len(next.seen()) == 0 {
+		t.Error("the new address got no request")
+	}
+}
+
+func TestUninstallNeverEndsOnAnotherArgoCD(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.startReconciler(config.Reconcile{})
+	h.waitOp(h.install("a", true), store.OpSucceeded)
+	h.argo.SlowCascadeDelete()
+	cur := h.do("GET", "/v1/clusters/c1/instances/a", nil)
+	r := h.do("DELETE", "/v1/clusters/c1/instances/a", nil, "If-Match", etag(cur))
+	if r.Code != 202 {
+		t.Fatalf("uninstall: %d %s", r.Code, r.Body)
+	}
+	id := r.json(t)["id"].(string)
+	eventually(t, 5*time.Second, "the delete", func() bool { return len(h.argo.Deletes()) == 1 })
+
+	// Another ArgoCD that takes the same token, as with one login for both.
+	other := argocdfake.New("argo-token")
+	t.Cleanup(other.Close)
+	first := h.argo.URL()
+	h.moveArgoCD("a1", other.URL())
+	wantError(t, h.putToken("a1", "argo-token"), 409, "this ArgoCD has no record of the clusters of instance a1: it looks like another ArgoCD; check the url")
+	h.wantToken("a1", false)
+	time.Sleep(300 * time.Millisecond)
+	if op := h.op(id); op.State != store.OpRunning {
+		t.Fatalf("operation = %+v, want it to wait", op)
+	}
+	if i := h.instance("a"); i.State == store.StateDisabled {
+		t.Errorf("instance = %+v", i)
+	}
+
+	h.moveArgoCD("a1", first)
+	if r := h.putToken("a1", "argo-token"); r.Code != 204 {
+		t.Fatalf("credentials: %d %s", r.Code, r.Body)
+	}
+	h.argo.FinishDeletes()
+	h.waitOp(id, store.OpSucceeded)
+}
+
+func TestCredentialsNeedTheSameArgoCD(t *testing.T) {
+	const s1, s2 = "https://10.0.0.1:6443", "https://10.0.0.2:6443"
+	ours := map[string]string{onboard.LabelManagedBy: onboard.ManagedBy}
+	inClusterProject := func(labels map[string]string) func(*harness) {
+		return func(h *harness) {
+			h.argo.PutProject(argoapi.AppProject{Metadata: argoapi.ObjectMeta{Name: "addons-in-cluster", Labels: labels}})
+		}
+	}
+	for name, c := range map[string]struct {
+		rows   [][3]string // name, server, state
+		recs   [][2]string // name, server
+		change func(*harness)
+		want   []string // parts of the 409; none: 204
+	}{
+		"no cluster":       {},
+		"only onboarding":  {rows: [][3]string{{"c1", s1, store.ClusterOnboarding}}},
+		"only offboarded":  {rows: [][3]string{{"c1", s1, store.ClusterOffboarded}}},
+		"ready":            {rows: [][3]string{{"c1", s1 + "/", store.ClusterReady}}, recs: [][2]string{{"c1", s1}}},
+		"offboarding":      {rows: [][3]string{{"c1", s1, store.ClusterOffboarding}}, recs: [][2]string{{"c1", s1}}},
+		"one of 2 is left": {rows: [][3]string{{"c1", s1, store.ClusterReady}, {"c2", s2, store.ClusterReady}}, recs: [][2]string{{"c2", s2}}},
+		// A move that could not delete the old record left it as the only one.
+		"at a recorded server": {rows: [][3]string{{"c1", s1, store.ClusterReady}}, recs: [][2]string{{"c1", s2}}, change: func(h *harness) {
+			if err := h.store.SetRecordServers(t.Context(), "c1", []string{s1, s2}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"other records": {rows: [][3]string{{"c1", s1, store.ClusterReady}}, recs: [][2]string{{"x", s2}, {"y", s1}},
+			want: []string{"Looked for c1 at " + s1 + ".", "The token sees only other records (2).", "with the same name and server"}},
+		"another server": {rows: [][3]string{{"c1", s1, store.ClusterOffboarding}}, recs: [][2]string{{"c1", "https://svc:CANARY@10.0.0.9:6443"}},
+			want: []string{"Looked for c1 at " + s1 + " (it is at https://10.0.0.9:6443)."}},
+		"no record at all": {rows: [][3]string{{"c1", s1, store.ClusterReady}},
+			want: []string{"The token sees no cluster record", "clusters, get"}},
+		"a token with fewer permissions": {rows: [][3]string{{"c1", s1, store.ClusterReady}}, recs: [][2]string{{"c1", s1}},
+			change: func(h *harness) { h.argo.HideClusters(true) }, want: []string{"clusters, get"}},
+		"many clusters": {rows: [][3]string{{"c1", s1, store.ClusterReady}, {"c2", s2, store.ClusterReady}, {"c3", "https://10.0.0.3", store.ClusterReady},
+			{"c4", "https://10.0.0.4", store.ClusterReady}, {"c5", "https://10.0.0.5", store.ClusterReady}}, want: []string{"c3 at https://10.0.0.3 and 2 more."}},
+		// Every ArgoCD has this record, so it proves nothing.
+		"in-cluster": {rows: [][3]string{{"in-cluster", inClusterServer, store.ClusterReady}}, recs: [][2]string{{"in-cluster", inClusterServer}},
+			want: []string{"Every ArgoCD has a record in-cluster", "project addons-in-cluster", onboard.LabelManagedBy + "=" + onboard.ManagedBy}},
+		"in-cluster, someone else's project": {rows: [][3]string{{"in-cluster", inClusterServer, store.ClusterReady}}, recs: [][2]string{{"in-cluster", inClusterServer}},
+			change: inClusterProject(nil), want: []string{"project addons-in-cluster"}},
+		"in-cluster with our project": {rows: [][3]string{{"in-cluster", inClusterServer, store.ClusterReady}}, recs: [][2]string{{"in-cluster", inClusterServer}},
+			change: inClusterProject(ours)},
+		"the name in-cluster at its own server": {rows: [][3]string{{"in-cluster", s1, store.ClusterReady}}, recs: [][2]string{{"in-cluster", s1}}},
+		"a hub with its own name":               {rows: [][3]string{{"hub", inClusterServer, store.ClusterReady}}, recs: [][2]string{{"hub", inClusterServer}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			if r := h.do("POST", "/v1/argocd-instances", map[string]any{"name": "a1", "url": h.argo.URL()}); r.Code != 201 {
+				t.Fatalf("create: %d %s", r.Code, r.Body)
+			}
+			for _, r := range c.rows {
+				h.putRow(r[0], "a1", r[1], r[2])
+			}
+			for _, r := range c.recs {
+				h.argo.PutCluster(rec(r[0], r[1]))
+			}
+			if c.change != nil {
+				c.change(h)
+			}
+			r := h.putToken("a1", "argo-token")
+			if len(c.want) == 0 {
+				if r.Code != 204 {
+					t.Errorf("%d %s, want 204", r.Code, r.Body)
+				}
+				h.wantToken("a1", true)
+				return
+			}
+			wantError(t, r, 409, append(c.want, "has no record of the clusters of instance a1", "Nothing was stored")...)
+			h.wantToken("a1", false)
+			h.noCanary("the answer", r.Body.String())
+		})
+	}
+}
+
+// The way out when somebody deleted the only record: register it again.
+func TestCredentialsAfterRecordWasDeleted(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.ownerDeletes(argoServer)
+	// A refused token does not touch the one that is stored.
+	wantError(t, h.putToken("a1", "argo-token"), 409, "register one of these clusters")
+	h.wantToken("a1", true)
+	h.argo.PutCluster(rec("c1", argoServer))
+	if r := h.putToken("a1", "argo-token"); r.Code != 204 {
+		t.Errorf("credentials: %d %s", r.Code, r.Body)
+	}
+	h.wantToken("a1", true)
+}
+
+func TestCredentialsListFails(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.argo.FailNext("GET /api/v1/clusters", 503)
+	wantError(t, h.putToken("a1", "argo-token"), 502, "ArgoCD cluster records")
+	h.wantToken("a1", true)
+}
+
+// heldToken starts a PUT credentials that waits inside its check of the token,
+// at f. finish lets it go on and returns its answer.
+func (h *harness) heldToken(f *front, token string) (finish func() resp) {
+	h.t.Helper()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.mu.Lock()
+	f.hold = func(r *http.Request) {
+		if r.URL.Path == "/api/v1/session/userinfo" {
+			once.Do(func() { close(entered); <-release })
+		}
+	}
+	f.mu.Unlock()
+	out := make(chan resp, 1)
+	go func() { out <- h.putToken("a1", token) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		h.t.Fatal("the check of the token never reached ArgoCD")
+	}
+	return func() resp { close(release); return <-out }
+}
+
+// A token that was checked against one url is never stored for another one.
+func TestCredentialsWhileURLChanges(t *testing.T) {
+	for _, had := range []bool{false, true} {
+		t.Run(fmt.Sprintf("had a token: %v", had), func(t *testing.T) {
+			h := newHarness(t)
+			old := newFront(t, h.argo.URL())
+			if r := h.do("POST", "/v1/argocd-instances", map[string]any{"name": "a1", "url": old.URL}); r.Code != 201 {
+				t.Fatalf("create: %d %s", r.Code, r.Body)
+			}
+			if had {
+				if r := h.putToken("a1", "argo-token"); r.Code != 204 {
+					t.Fatalf("credentials: %d %s", r.Code, r.Body)
+				}
+			}
+			finish := h.heldToken(old, "argo-token")
+			other := argocdfake.New("other-token")
+			t.Cleanup(other.Close)
+			h.moveArgoCD("a1", other.URL())
+			if r := finish(); r.Code != 412 {
+				t.Errorf("credentials = %d %s, want 412", r.Code, r.Body)
+			}
+			h.wantToken("a1", false)
+
+			// The token of the new url is already there when the old call ends.
+			h.moveArgoCD("a1", old.URL)
+			finish = h.heldToken(old, "argo-token")
+			h.moveArgoCD("a1", other.URL())
+			if r := h.putToken("a1", "other-token"); r.Code != 204 {
+				t.Fatalf("credentials: %d %s", r.Code, r.Body)
+			}
+			if r := finish(); r.Code != 412 {
+				t.Errorf("credentials = %d %s, want 412", r.Code, r.Body)
+			}
+			h.wantToken("a1", true)
+			inst, err := h.rdeps.Registry.Get(t.Context(), "a1")
+			if err != nil || inst.URL != other.URL() || inst.Token != "other-token" {
+				t.Errorf("the url of the second ArgoCD has the token of the first: %v", err)
+			}
+		})
+	}
+}
+
+func TestNamespaceOfUsedArgoCD(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	for i, state := range []string{store.ClusterReady, store.ClusterOnboarding, store.ClusterOffboarding, store.ClusterOffboarded} {
+		h.putRow(fmt.Sprintf("c%d", i), "a1", fmt.Sprintf("https://10.0.0.%d:6443", i+1), state)
+	}
+	wantError(t, h.patchArgoCD("a1", map[string]any{"namespace": "gitops"}), 409, "namespace of ArgoCD instance a1 cannot change", "3 clusters that are not OFFBOARDED")
+	// The same namespace, also as the default, is no change.
+	for _, ns := range []string{"argocd", ""} {
+		if r := h.patchArgoCD("a1", map[string]any{"namespace": ns, "status": "draining"}); r.Code != 200 {
+			t.Errorf("namespace %q: %d %s", ns, r.Code, r.Body)
+		}
+	}
+	for _, c := range []string{"c0", "c1", "c2"} {
+		h.setState(c, store.ClusterOffboarded)
+	}
+	if r := h.patchArgoCD("a1", map[string]any{"namespace": "gitops"}); r.Code != 200 || r.json(t)["namespace"] != "gitops" {
+		t.Errorf("no live cluster: %d %s", r.Code, r.Body)
+	}
+	h.wantToken("a1", true)
+}
+
+// Without a token, each call that needs ArgoCD is refused before it changes
+// anything: in the database, on the cluster or in ArgoCD.
+func TestNoTokenChangesNothing(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.argo.PutCluster(owned("c3", ownerServer, map[string]string{"env": "prod"}))
+	// c2 has a login that PUT argocd-auth can change.
+	h.putRow("c2", "a1", newServer, store.ClusterReady)
+	storetest.Exec(t, h.store, `UPDATE clusters SET auth_strategy = $1, record_servers = $2 WHERE name = 'c2'`, testMaterialStrategy, []string{newServer})
+	next := newFront(t, h.argo.URL())
+	h.moveArgoCD("a1", next.URL)
+
+	state := func() string {
+		return h.tableText(t, "clusters") + h.tableText(t, "operations") + h.tableText(t, "audit_log") + strings.Join(h.tokenSecrets(t), ",")
+	}
+	before := state()
+	c1, c2 := h.do("GET", "/v1/clusters/c1", nil), h.do("GET", "/v1/clusters/c2", nil)
+	for what, call := range map[string]func() resp{
+		"rotate": func() resp {
+			return h.do("POST", "/v1/clusters/c1:rotate-token", map[string]any{"access": map[string]any{"kubeconfig": "a3ViZWNvbmZpZw=="}}, "If-Match", etag(c1))
+		},
+		"login": func() resp {
+			return h.put("/v1/clusters/c2/argocd-auth", map[string]any{"material": map[string]any{"token": "t"}}, c2)
+		},
+		"endpoint": func() resp { return h.patchEndpoint("c2", map[string]any{"server": "https://10.0.0.50:6443"}, c2) },
+		"onboard":  func() resp { return h.do("POST", "/v1/clusters", onboardBodyAt("c4", "https://10.0.0.51:6443")) },
+		"adopt":    func() resp { return h.adopt("c3", map[string]any{"argocd_instance": "a1"}) },
+		"dry run": func() resp {
+			return h.do("POST", "/v1/clusters/c3:adopt?dry_run=true", map[string]any{"argocd_instance": "a1"})
+		},
+		"unmanaged": func() resp { return h.do("GET", "/v1/argocd-instances/a1/unmanaged-clusters", nil) },
+	} {
+		r := call()
+		if r.Code != 422 || !strings.Contains(r.Body.String(), noTokenMsg) {
+			t.Errorf("%s: %d %s", what, r.Code, r.Body)
+		}
+		if state() != before {
+			t.Fatalf("%s changed something", what)
+		}
+	}
+	if got := next.seen(); len(got) != 0 {
+		t.Errorf("ArgoCD got requests: %q", got)
+	}
+}
+
+func onboardBodyAt(name, server string) map[string]any {
+	b := onboardBody(name, "a1")
+	b["argocd_endpoint"] = map[string]any{"server": server}
+	return b
+}
+
+// The reconciler without a token: an install, an offboard and the hourly refresh
+// wait. Nothing fails, and all of it ends when the token is there again.
+func TestReconcilerWaitsForToken(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	h.startReconciler(config.Reconcile{CredentialRefresh: time.Millisecond})
+	h.waitOp(h.install("a", true), store.OpSucceeded)
+	h.putRow("c2", "a1", newServer, store.ClusterReady)
+	storetest.Exec(t, h.store, `UPDATE clusters SET record_servers = $1 WHERE name = 'c2'`, []string{newServer})
+	h.argo.PutCluster(rec("c2", newServer))
+	h.moveArgoCD("a1", newFront(t, h.argo.URL()).URL)
+
+	r := put(h, "free", map[string]any{"addon": "free"})
+	if r.Code != 201 {
+		t.Fatalf("install: %d %s", r.Code, r.Body)
+	}
+	ops := []string{opOf(t, r)["id"].(string), h.offboardOp(h.offboard("c2", ""))}
+	// The refs of c1 look changed, so a refresh would push or save an error.
+	storetest.Exec(t, h.store, `UPDATE clusters SET refs_hash = 'old', refs_checked_at = now() - interval '2 hours' WHERE name = 'c1'`)
+	time.Sleep(400 * time.Millisecond)
+	for _, id := range ops {
+		if op := h.op(id); op.State != store.OpRunning || !strings.Contains(op.Message, "PUT /v1/argocd-instances/a1/credentials") {
+			t.Errorf("operation = %+v, want RUNNING with what to do", op)
+		}
+	}
+	if c := h.cluster("c1"); c.LastError != "" || c.RefsHash != "old" || c.State != store.ClusterReady {
+		t.Errorf("c1 = %+v", c)
+	}
+	if c := h.cluster("c2"); c.State != store.ClusterOffboarding || !slices.Equal(c.RecordServers, []string{newServer}) {
+		t.Errorf("c2 = %+v", c)
+	}
+
+	if r := h.putToken("a1", "argo-token"); r.Code != 204 {
+		t.Fatalf("credentials: %d %s", r.Code, r.Body)
+	}
+	h.healthy("c1-free")
+	for _, id := range ops {
+		h.waitOp(id, store.OpSucceeded)
+	}
+}
+
+// An approved move that meets an instance without a token stays RUNNING. It stops
+// before the login: here that would fail, and end the Operation.
+func TestApprovedMoveWaitsForToken(t *testing.T) {
+	h := gatedCluster(t)
+	op := h.approveEndpoint()
+	h.moveArgoCD("a1", h.argo.URL()+"/argo")
+	if err := h.creds.Delete(t.Context(), "db://t1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.cops.RunEndpoint(t.Context(), h.op(op.ID)); err == nil || !strings.Contains(err.Error(), noTokenMsg) {
+		t.Errorf("err = %v", err)
+	}
+	if got := h.op(op.ID); got.State != store.OpRunning {
+		t.Errorf("operation = %+v, want RUNNING", got)
+	}
+	if err := h.creds.Put(t.Context(), "db://t1", []byte("tok-1")); err != nil {
+		t.Fatal(err)
+	}
+	// A new request is refused at once.
+	wantError(t, h.gatedPatch(map[string]any{"argocd_endpoint": map[string]any{"server": "https://10.0.0.60:6443"}}), 422, noTokenMsg)
+
+	h.moveArgoCD("a1", h.argo.URL())
+	if r := h.putToken("a1", "argo-token"); r.Code != 204 {
+		t.Fatalf("credentials: %d %s", r.Code, r.Body)
+	}
+	h.startReconciler(config.Reconcile{})
+	h.waitOp(op.ID, store.OpSucceeded)
+}
+
+// An onboarding that was running when the url changed wrote to the old ArgoCD, so
+// it does not make the cluster READY on the new one.
+func TestOnboardWhileURLChanges(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	entered, release := h.argo.HoldNextClusterCreate()
+	defer release()
+	out := make(chan resp, 1)
+	go func() { out <- h.do("POST", "/v1/clusters", onboardBody("c1", "a1")) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cluster create never reached ArgoCD")
+	}
+	other := argocdfake.New("other-token")
+	t.Cleanup(other.Close)
+	h.moveArgoCD("a1", other.URL())
+	if r := h.putToken("a1", "other-token"); r.Code != 204 {
+		t.Fatalf("credentials: %d %s", r.Code, r.Body)
+	}
+	release()
+	wantError(t, <-out, 409, "the url of ArgoCD instance a1 changed during this call")
+	if c := h.cluster("c1"); c.State != store.ClusterOnboarding {
+		t.Errorf("state = %s", c.State)
+	}
+	if r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1")); r.Code != 201 {
+		t.Fatalf("onboard again: %d %s", r.Code, r.Body)
+	}
+	if got := other.ClustersNamed("c1"); len(got) != 1 {
+		t.Errorf("records in the new ArgoCD = %+v", got)
+	}
+}
+
+// The same for an adopt: the project is made in the old ArgoCD.
+func TestAdoptWhileURLChanges(t *testing.T) {
+	h := newHarness(t)
+	old := newFront(t, h.argo.URL())
+	h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod"}))
+	if r := h.do("POST", "/v1/argocd-instances", map[string]any{"name": "a1", "url": old.URL}); r.Code != 201 {
+		t.Fatalf("create: %d %s", r.Code, r.Body)
+	}
+	if r := h.putToken("a1", "argo-token"); r.Code != 204 {
+		t.Fatalf("credentials: %d %s", r.Code, r.Body)
+	}
+	var once sync.Once
+	old.mu.Lock()
+	old.hold = func(r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects" {
+			once.Do(func() {
+				storetest.Exec(t, h.store, `UPDATE argocd_instances SET url = 'https://argocd.example.com', token_ref = '', rv = rv + 1`)
+			})
+		}
+	}
+	old.mu.Unlock()
+	wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1"}), 409, "the url of ArgoCD instance a1 changed during this call")
+	if c := h.cluster("c1"); c.State != store.ClusterOnboarding {
+		t.Errorf("state = %s", c.State)
+	}
+}

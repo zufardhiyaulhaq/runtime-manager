@@ -199,11 +199,16 @@ func row(rec Record, instance string, req Request) (store.Cluster, error) {
 // checkProject is onboard.CheckProject with an error of this package.
 func checkProject(ctx context.Context, ac *argocd.Client, cluster string) (bool, error) {
 	exists, err := onboard.CheckProject(ctx, ac, cluster)
+	return exists, ownErr(err)
+}
+
+// ownErr turns an *onboard.Error into an error of this package.
+func ownErr(err error) error {
 	var oe *onboard.Error
 	if errors.As(err, &oe) {
-		return exists, fail(oe.Status, "%s", oe.Msg)
+		return fail(oe.Status, "%s", oe.Msg)
 	}
-	return exists, err
+	return err
 }
 
 func newPlan(ctx context.Context, ac *argocd.Client, rec Record, want store.Cluster, exists bool) (*Plan, error) {
@@ -276,6 +281,9 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 		}
 	}
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+		if err := ownErr(onboard.CheckURL(tx, ac)); err != nil {
+			return err
+		}
 		now, err := tx.GetClusterForUpdate(want.Name)
 		if err != nil {
 			return err

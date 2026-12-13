@@ -161,17 +161,28 @@ func (s *Service) lock(ctx context.Context, name string, ifMatch int64) (cl stor
 	return cl, release, nil
 }
 
+// argoCD is a client for the ArgoCD of cl, or a 422 when its instance has no
+// token. A change calls it before it makes a login, because that can change the
+// cluster itself.
+func (s *Service) argoCD(ctx context.Context, cl store.Cluster) (*argocd.Client, error) {
+	inst, err := s.Registry.Get(ctx, cl.ArgoCDInstance)
+	if err != nil {
+		return nil, fail(http.StatusUnprocessableEntity, "%v", err)
+	}
+	return s.NewArgoCD(inst), nil
+}
+
 // push writes the login to ArgoCD. An ErrCleanup error means ArgoCD saved the
 // login, but old records of ours at another server could not be listed or
 // deleted. That is not a failure of this call, and neither is a record of
 // someone else with the same name: push returns the message about them, and the
 // caller saves it as last_error with the new login.
 func (s *Service) push(ctx context.Context, cl store.Cluster, cfg api.ClusterConfig) (lastError string, err error) {
-	inst, err := s.Registry.Get(ctx, cl.ArgoCDInstance)
+	ac, err := s.argoCD(ctx, cl)
 	if err != nil {
-		return "", fail(http.StatusUnprocessableEntity, "%v", err)
+		return "", err
 	}
-	left, err := clusterlogin.Push(ctx, s.NewArgoCD(inst), cl, cl.Endpoint.Server, cfg, clusterlogin.MineOf(ctx, s.Store, cl))
+	left, err := clusterlogin.Push(ctx, ac, cl, cl.Endpoint.Server, cfg, clusterlogin.MineOf(ctx, s.Store, cl))
 	switch {
 	case err == nil, errors.Is(err, clusterlogin.ErrCleanup):
 		msg := left.LastError(cl.Name, err)
@@ -249,6 +260,9 @@ func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster stri
 	if err != nil {
 		return cl, err
 	}
+	if _, err := s.argoCD(ctx, cl); err != nil {
+		return cl, err
+	}
 	res, err := s.Login.Login(ctx, cl, cl.Endpoint, in)
 	if err != nil {
 		return cl, loginErr(err)
@@ -290,6 +304,9 @@ func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster strin
 	defer cancel()
 	if _, ok := s.Login.Strategies[cl.AuthStrategy].(adapter.TokenRotator); !ok {
 		return cl, fail(http.StatusConflict, "auth strategy %s has no token rotation: use PUT argocd-auth", cl.AuthStrategy)
+	}
+	if _, err := s.argoCD(ctx, cl); err != nil {
+		return cl, err
 	}
 	shared := s.Store.SharedServer(ctx, cl)
 	res, finish, err := s.Login.Rotate(ctx, cl, cl.Endpoint, in, shared)

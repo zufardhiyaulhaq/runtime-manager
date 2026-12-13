@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -42,12 +43,51 @@ func (t *Tx) CreateArgoCDInstance(i ArgoCDInstance) (ArgoCDInstance, error) {
 }
 
 // UpdateArgoCDInstance replaces an instance's fields when its rv equals ifMatch.
+// The namespace cannot change (ErrInUse) while a cluster that is not OFFBOARDED
+// uses the instance: its Applications would be looked for in another namespace.
 func (t *Tx) UpdateArgoCDInstance(i ArgoCDInstance, ifMatch int64) (ArgoCDInstance, error) {
 	i.defaults()
+	// The lock also holds back a new cluster of the instance until this ends.
+	if err := t.lockRV(`SELECT rv FROM argocd_instances WHERE name = $1 FOR UPDATE`, ifMatch, i.Name); err != nil {
+		return ArgoCDInstance{}, err
+	}
+	var live int
+	if err := t.tx.QueryRow(t.ctx, `SELECT count(*) FROM clusters c JOIN argocd_instances a ON a.name = c.argocd_instance
+		WHERE a.name = $1 AND a.namespace <> $2 AND c.state <> 'OFFBOARDED'`, i.Name, i.Namespace).Scan(&live); err != nil {
+		return ArgoCDInstance{}, err
+	}
+	if live > 0 {
+		return ArgoCDInstance{}, fmt.Errorf("%w: the namespace of ArgoCD instance %s cannot change while it has %d clusters that are not OFFBOARDED", ErrInUse, i.Name, live)
+	}
 	rows, err := t.tx.Query(t.ctx, `UPDATE argocd_instances SET url = $2, namespace = $3, token_ref = $4, status = $5, rv = rv + 1, updated_at = now()
-		WHERE name = $1 AND rv = $6 RETURNING `+argocdCols, i.Name, i.URL, i.Namespace, i.TokenRef, i.Status, ifMatch)
-	out, err := one[ArgoCDInstance](rows, err)
-	return out, t.updated(err, `SELECT EXISTS (SELECT 1 FROM argocd_instances WHERE name = $1)`, i.Name)
+		WHERE name = $1 RETURNING `+argocdCols, i.Name, i.URL, i.Namespace, i.TokenRef, i.Status)
+	return one[ArgoCDInstance](rows, err)
+}
+
+// SameURL reports whether url is another spelling (a '/' at the end) of the url
+// of the instance.
+func (i ArgoCDInstance) SameURL(url string) bool {
+	return strings.TrimRight(i.URL, "/") == strings.TrimRight(url, "/")
+}
+
+// HasArgoCDURL reports whether the instance still has url. The url cannot change
+// until the transaction ends. An onboarding and an adopt ask it before the
+// cluster becomes READY: what they made is in the ArgoCD at url.
+func (t *Tx) HasArgoCDURL(name, url string) (bool, error) {
+	rows, err := t.tx.Query(t.ctx, `SELECT `+argocdCols+` FROM argocd_instances WHERE name = $1 FOR SHARE`, name)
+	i, err := one[ArgoCDInstance](rows, err)
+	return err == nil && i.SameURL(url), err
+}
+
+// NoteMissingTokens says, on each running Operation of an ArgoCD instance that
+// has no token, what it waits for. Nothing else would: no worker runs for such an
+// instance.
+func (s *Store) NoteMissingTokens(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `UPDATE operations o SET message = w.message, updated_at = now()
+		FROM (SELECT c.name AS cluster, 'waiting: ArgoCD instance ' || a.name || ' has no token; an admin must set it with PUT /v1/argocd-instances/' || a.name || '/credentials' AS message
+			FROM clusters c JOIN argocd_instances a ON a.name = c.argocd_instance WHERE a.token_ref = '') w
+		WHERE o.cluster = w.cluster AND o.state = 'RUNNING' AND o.message <> w.message`)
+	return err
 }
 
 // DeleteArgoCDInstance deletes an instance; refused while a cluster that is

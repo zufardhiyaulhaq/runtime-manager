@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
@@ -128,6 +129,11 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 	if err := checkURLs(cl, next); err != nil {
 		return cl, op, err
 	}
+	// Before the Operation: a missing token must not end it FAILED.
+	ac, err := s.argoCD(ctx, cl)
+	if err != nil {
+		return cl, op, err
+	}
 	if gate := s.gateFor(approval.KindUpdateEndpoint, cl); gate != "" {
 		// A request does not take the server: ApplyEndpoint checks again.
 		if err := s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, cl, next.Server) }); err != nil {
@@ -168,15 +174,15 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 	if err != nil {
 		return cl, op, err
 	}
-	return s.runEndpoint(ctx, p.Subject, cl, next, in, op)
+	return s.runEndpoint(ctx, p.Subject, ac, cl, next, in, op)
 }
 
 // runEndpoint moves the cluster cl to endpoint next: the login, the ArgoCD
 // record and the cluster row, and it ends the running Operation op. The
-// caller holds the cluster lock. actor is who asked for the change. An error
-// that ended op is an *Error with OperationID. MoveEndpoint and RunEndpoint
-// both use it.
-func (s *Service) runEndpoint(ctx context.Context, actor string, cl store.Cluster, next adapter.Endpoint, in clusterlogin.Input, op store.Operation) (store.Cluster, store.Operation, error) {
+// caller holds the cluster lock. actor is who asked for the change, and ac is
+// the ArgoCD of cl. An error that ended op is an *Error with OperationID.
+// MoveEndpoint and RunEndpoint both use it.
+func (s *Service) runEndpoint(ctx context.Context, actor string, ac *argocd.Client, cl store.Cluster, next adapter.Endpoint, in clusterlogin.Input, op store.Operation) (store.Cluster, store.Operation, error) {
 	// The work below finishes its records even if the caller went away
 	// (ctx is detached). The writes that end the Operation use finishCtx:
 	// the work may use up all of ctx's deadline, and an Operation left
@@ -198,11 +204,7 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, cl store.Cluste
 		}
 		return cl, op, failOp(http.StatusBadGateway, err.Error())
 	}
-	inst, err := s.Registry.Get(ctx, cl.ArgoCDInstance)
-	if err != nil {
-		return cl, op, failOp(http.StatusUnprocessableEntity, err.Error())
-	}
-	left, err := clusterlogin.Push(ctx, s.NewArgoCD(inst), cl, next.Server, res.Config, clusterlogin.MineOf(ctx, s.Store, cl))
+	left, err := clusterlogin.Push(ctx, ac, cl, next.Server, res.Config, clusterlogin.MineOf(ctx, s.Store, cl))
 	switch {
 	case errors.Is(err, clusterlogin.ErrServerTaken), errors.Is(err, clusterlogin.ErrNameTaken):
 		return cl, op, failOp(http.StatusConflict, err.Error())

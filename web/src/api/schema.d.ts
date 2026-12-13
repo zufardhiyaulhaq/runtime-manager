@@ -35,6 +35,7 @@ export interface paths {
         delete: operations["deleteArgoCDInstance"];
         options?: never;
         head?: never;
+        /** @description Changes url, namespace or status. A new url removes the stored token (has_credentials becomes false), so the token never goes to a url that it was not checked against; a '/' at the end is no change. Until PUT credentials, no call goes to ArgoCD for this instance: its running Operations wait, and a call that needs ArgoCD answers 422. The namespace cannot change while the instance has a cluster that is not OFFBOARDED: 409 with the number of these clusters. 412 when the instance changed since If-Match. */
         patch: operations["updateArgoCDInstance"];
         trace?: never;
     };
@@ -67,7 +68,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description Stores the ArgoCD token after a test call. The token is never returned. */
+        /** @description Stores the ArgoCD token after a test call. The token is never returned. 422 when ArgoCD refuses it. When the instance has clusters that are READY or OFFBOARDING, the token must see the record of at least one of them in ArgoCD, with its name and server. If it does not, the answer is 409: the url can be the one of another ArgoCD, the token may not read clusters, or the records were deleted. For a cluster named in-cluster the project addons-in-cluster with the runtime-manager label must be there too, because every ArgoCD has that record. 502 when ArgoCD fails. 412 when the instance changed during the call. Nothing is stored on an error. A stored token changes the ETag of the instance. */
         put: operations["putArgoCDCredentials"];
         post?: never;
         delete?: never;
@@ -777,16 +778,17 @@ export interface components {
             name: string;
             /**
              * Format: uri
-             * @description http or https URL; a path is allowed. A user, a password, a query or a fragment is 422.
+             * @description http or https URL; a path is allowed. A user, a password, a query or a fragment is 422. A change removes the stored token.
              */
             url: string;
             /**
-             * @description Where its Applications live
+             * @description Where its Applications live. It cannot change while a cluster uses the instance.
              * @default argocd
              */
             namespace: string;
             /** @enum {string} */
             status?: "active" | "draining";
+            /** @description false: no token is stored, and nothing runs on its clusters until PUT credentials. */
             readonly has_credentials?: boolean;
             /** Format: date-time */
             readonly delete_breaker_tripped_at?: string | null;

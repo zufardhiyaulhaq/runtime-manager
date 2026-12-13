@@ -293,6 +293,10 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 		if err != nil {
 			m.d.Logger.Warn("reconciler: list ArgoCD instances", "err", err)
 		}
+		// An instance without a token is not in the list, so it has no worker.
+		if err := m.d.Store.NoteMissingTokens(lctx); err != nil && lctx.Err() == nil {
+			m.d.Logger.Warn("reconciler: note the missing tokens", "err", err)
+		}
 		seen := map[string]bool{}
 		for _, inst := range list {
 			seen[inst.Name] = true

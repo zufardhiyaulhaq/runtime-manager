@@ -372,6 +372,9 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	created := false
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
 		created = false
+		if err := CheckURL(tx, ac); err != nil {
+			return err
+		}
 		cur, err := tx.GetClusterForUpdate(req.Name)
 		if err != nil {
 			return err
@@ -399,6 +402,18 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "onboard", ObjectKind: "cluster", ObjectKey: req.Name, After: row})
 	})
 	return row, err == nil && created, err
+}
+
+// CheckURL refuses, with 409, to make a cluster READY when the url of its ArgoCD
+// instance changed after ac was made: what this call made is in another ArgoCD.
+// The url cannot change until tx ends.
+func CheckURL(tx *store.Tx, ac *argocd.Client) error {
+	inst := ac.Instance()
+	same, err := tx.HasArgoCDURL(inst.Name, inst.URL)
+	if err == nil && !same {
+		return fail(http.StatusConflict, "the url of ArgoCD instance %s changed during this call, so the cluster is not READY: send the call again", inst.Name)
+	}
+	return err
 }
 
 // recordErr maps an error of CheckNew or PushNew.

@@ -209,7 +209,11 @@ func (s *Service) RunEndpoint(ctx context.Context, op store.Operation) error {
 	if err != nil {
 		return err
 	}
-	_, _, err = s.runEndpoint(ctx, cur.Actor, cl, prm.Request.To, clusterlogin.Input{}, cur)
+	ac, err := s.argoCD(ctx, cl)
+	if err != nil {
+		return err // no token now: the Operation stays RUNNING and waits for it
+	}
+	_, _, err = s.runEndpoint(ctx, cur.Actor, ac, cl, prm.Request.To, clusterlogin.Input{}, cur)
 	if errors.As(err, &oe) && oe.OperationID != "" {
 		return nil // the Operation holds the failure
 	}

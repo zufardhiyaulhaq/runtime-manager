@@ -322,4 +322,6 @@ runtime-manager counts an object as deleted only when ArgoCD itself says so. Whe
 
 Register each ArgoCD instance once, with a token that has the [permissions it needs](../setup/argocd.md). Its `url` is an `http` or `https` URL with no user, password, query or fragment (`422`). A `draining` instance takes no new clusters and keeps the ones it has.
 
+A change of the `url` removes the stored token, and you must set the token again. Until then nothing runs on the clusters of the instance. runtime-manager accepts the token only when that ArgoCD has the record of one of these clusters. The `namespace` cannot change while the instance has a cluster that is not `OFFBOARDED` (`409`). See [Move an ArgoCD to a new URL](../setup/argocd.md#move-an-argocd-to-a-new-url).
+
 Each instance has a **delete breaker**. When too many cascade deletes happen in a short time (`reconcile.max_cascade_deletes_per_minute`, default 10), runtime-manager stops sending them until an admin resets the breaker. This keeps one bad change from removing addons from many clusters at once.
