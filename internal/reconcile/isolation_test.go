@@ -217,6 +217,7 @@ func TestServerErrorIsPerObject(t *testing.T) {
 var clusterCalls = map[string]string{
 	"project": "addons-c1",
 	"record":  "record:https://10.0.0.10:6443",
+	"list":    "list:addons-c1",
 }
 
 // ArgoCD's own 5xx on a call about a cluster as a whole makes only its
@@ -351,24 +352,49 @@ func TestAnswerFromAProxyStopsThePass(t *testing.T) {
 	}
 }
 
-// ArgoCD's text about a cluster it cannot reach is a little different each
-// time. A write of it wakes the worker, so it must not be written each time.
+// Each write of an instance or a cluster row wakes the worker. ArgoCD's text
+// about a cluster it cannot reach is a little different each time, so it must
+// not be written each time: else one such cluster makes passes run without a
+// pause. The test looks at the rows and not at the passes, because the tests of
+// other packages wake a worker too.
 func TestFailedClusterDoesNotWakeTheWorker(t *testing.T) {
-	for name, object := range map[string]string{"application": "c1-a", "namespaces": "c1-namespaces", "project": "addons-c1"} {
+	for name, object := range map[string]string{"application": "c1-a", "namespaces": "c1-namespaces", "project": "addons-c1", "list": "list:addons-c1"} {
 		t.Run(name, func(t *testing.T) {
-			e := newEnv(t, config.Reconcile{Interval: time.Hour})
+			e := newEnv(t, config.Reconcile{Interval: time.Minute, OperationTimeout: time.Hour})
 			e.cluster("c2")
 			e.addon("a", "cascade")
 			e.addon("system-namespaces", "orphan")
 			e.put("a", nil)
 			e.nsRow("team-a")
+			advance := e.clock()
 			e.argo.Break("", object, 500, 13)
-			e.start()
-			const call = "GET /api/v1/projects/addons-c1"
-			waitFor(t, 5*time.Second, "a pass", func() bool { return e.argo.Calls(call) > 0 })
-			time.Sleep(time.Second)
-			if n := e.argo.Calls(call); n > 6 {
-				t.Errorf("%d passes in 1 s with nothing to do", n)
+			// versions changes with every write of a row.
+			versions := func() string {
+				t.Helper()
+				var v string
+				if err := e.store.Pool().QueryRow(bg, `SELECT (SELECT string_agg(xmin::text, ',' ORDER BY name) FROM clusters) || ' ' ||
+					(SELECT string_agg(xmin::text, ',' ORDER BY cluster, instance) FROM instances)`).Scan(&v); err != nil {
+					t.Fatal(err)
+				}
+				return v
+			}
+			shown := func() string { return e.lastError() + e.instance("a").LastError }
+			m := reconcile.New(e.deps)
+			e.pass(m)
+			e.pass(m)
+			before, text := versions(), shown()
+			for range 3 {
+				advance(time.Second)
+				e.pass(m)
+			}
+			if got := versions(); got != before {
+				t.Errorf("a pass with nothing new wrote a row: %s, then %s", before, got)
+			}
+			// Later the text of today is shown.
+			advance(time.Minute)
+			e.pass(m)
+			if strings.Contains(text, "cannot work on") && shown() == text {
+				t.Errorf("the text is still the old one after the interval: %q", text)
 			}
 		})
 	}

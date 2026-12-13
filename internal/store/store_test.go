@@ -201,3 +201,24 @@ func TestRecordServersDoNotNotify(t *testing.T) {
 		}
 	}
 }
+
+// The reconciler holds connections while it waits for ArgoCD, so the pool is
+// not as small as the number of CPUs. A size in the URL wins.
+func TestPoolSize(t *testing.T) {
+	t.Parallel()
+	url := storetest.URL(t)
+	for _, tc := range []struct {
+		url   string
+		least int32
+		most  int32
+	}{{url, 20, 1 << 20}, {url + "&pool_max_conns=7", 7, 7}, {url + "&pool_max_conns=30", 30, 30}} {
+		s, err := store.Open(ctx, tc.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := s.Pool().Config().MaxConns; n < tc.least || n > tc.most {
+			t.Errorf("max connections = %d, want %d to %d", n, tc.least, tc.most)
+		}
+		s.Close()
+	}
+}

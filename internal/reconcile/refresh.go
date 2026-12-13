@@ -47,6 +47,11 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 		return m.refreshOK(ctx, cl, hash)
 	}
 
+	release, err := m.pushSlot(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	// The refs changed. Another operation may hold the cluster: skip this
 	// pass and try the next one, without touching the row.
 	unlock, err := m.d.Store.LockCluster(ctx, cl.Name)

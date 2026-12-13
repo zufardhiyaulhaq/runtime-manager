@@ -53,6 +53,9 @@ type Reconcile struct {
 	// OrphanScanInterval is how often the reconciler looks for Applications
 	// that no instance owns.
 	OrphanScanInterval time.Duration `yaml:"orphan_scan_interval"`
+	// ClusterConcurrency is how many clusters of one ArgoCD instance the
+	// reconciler works on at the same time. A small database pool lowers it.
+	ClusterConcurrency int `yaml:"cluster_concurrency"`
 }
 
 // Approval configures the approval gates and which changes need one.
@@ -234,7 +237,7 @@ func Load(path string) (Config, error) {
 			Listen:    ":8080",
 			OpsListen: ":9090",
 			Reconcile: Reconcile{Interval: 60 * time.Second, OperationTimeout: 15 * time.Minute, MaxBackoff: 5 * time.Minute, CredentialRefresh: time.Hour,
-				MaxCascadeDeletesPerMinute: 10, OrphanScanInterval: time.Hour},
+				MaxCascadeDeletesPerMinute: 10, OrphanScanInterval: time.Hour, ClusterConcurrency: 10},
 			Approval: Approval{PollInterval: 2 * time.Minute},
 			Events:   Events{Interval: 5 * time.Second},
 		},
@@ -263,6 +266,9 @@ func Load(path string) (Config, error) {
 	}
 	if c.Reconcile.MaxCascadeDeletesPerMinute <= 0 {
 		return Config{}, fmt.Errorf("config: reconcile.max_cascade_deletes_per_minute must be greater than 0, got %d", c.Reconcile.MaxCascadeDeletesPerMinute)
+	}
+	if c.Reconcile.ClusterConcurrency < 1 {
+		return Config{}, fmt.Errorf("config: reconcile.cluster_concurrency must be at least 1, got %d", c.Reconcile.ClusterConcurrency)
 	}
 	if c.Approval.PollInterval <= 0 {
 		return Config{}, fmt.Errorf("config: approval.poll_interval must be greater than 0, got %s", c.Approval.PollInterval)

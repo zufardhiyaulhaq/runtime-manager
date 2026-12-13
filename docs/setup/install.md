@@ -24,6 +24,12 @@ CREATE DATABASE "runtime-manager" OWNER "runtime-manager";
 
 runtime-manager runs its own migrations at start. With 2 replicas, the migrations run once.
 
+### Database connections
+
+One replica opens at most 20 connections for its work (or one for each CPU, when it has more than 20), 8 more for locks, and 1 to be the leader. So 2 replicas need up to 58. The default `max_connections` of PostgreSQL is 100.
+
+To change the 20, add `pool_max_conns` to `DATABASE_URL`, for example `?sslmode=require&pool_max_conns=40`. The reconciler uses at most half of them, and the API has the rest. With more than one ArgoCD instance, the instances share that half. With 2 instances and the default, each one works on 5 clusters at the same time, not on 10. Set a larger pool when you have more instances or a higher [`reconcile.cluster_concurrency`](../reference/configuration.md).
+
 ## 2. Create the Secret
 
 The pod reads every key of this Secret as an env var. Keep a copy of `RUNTIME_MANAGER_DB_KEY`: the credentials in the database cannot be read without it. The commands below write the Secret to an env file and read the database password from a prompt, so the password is not in your shell history.

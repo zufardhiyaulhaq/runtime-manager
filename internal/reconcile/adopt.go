@@ -35,13 +35,13 @@ const maxAdoptDiffs = 5
 // imported handles an IMPORTED row. Unless an adopt Operation runs for its
 // current generation, the reconciler only keeps its Application (when there
 // is one) from auto-syncing.
-func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance) error {
+func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, apps map[string]api.Application) error {
 	op, err := m.d.Store.RunningOperation(ctx, cl.Name, i.Instance)
 	if err != nil {
 		return err
 	}
 	if op == nil || op.Kind != approval.KindAdopt || op.TargetGeneration != i.Generation {
-		return m.keepManual(ctx, c, inst, cl, i)
+		return m.keepManual(ctx, c, inst, cl, i, apps)
 	}
 	spanOperation(ctx, op)
 	err = m.adopt(ctx, c, inst, cl, i, op)
@@ -80,7 +80,8 @@ func (m *Manager) adopt(ctx context.Context, c *argocd.Client, inst adapter.Argo
 		return m.progress(ctx, op, err.Error(), "")
 	}
 	manual := withoutAutoSync(desired)
-	live, wrote, ok, err := m.writeApp(ctx, c, inst, cl, manual)
+	// No list here: auto-sync goes on because of this status, so it is read now.
+	live, wrote, ok, err := m.writeApp(ctx, c, inst, cl, manual, nil)
 	if serr := m.showForeignApp(ctx, cl, i, err); serr != nil {
 		return serr
 	}
@@ -327,8 +328,13 @@ func currentComparison(sync api.SyncStatus, spec api.ApplicationSpec) bool {
 // no adopt is working on. It is on only when an adopt's last write reached
 // ArgoCD but not the database. It writes nothing when there is no
 // Application or when the Application is not ours, and never deletes.
-func (m *Manager) keepManual(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance) error {
-	live, err := c.GetApplication(ctx, cl.Name+"-"+i.Instance, inst.Namespace, onboard.ProjectName(cl.Name))
+func (m *Manager) keepManual(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, apps map[string]api.Application) error {
+	name := cl.Name + "-" + i.Instance
+	live, found := apps[name]
+	var err error
+	if !found || autoSyncs(live) {
+		live, err = c.GetApplication(ctx, name, inst.Namespace, onboard.ProjectName(cl.Name))
+	}
 	if errors.Is(err, argocd.ErrNotFound) {
 		return m.showForeignApp(ctx, cl, i, nil)
 	}
@@ -339,7 +345,7 @@ func (m *Manager) keepManual(ctx context.Context, c *argocd.Client, inst adapter
 	if err := m.showForeignApp(ctx, cl, i, foreign); err != nil || foreign != nil {
 		return errors.Join(foreign, err)
 	}
-	if live.Spec.SyncPolicy == nil || live.Spec.SyncPolicy.Automated == nil {
+	if !autoSyncs(live) {
 		return nil
 	}
 	// The row's own spec, without auto-sync. When the row cannot be built
@@ -355,6 +361,10 @@ func (m *Manager) keepManual(ctx context.Context, c *argocd.Client, inst adapter
 		return err
 	})
 	return err
+}
+
+func autoSyncs(app api.Application) bool {
+	return app.Spec.SyncPolicy != nil && app.Spec.SyncPolicy.Automated != nil
 }
 
 // withoutAutoSync returns a copy of app with no automated sync. The sync

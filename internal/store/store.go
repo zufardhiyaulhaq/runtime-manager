@@ -50,6 +50,11 @@ func OpenInSchema(ctx context.Context, url, schema string) (*Store, error) {
 	return open(ctx, url, schema)
 }
 
+// minPoolSize is the size of the pool when the URL does not set pool_max_conns
+// and the machine has fewer CPUs. The reconciler holds a connection while it
+// waits for a write to ArgoCD, and the API needs the others.
+const minPoolSize = 20
+
 func open(ctx context.Context, url, schema string) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
@@ -57,6 +62,15 @@ func open(ctx context.Context, url, schema string) (*Store, error) {
 	}
 	if schema != "" {
 		cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	}
+	// pgxpool takes pool_max_conns out of the parameters. pgx itself does not
+	// know it and keeps it, so this tells if the URL sets it.
+	plain, err := pgx.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	if _, set := plain.RuntimeParams["pool_max_conns"]; !set {
+		cfg.MaxConns = max(cfg.MaxConns, minPoolSize)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {

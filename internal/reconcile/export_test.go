@@ -21,7 +21,11 @@ func (m *Manager) DeleteRecords(ctx context.Context, c *argocd.Client, name stri
 
 // Namespaces runs the namespaces step once.
 func (m *Manager) Namespaces(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster) error {
-	return m.namespaces(ctx, c, inst, cl)
+	rows, err := m.d.Store.ClusterNamespaces(ctx, cl.Name)
+	if err != nil {
+		return err
+	}
+	return m.namespaces(ctx, c, inst, cl, rows, nil)
 }
 
 // DeleteApp sends one Application delete through the breaker.
@@ -54,3 +58,13 @@ func (m *Manager) Pass(ctx context.Context, name string) error {
 func (m *Manager) CheckRecords(ctx context.Context, list func() ([]api.Cluster, error), cl store.Cluster) error {
 	return m.checkRecords(ctx, list, cl)
 }
+
+// ClusterLimit is how many clusters a pass works on at the same time when
+// workers ArgoCD instances have a worker.
+func (m *Manager) ClusterLimit(workers int) int {
+	m.workers.Store(int32(workers))
+	return m.clusterLimit()
+}
+
+// Listed picks the Applications of a list that can be used without a GET.
+var Listed = listed

@@ -22,7 +22,12 @@ func (m *Manager) endpoint(ctx context.Context, cl store.Cluster) error {
 	if err != nil || op == nil {
 		return err
 	}
+	release, err := m.pushSlot(ctx)
+	if err != nil {
+		return err
+	}
 	err = m.d.ClusterOps.RunEndpoint(ctx, *op)
+	release()
 	if !errors.Is(err, store.ErrBusy) {
 		return err
 	}

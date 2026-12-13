@@ -59,6 +59,8 @@ type Server struct {
 	broken map[string]broken
 	// hidden holds the applications that a list leaves out.
 	hidden map[string]bool
+	// afterList holds applications that change right after the next list.
+	afterList []api.Application
 	// delay is how long every request takes. running and most count the
 	// requests at the same time, and total counts all of them.
 	delay                time.Duration
@@ -174,6 +176,14 @@ func (s *Server) Hide(app string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.hidden[app] = true
+}
+
+// PutAppAfterList stores a right after the next application list, as if someone
+// changed it between 2 calls of the client.
+func (s *Server) PutAppAfterList(a api.Application) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.afterList = append(s.afterList, a)
 }
 
 // Delay makes every request take d. Requests at the same time do not wait for
@@ -782,6 +792,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 				items = append(items, a)
 			}
 		}
+		for _, a := range s.afterList {
+			s.apps[a.Metadata.Name] = a
+		}
+		s.afterList = nil
 		writeJSON(w, 200, map[string]any{"items": items})
 	case strings.HasPrefix(path, "/api/v1/applications/") && strings.HasSuffix(path, "/managed-resources") && r.Method == http.MethodGet:
 		name := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/applications/"), "/managed-resources")

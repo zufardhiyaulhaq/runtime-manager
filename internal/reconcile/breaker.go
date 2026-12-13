@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
@@ -22,7 +23,13 @@ const breakerWindow = time.Minute
 // breaker is the leader's memory of the cascade deletes of one ArgoCD
 // instance. The trip itself lives on the argocd_instances row, so a new
 // leader still sees it; only the window starts empty.
+//
+// Clusters are worked on in parallel, so mu is held from the read of the row to
+// the decision, and to the write of a trip. With an older answer of the row, a
+// trip by another goroutine would look like a reset and empty the window.
+// Nothing asks for mu while it holds a database connection.
 type breaker struct {
+	mu sync.Mutex
 	// recent holds each Application with a cascade delete in the window,
 	// keyed by "<namespace>/<name>", with the time of that delete.
 	recent map[string]time.Time
@@ -36,8 +43,10 @@ func breakerMessage(argocdName string) string {
 	return fmt.Sprintf("delete breaker tripped on ArgoCD instance %s; an admin must reset it", argocdName)
 }
 
-// breakerOf returns the breaker of an instance. m.mu must be held.
+// breakerOf returns the breaker of an instance.
 func (m *Manager) breakerOf(argocdName string) *breaker {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	b, ok := m.breakers[argocdName]
 	if !ok {
 		b = &breaker{recent: map[string]time.Time{}}
@@ -52,6 +61,14 @@ func (m *Manager) breakerOf(argocdName string) *breaker {
 // from tripped to not tripped, or its trip time changes, the window is
 // emptied. A missing row is not tripped and changes nothing in memory.
 func (m *Manager) syncBreaker(ctx context.Context, argocdName string) (bool, error) {
+	b := m.breakerOf(argocdName)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return m.readBreaker(ctx, b, argocdName)
+}
+
+// readBreaker is syncBreaker with b.mu held.
+func (m *Manager) readBreaker(ctx context.Context, b *breaker, argocdName string) (bool, error) {
 	row, err := m.d.Store.GetArgoCDInstance(ctx, argocdName)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
@@ -60,8 +77,6 @@ func (m *Manager) syncBreaker(ctx context.Context, argocdName string) (bool, err
 		return false, err
 	}
 	tripped := row.DeleteBreakerTrippedAt != nil
-	m.mu.Lock()
-	b := m.breakerOf(argocdName)
 	switch {
 	case !tripped && b.tripped:
 		clear(b.recent)
@@ -72,7 +87,6 @@ func (m *Manager) syncBreaker(ctx context.Context, argocdName string) (bool, err
 		}
 		b.tripped, b.at = true, *row.DeleteBreakerTrippedAt
 	}
-	m.mu.Unlock()
 	m.setBreakerGauge(argocdName, tripped)
 	return tripped, nil
 }
@@ -103,57 +117,62 @@ func (m *Manager) deleteApp(ctx context.Context, c *argocd.Client, argocdName, n
 		m.countDelete(argocdName, false, err)
 		return err
 	}
-	tripped, err := m.syncBreaker(ctx, argocdName)
+	key, now := appNS+"/"+name, m.d.Now()
+	b := m.breakerOf(argocdName)
+	again, err := m.takeSlot(ctx, b, argocdName, name, key, now)
 	if err != nil {
 		return err
 	}
-	if tripped {
-		return ErrBreakerTripped
+	err = c.DeleteApplication(ctx, name, appNS, project, true)
+	if errors.Is(err, argocd.ErrNotFound) && !again {
+		// Nothing was deleted: give the slot back.
+		b.mu.Lock()
+		if at, ok := b.recent[key]; ok && at.Equal(now) {
+			delete(b.recent, key)
+		}
+		b.mu.Unlock()
 	}
-	key := appNS + "/" + name
-	now := m.d.Now()
-	max := m.d.Config.MaxCascadeDeletesPerMinute
-	m.mu.Lock()
-	b := m.breakerOf(argocdName)
+	m.countDelete(argocdName, true, err)
+	return err
+}
+
+// takeSlot counts the cascade delete of one Application in the window before it
+// is sent, or refuses it with ErrBreakerTripped. again is true when the
+// Application was already counted.
+func (m *Manager) takeSlot(ctx context.Context, b *breaker, argocdName, name, key string, now time.Time) (again bool, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tripped, err := m.readBreaker(ctx, b, argocdName)
+	if err != nil {
+		return false, err
+	}
+	if tripped {
+		return false, ErrBreakerTripped
+	}
 	for k, at := range b.recent {
 		if now.Sub(at) > breakerWindow {
 			delete(b.recent, k)
 		}
 	}
-	_, again := b.recent[key]
-	full := !again && len(b.recent) >= max
-	if !again && !full {
-		b.recent[key] = now // take the slot before the delete is sent
+	if _, again := b.recent[key]; again {
+		return true, nil
 	}
-	m.mu.Unlock()
-
-	if full {
-		msg := fmt.Sprintf("%d cascade deletes in one minute; the delete of Application %s was not sent", max, name)
-		if err := m.d.Store.TripDeleteBreaker(ctx, argocdName, msg); err != nil {
-			// Not tripped on the row: the full window refuses the next
-			// cascade delete too, and tries again.
-			return fmt.Errorf("trip the delete breaker: %w", err)
-		}
-		m.mu.Lock()
-		b.tripped, b.at = true, time.Time{}
-		m.mu.Unlock()
-		m.setBreakerGauge(argocdName, true)
-		m.d.Logger.Error("reconciler: delete breaker tripped; an admin must reset it",
-			"argocd", argocdName, "application", name, "max_cascade_deletes_per_minute", max)
-		return ErrBreakerTripped
+	max := m.d.Config.MaxCascadeDeletesPerMinute
+	if len(b.recent) < max {
+		b.recent[key] = now
+		return false, nil
 	}
-
-	err = c.DeleteApplication(ctx, name, appNS, project, true)
-	if errors.Is(err, argocd.ErrNotFound) && !again {
-		// Nothing was deleted: give the slot back.
-		m.mu.Lock()
-		if at, ok := b.recent[key]; ok && at.Equal(now) {
-			delete(b.recent, key)
-		}
-		m.mu.Unlock()
+	msg := fmt.Sprintf("%d cascade deletes in one minute; the delete of Application %s was not sent", max, name)
+	if err := m.d.Store.TripDeleteBreaker(ctx, argocdName, msg); err != nil {
+		// Not tripped on the row: the full window refuses the next
+		// cascade delete too, and tries again.
+		return false, fmt.Errorf("trip the delete breaker: %w", err)
 	}
-	m.countDelete(argocdName, true, err)
-	return err
+	b.tripped, b.at = true, time.Time{}
+	m.setBreakerGauge(argocdName, true)
+	m.d.Logger.Error("reconciler: delete breaker tripped; an admin must reset it",
+		"argocd", argocdName, "application", name, "max_cascade_deletes_per_minute", max)
+	return false, ErrBreakerTripped
 }
 
 // beingDeleted reports an Application that ArgoCD is still deleting: a delete

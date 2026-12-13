@@ -79,20 +79,37 @@ func (m *Manager) pass(ctx context.Context, name string) (err error) {
 			ready = append(ready, cl.Name)
 		}
 	}
-	tried, failed := 0, 0
-	var last error // of a cluster that failed as a whole
-	for _, cl := range clusters {
+	var (
+		mu            sync.Mutex // guards the rest
+		tried, failed int
+		last          error // of a cluster that failed as a whole
+		wide          error // the first that is workerWide
+	)
+	eachCluster(ctx, m.clusterLimit(), clusters, func(cl store.Cluster) bool {
 		did, err := m.clusterPass(ctx, p, cl)
-		if workerWide(err) {
-			_ = m.d.Store.SetInstancesUnknown(ctx, ready)
-			return err
-		}
+		mu.Lock()
+		defer mu.Unlock()
 		if did {
 			tried++
 		}
-		if isClusterError(err) {
+		switch {
+		case workerWide(err):
+			if wide == nil {
+				wide = err
+			}
+			return false
+		case isClusterError(err):
 			failed, last = failed+1, err
 		}
+		return true
+	})
+	if err := ctx.Err(); err != nil {
+		return err // this replica stops: that says nothing about ArgoCD
+	}
+	if wide != nil {
+		// Now, after the last cluster ended: it may have written a state.
+		_ = m.d.Store.SetInstancesUnknown(ctx, ready)
+		return wide
 	}
 	if failed > 0 && failed == tried {
 		return fmt.Errorf("%w: %w", errEveryCluster, last)
@@ -100,7 +117,8 @@ func (m *Manager) pass(ctx context.Context, name string) (err error) {
 	return nil
 }
 
-// passWork is what the clusters of one pass share.
+// passWork is what the clusters of one pass share. They are worked on in
+// parallel, so nothing in it changes.
 type passWork struct {
 	c       *argocd.Client
 	inst    adapter.ArgoCDInstance
@@ -216,6 +234,20 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 	if err != nil {
 		return err
 	}
+	namespaces, err := m.d.Store.ClusterNamespaces(ctx, cl.Name)
+	if err != nil {
+		return err
+	}
+	// One list in place of a GET for each Application. It is read after the
+	// rows, so it is never older than a row that says what to do.
+	var apps map[string]api.Application
+	if len(list)+len(namespaces) > 0 {
+		all, err := c.ListApplications(ctx, want.Metadata.Name)
+		if err != nil {
+			return aboutCluster(err)
+		}
+		apps = listed(all, want.Metadata.Name, inst.Namespace)
+	}
 	healthy := map[string]bool{}
 	for _, i := range list {
 		if i.Desired && i.Health == "Healthy" {
@@ -228,10 +260,10 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 		var err error
 		switch i.ManagementMode {
 		case "MANAGED":
-			err = m.instance(ictx, c, inst, cl, i, healthy)
+			err = m.instance(ictx, c, inst, cl, i, apps, healthy)
 		case "IMPORTED":
 			// Adopted when an adopt runs for it; kept manual otherwise.
-			err = m.imported(ictx, c, inst, cl, i)
+			err = m.imported(ictx, c, inst, cl, i, apps)
 		}
 		endSpan(span, err)
 		if err != nil {
@@ -241,7 +273,7 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 			m.d.Logger.Warn("reconciler: instance", "cluster", cl.Name, "instance", i.Instance, "err", err)
 		}
 	}
-	if err := m.namespaces(ctx, c, inst, cl); err != nil {
+	if err := m.namespaces(ctx, c, inst, cl, namespaces, apps); err != nil {
 		if workerWide(err) {
 			return err
 		}
@@ -250,7 +282,33 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 	return nil
 }
 
-func (m *Manager) instance(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, healthy map[string]bool) error {
+// listed returns the Applications of a list that are in project, by name, in the
+// namespace appNS. It is only for what a GET by name would also give: without
+// appNS, a name that is there 2 times is left out.
+//
+// ArgoCD leaves out of a list what the token may not see. So an Application that
+// is missing here is not gone: read it with a GET before you decide that. And the
+// list is older than what you do with it: read an Application again before you
+// change or delete it.
+func listed(apps []api.Application, project, appNS string) map[string]api.Application {
+	out := map[string]api.Application{}
+	seen := map[string]int{}
+	for _, a := range apps {
+		if a.Spec.Project != project || (appNS != "" && a.Metadata.Namespace != appNS) {
+			continue
+		}
+		out[a.Metadata.Name] = a
+		seen[a.Metadata.Name]++
+	}
+	for name, n := range seen {
+		if n > 1 {
+			delete(out, name)
+		}
+	}
+	return out
+}
+
+func (m *Manager) instance(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, apps map[string]api.Application, healthy map[string]bool) error {
 	op, err := m.d.Store.RunningOperation(ctx, cl.Name, i.Instance)
 	if err != nil {
 		return err
@@ -259,7 +317,7 @@ func (m *Manager) instance(ctx context.Context, c *argocd.Client, inst adapter.A
 		op = nil // an older operation; SupersedeRunning normally ends it
 	}
 	spanOperation(ctx, op)
-	err = m.apply(ctx, c, inst, cl, i, op, healthy)
+	err = m.apply(ctx, c, inst, cl, i, op, apps, healthy)
 	if err == nil || workerWide(err) {
 		return err
 	}
@@ -277,11 +335,11 @@ func (m *Manager) instance(ctx context.Context, c *argocd.Client, inst adapter.A
 }
 
 // apply moves one instance one step toward its desired state.
-func (m *Manager) apply(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation, healthy map[string]bool) error {
+func (m *Manager) apply(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation, apps map[string]api.Application, healthy map[string]bool) error {
 	project := onboard.ProjectName(cl.Name)
 	appName := cl.Name + "-" + i.Instance
 	if !i.Desired {
-		return m.uninstall(ctx, c, inst, cl, i, op, appName, project)
+		return m.uninstall(ctx, c, inst, cl, i, op, apps, appName, project)
 	}
 	desired, ad, ver, err := m.d.Instances.Desired(ctx, cl, i, inst.Namespace)
 	if err != nil {
@@ -294,7 +352,7 @@ func (m *Manager) apply(ctx context.Context, c *argocd.Client, inst adapter.Argo
 			return m.progress(ctx, op, "waiting for "+dep+" to be healthy", "")
 		}
 	}
-	live, ok, err := m.ensureApp(ctx, c, inst, cl, desired)
+	live, ok, err := m.ensureApp(ctx, c, inst, cl, desired, apps)
 	if err != nil || !ok {
 		return err
 	}
@@ -327,18 +385,22 @@ func (m *Manager) apply(ctx context.Context, c *argocd.Client, inst adapter.Argo
 // while the cluster is still READY: an offboard may have started since the
 // pass read it (Review Focus 4). ok is false when it wrote nothing for that
 // reason, and the caller must stop. An Application in our project that has no
-// label of ours is never written: that is a notOurs error.
-func (m *Manager) ensureApp(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, desired api.Application) (live api.Application, ok bool, err error) {
-	live, _, ok, err = m.writeApp(ctx, c, inst, cl, desired)
+// label of ours is never written: that is a notOurs error. apps is what the
+// cluster's list gave (see listed): one that needs no change is not read again.
+func (m *Manager) ensureApp(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, desired api.Application, apps map[string]api.Application) (live api.Application, ok bool, err error) {
+	live, _, ok, err = m.writeApp(ctx, c, inst, cl, desired, apps)
 	return live, ok, err
 }
 
 // writeApp is ensureApp. wrote also reports that it created or upserted the
 // Application in this call: live is then the object as it was before the
 // write, and its status is about the old spec.
-func (m *Manager) writeApp(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, desired api.Application) (live api.Application, wrote, ok bool, err error) {
+func (m *Manager) writeApp(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, desired api.Application, apps map[string]api.Application) (live api.Application, wrote, ok bool, err error) {
 	project := onboard.ProjectName(cl.Name)
-	live, err = c.GetApplication(ctx, desired.Metadata.Name, inst.Namespace, project)
+	live, found := apps[desired.Metadata.Name]
+	if !found || differs(desired, live) {
+		live, err = c.GetApplication(ctx, desired.Metadata.Name, inst.Namespace, project)
+	}
 	if err == nil {
 		err = checkApp(live)
 	}
@@ -376,11 +438,15 @@ func (m *Manager) writeApp(ctx context.Context, c *argocd.Client, inst adapter.A
 // uninstall deletes the Application of a disabled instance, but only while an
 // uninstall Operation runs: an Application is never deleted otherwise. One
 // without our label is never deleted.
-func (m *Manager) uninstall(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation, appName, project string) error {
+func (m *Manager) uninstall(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation, apps map[string]api.Application, appName, project string) error {
 	if op == nil || op.Kind != approval.KindUninstall {
 		return m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, store.InstanceStatus{State: store.StateDisabled, Warnings: []string{}})
 	}
-	app, err := c.GetApplication(ctx, appName, inst.Namespace, project)
+	app, found := apps[appName]
+	var err error
+	if !found || !beingDeleted(app) {
+		app, err = c.GetApplication(ctx, appName, inst.Namespace, project)
+	}
 	if errors.Is(err, argocd.ErrNotFound) {
 		if err := m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, store.InstanceStatus{State: store.StateDisabled, ObservedGeneration: i.Generation, Warnings: []string{}}); err != nil {
 			return err

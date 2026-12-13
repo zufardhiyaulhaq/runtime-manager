@@ -56,7 +56,7 @@ Platform teams with hundreds of clusters install the same addons on each one (ac
 ```
 
 - 2 or more replicas serve API and UI; the advisory lock holder runs the reconciler. It is level-triggered: DB changes (`LISTEN/NOTIFY`) plus a timer.
-- Each ArgoCD instance has its own worker and status stream, so one instance down only makes its clusters `UNKNOWN`.
+- Each ArgoCD instance has its own worker and status stream, so one instance down only makes its clusters `UNKNOWN`. A worker does several clusters at the same time (`reconcile.cluster_concurrency`), and the steps of one cluster one after another. It reads the Applications of a cluster with one list. An Application that is missing in the list is read by name before anything is decided, and one is read again before it is changed or deleted.
 - Outside onboarding and offboarding, the service reaches clusters only through ArgoCD.
 
 ## 5. Where state lives
