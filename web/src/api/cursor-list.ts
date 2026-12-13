@@ -24,11 +24,11 @@ function splitParams(path: string, params: Params) {
   return { pathParams, query }
 }
 
-// useCursorList reads a list that pages with next_cursor. It polls every 10 s
-// (not while the page is hidden). Filters go in params; keys that match a
-// {name} in the path fill the path.
-export function useCursorList<T>(path: string, params: Params = {}) {
-  const interval = usePollInterval()
+// useCursorList reads a list that pages with next_cursor. It polls every
+// pollMs, 10 s by default (not while the page is hidden). Filters go in params;
+// keys that match a {name} in the path fill the path.
+export function useCursorList<T>(path: string, params: Params = {}, pollMs?: number) {
+  const interval = usePollInterval(pollMs)
   const { pathParams, query } = splitParams(path, params)
   const q = useInfiniteQuery({
     queryKey: ['list', path, pathParams, query],

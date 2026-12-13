@@ -112,13 +112,19 @@ func isNull(b json.RawMessage) bool {
 	return len(t) == 0 || string(t) == "null"
 }
 
-// target takes the cluster lock, then reads the cluster and checks If-Match
-// and the state. Every side effect comes after it, so two operations on one
-// cluster never overlap. The caller calls unlock when it is done.
+// target is the start of every change of a cluster's login or ArgoCD record.
+// It takes the cluster lock, then reads the cluster and checks If-Match, the
+// owner of the record (an adopted cluster is 409) and the state. Every side
+// effect comes after it, so two operations on one cluster never overlap. The
+// caller calls unlock when it is done.
 func (s *Service) target(ctx context.Context, name string, ifMatch int64) (cl store.Cluster, unlock func(), err error) {
 	cl, unlock, err = s.lock(ctx, name, ifMatch)
 	if err != nil {
 		return cl, nil, err
+	}
+	if err := clusterlogin.CheckOwner(cl); err != nil {
+		unlock()
+		return cl, nil, loginErr(err)
 	}
 	if cl.State != store.ClusterReady {
 		unlock()
@@ -127,7 +133,7 @@ func (s *Service) target(ctx context.Context, name string, ifMatch int64) (cl st
 	return cl, unlock, nil
 }
 
-// lock is target without the state check.
+// lock is target without the checks of the owner and the state.
 func (s *Service) lock(ctx context.Context, name string, ifMatch int64) (cl store.Cluster, unlock func(), err error) {
 	release, err := s.Store.LockCluster(ctx, name)
 	if errors.Is(err, store.ErrBusy) {
@@ -163,7 +169,7 @@ func (s *Service) push(ctx context.Context, cl store.Cluster, cfg api.ClusterCon
 	if err != nil {
 		return "", fail(http.StatusUnprocessableEntity, "%v", err)
 	}
-	stale, err := clusterlogin.Push(ctx, s.NewArgoCD(inst), api.Cluster{Name: cl.Name, Server: cl.Endpoint.Server, Config: cfg})
+	stale, err := clusterlogin.Push(ctx, s.NewArgoCD(inst), cl, cl.Endpoint.Server, cfg)
 	switch {
 	case err == nil, errors.Is(err, clusterlogin.ErrCleanup):
 		left := clusterlogin.LeftoverMessage(stale, err)

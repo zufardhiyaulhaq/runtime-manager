@@ -191,8 +191,12 @@ func (s *Service) callbackURL(id string) string {
 	return strings.TrimSuffix(s.CallbackBase, "/") + "/v1/operations/" + id + ":approval-callback"
 }
 
-// defaultSummary is the summary the poller sends when it asks again.
-func defaultSummary(op store.Operation) string {
+// defaultSummary is the summary the poller sends when it asks again. cl is the
+// cluster of op: the offboard of an adopted one is a release.
+func defaultSummary(op store.Operation, cl store.Cluster) string {
+	if op.Kind == "offboard" && cl.Origin == store.OriginAdopted {
+		return "release of cluster " + op.Cluster + "; its ArgoCD cluster record and login stay"
+	}
 	if op.Instance == "" {
 		return op.Kind + " on cluster " + op.Cluster
 	}
@@ -221,7 +225,12 @@ func (s *Service) Poll(ctx context.Context) error {
 			if s.now().Sub(op.CreatedAt) < requestGrace {
 				continue
 			}
-			s.request(ctx, gate, op, defaultSummary(op))
+			cl, err := s.Store.GetCluster(ctx, op.Cluster)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				s.log().Error("approval: could not read the cluster of the operation", "operation", op.ID, "error", err)
+				continue
+			}
+			s.request(ctx, gate, op, defaultSummary(op, cl))
 			continue
 		}
 		d, err := s.status(ctx, gate, op.GateRef)

@@ -85,7 +85,7 @@ func TestOnboardIdempotent(t *testing.T) {
 func TestOnboardResumesAfterFailure(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
-	h.argo.FailNext("/api/v1/clusters", 503)
+	h.argo.FailNext("POST /api/v1/clusters", 503)
 	r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
 	if r.Code != 502 {
 		t.Fatalf("first: %d %s", r.Code, r.Body)

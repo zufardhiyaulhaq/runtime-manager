@@ -5,7 +5,8 @@
 # a Postgres container and a Dex container (the login provider). Also the
 # Playwright browser for the UI e2e (not with RM_E2E_SKIP_UI=1). Writes
 # test/e2e/.work/env for e2e_test.go. Uses its own kubeconfig files. .work
-# is git-ignored and only its owner can read it.
+# is git-ignored and only its owner can read it. After a run that was stopped
+# in the middle, run make e2e-down first: its Applications stay in ArgoCD.
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./versions.env
@@ -36,6 +37,9 @@ DEX_CLIENT_ID=rm-e2e
 # A test value, not a real secret.
 DEX_CLIENT_SECRET=rm-e2e-client-secret
 CLUSTERS=(rm-argocd rm-target-1 rm-target-2)
+# The names of every ArgoCD cluster record the tests make (the constants at the
+# top of e2e_test.go).
+TEST_RECORDS=(rm-target-1 rm-target-2 rm-target-new rm-e2e-brownfield rm-e2e-brownfield-ui)
 CHARTS_URL=http://charts.rm-charts.svc
 SECRET_NS=rm-e2e
 
@@ -189,6 +193,25 @@ curl -fs "http://localhost:$ARGO_PORT/api/version" >/dev/null || { echo "ArgoCD 
 PASS=$(k -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)
 ADMIN=$(curl -fs -H 'Content-Type: application/json' "http://localhost:$ARGO_PORT/api/v1/session" -d "$(jq -n --arg p "$PASS" '{username:"admin",password:$p}')" | jq -r .token)
 TOKEN=$(curl -fs -H 'Content-Type: application/json' -H "Authorization: Bearer $ADMIN" -X POST "http://localhost:$ARGO_PORT/api/v1/account/runtime-manager/token" -d '{}' | jq -r .token)
+
+# What an earlier run left on kept kind clusters. The runtime-manager that
+# chart.sh installed still runs and manages rm-target-1, so it would work
+# against the one in the next test: stop it (chart.sh installs it again).
+if k -n runtime-manager get deployment runtime-manager >/dev/null 2>&1; then
+  k -n runtime-manager scale deployment runtime-manager --replicas=0
+  k -n runtime-manager wait --for=delete pod -l app.kubernetes.io/name=runtime-manager --timeout=120s
+fi
+# Records: of a failed run, or of the chart e2e, which does not offboard.
+# Onboarding refuses a record it did not make, and each run starts with an empty
+# database. So delete the records with the names the tests use, and no others.
+# The id in the URL is the server, escaped.
+for name in "${TEST_RECORDS[@]}"; do
+  ids=$(curl -fsS -H "Authorization: Bearer $ADMIN" "http://localhost:$ARGO_PORT/api/v1/clusters" | jq -r --arg n "$name" '.items[] | select(.name == $n) | .server | @uri')
+  for id in $ids; do
+    curl -fsS -o /dev/null -X DELETE -H 'Content-Type: application/json' -H "Authorization: Bearer $ADMIN" "http://localhost:$ARGO_PORT/api/v1/clusters/$id"
+    echo "deleted the ArgoCD cluster record $name that an earlier run left"
+  done
+done
 
 if ! docker ps --format '{{.Names}}' | grep -qx rm-e2e-pg; then
   docker rm -f rm-e2e-pg >/dev/null 2>&1 || true

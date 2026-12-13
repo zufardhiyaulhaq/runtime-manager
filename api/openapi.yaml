@@ -139,6 +139,18 @@ paths:
       responses:
         "204": {description: Stored}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/argocd-instances/{i}/unmanaged-clusters:
+    parameters: [{name: i, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: listUnmanagedClusters
+      tags: [argocd]
+      description: >-
+        Lists the cluster records of this ArgoCD instance that no live runtime-manager cluster
+        of the instance owns. A record that cannot be adopted has adoptable false and a reason.
+        It never returns the record's login or labels. 502 when ArgoCD fails or refuses the token.
+      responses:
+        "200": {$ref: '#/components/responses/UnmanagedClusterList'}
+        default: {$ref: '#/components/responses/Problem'}
   /v1/addons:
     get:
       operationId: listAddons
@@ -271,7 +283,10 @@ paths:
     get:
       operationId: listClusters
       tags: [clusters]
-      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/cursor'}
+        - {name: origin, in: query, description: 'Only clusters of this origin', schema: {type: string, enum: [onboarded, adopted]}}
       responses:
         "200": {$ref: '#/components/responses/ClusterList'}
         default: {$ref: '#/components/responses/Problem'}
@@ -284,9 +299,13 @@ paths:
         cluster labels, in depends_on order. Onboarding does not fail because of an install: the result of each
         one is in auto_installs. A repeat call installs nothing and returns an empty list.
         Returns 409 when another cluster already has an ArgoCD record at the same server, when ArgoCD already
-        has a record with this name at another server (onboarding never deletes a record it did not create;
-        only the record of an earlier failed attempt of this onboarding is deleted), or when another call for
-        this cluster is running. A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does.
+        has a record with this name at any server (onboarding never replaces or deletes a record it did not
+        create; use :adopt for such a record), when the name is adopted, or when another call for this cluster
+        is running. Only the records of earlier failed attempts of this onboarding are replaced or deleted. The
+        records are checked before the cluster is stored, so a refused call leaves nothing behind. An onboarding
+        that failed is finished by a call with the same or another server, or, when it made no ArgoCD record,
+        by :adopt.
+        A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does.
         With inventory set, env, provider, labels and argocd_endpoint come from that inventory before anything is
         stored: an inventory that is not configured, or that does not know the cluster, is 422; an inventory that
         is down or gives a bad answer (another name, bad labels, no endpoint server) is 502 and no row is written.
@@ -310,10 +329,10 @@ paths:
       operationId: offboardCluster
       tags: [clusters]
       description: >-
-        Offboards a cluster as an Operation of kind offboard. A READY cluster becomes OFFBOARDING and its
-        instances are disabled; the reconciler then deletes the Applications, the AppProject and every ArgoCD
-        cluster record of the cluster, removes the ServiceAccount when the access provider still gives a
-        kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default)
+        Offboards an onboarded cluster, or releases an adopted one, as an Operation of kind offboard. A READY
+        cluster becomes OFFBOARDING and its instances are disabled; the reconciler then deletes the Applications,
+        the AppProject and every ArgoCD cluster record of the cluster, removes the ServiceAccount when the access
+        provider still gives a kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default)
         deletes every Application without cascade, so all objects stay on the cluster. mode=uninstall removes
         each instance with its addon's uninstall_policy, dependents first. Namespaces always stay. On an
         OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts
@@ -321,6 +340,12 @@ paths:
         instance owns are never deleted; the offboard waits until they are gone.
         When an approval rule matches a READY cluster, the cluster does not change: the 202 Operation is
         WAITING_APPROVAL, and the offboard starts only when the gate approves it.
+        A release does the same steps, but it never reads, changes or deletes an ArgoCD cluster record, and it
+        touches nothing that the login uses on the cluster: both belong to the record's owner, and the final
+        message says so. It deletes the AppProject only when the project has runtime-manager's label. An adopted
+        cluster can also be released while it is ONBOARDING, for an adopt that cannot be finished, for example
+        because its record is gone; this needs no record and no approval. After a release the name can be adopted
+        again. It can be onboarded only after the owner deletes the record in ArgoCD.
       parameters:
         - {$ref: '#/components/parameters/ifMatch'}
         - {name: mode, in: query, schema: {type: string, enum: [orphan, uninstall], default: orphan}}
@@ -341,7 +366,8 @@ paths:
       description: >-
         Changes how ArgoCD logs in to a READY cluster and pushes the new login. A new config
         replaces the stored auth config. Material and kubeconfig are used in memory only.
-        Returns 409 for a strategy that rotates its own token (use :rotate-token) and for a cluster that is not READY.
+        Returns 409 for a strategy that rotates its own token (use :rotate-token), for a cluster that is not READY,
+        and for an adopted cluster: its ArgoCD login belongs to the record's owner.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       requestBody: {required: false, content: {application/json: {schema: {$ref: '#/components/schemas/AuthRequest'}}}}
       responses:
@@ -357,6 +383,7 @@ paths:
         update-endpoint. Each field named in argocd_endpoint replaces the current one; an empty object changes
         nothing and still runs the whole flow. ArgoCD checks the new server before it saves, so a server it
         cannot reach changes nothing (502, the Operation ends FAILED). A server that another cluster uses is 409.
+        An adopted cluster is 409 too, and no Operation is made: its ArgoCD record belongs to someone else.
         When the new record is saved but an old record of this cluster could not be deleted, the cluster moves
         to the new endpoint, the Operation ends FAILED, and the call returns 502 with operation_id: send the same
         PATCH again to finish the cleanup. Material and kubeconfig are used in memory only. A trailing '/' on
@@ -401,7 +428,8 @@ paths:
       description: >-
         Makes a new token on the cluster, pushes it to ArgoCD, and only then deletes the old tokens.
         If ArgoCD refuses the new token the old one stays valid and the call returns 502; retry it.
-        Returns 409 for a strategy without token rotation and for a cluster that is not READY.
+        Returns 409 for a strategy without token rotation, for a cluster that is not READY, and for an adopted
+        cluster: its ArgoCD login belongs to the record's owner.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       requestBody:
         required: false
@@ -416,6 +444,42 @@ paths:
                     kubeconfig: {type: string, writeOnly: true, description: 'Base64 kubeconfig; used in memory only, never stored'}
       responses:
         "200": {$ref: '#/components/responses/Cluster'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/clusters/{c}:adopt:
+    parameters: [{name: c, in: path, required: true, description: "The record's name in ArgoCD; the cluster gets the same name", schema: {type: string}}]
+    post:
+      operationId: adoptCluster
+      tags: [clusters]
+      description: >-
+        Adopts a cluster that ArgoCD already has. runtime-manager then manages addons on it, and never writes the
+        ArgoCD cluster record or reads its login. The only thing it makes in ArgoCD is the AppProject
+        addons-<cluster>. No addon is installed, also not by install_selector. The server and the Kubernetes
+        version come from the record. The cluster labels are the record's labels with the request's labels on top,
+        copied once. 201 when this call made the cluster READY. Idempotent: on a READY adopted cluster, a call
+        whose given fields all match returns 200 with the cluster and does not call ArgoCD, also with
+        dry_run=true. A call that failed half-way leaves the cluster ONBOARDING; send it again to finish, or
+        release the cluster with DELETE.
+        It also takes over an ONBOARDING cluster whose onboarding failed and made no ArgoCD record.
+        With dry_run=true every check runs, nothing is written, and the answer is 200 with the plan.
+        404 when ArgoCD has no record with the name. 409 when it has more than one, when the server or the name
+        is used by another cluster, when the cluster is onboarded, OFFBOARDING or adopted with other values, when
+        its onboarding is not finished and may have made a record (send the onboard call again), when
+        the ArgoCD instance is not active, when a project addons-<cluster> exists that runtime-manager did not
+        make, or when another call for this cluster is running. 422 for a bad name or label, an unknown ArgoCD
+        instance, or no env in the request and in the record's labels. 502 when ArgoCD fails.
+      parameters: [{name: dry_run, in: query, schema: {type: boolean, default: false}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AdoptClusterRequest'}}}}
+      responses:
+        "200":
+          description: The cluster, READY before this call, or the plan of a dry run
+          headers: {ETag: {$ref: '#/components/headers/ETag'}}
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - allOf: [{$ref: '#/components/schemas/Cluster'}, {type: object, required: [name, origin, state], properties: {name: {type: string}, origin: {type: string}, state: {type: string}}}]
+                  - $ref: '#/components/schemas/AdoptClusterPlan'
+        "201": {$ref: '#/components/responses/Cluster'}
         default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}/namespaces:
     parameters: [{name: c, in: path, required: true, schema: {type: string}}]
@@ -911,6 +975,9 @@ components:
       description: ArgoCD instance
       headers: {ETag: {$ref: '#/components/headers/ETag'}}
       content: {application/json: {schema: {$ref: '#/components/schemas/ArgoCDInstance'}}}
+    UnmanagedClusterList:
+      description: ArgoCD cluster records runtime-manager does not manage
+      content: {application/json: {schema: {$ref: '#/components/schemas/UnmanagedClusterList'}}}
     ArgoCDInstanceList:
       description: ArgoCD instances
       content: {application/json: {schema: {$ref: '#/components/schemas/ArgoCDInstanceList'}}}
@@ -1173,6 +1240,27 @@ components:
             provider: {type: string, default: inline}
             kubeconfig: {type: string, description: 'Base64 kubeconfig; used in memory only, never stored'}
             kubeconfig_ref: {type: string}
+    AdoptClusterRequest:
+      type: object
+      additionalProperties: false
+      required: [argocd_instance]
+      properties:
+        argocd_instance: {type: string}
+        env: {type: string, description: "Defaults to the record's label env; 422 when both are empty"}
+        provider: {type: string, description: "Defaults to the record's label provider"}
+        labels: {type: object, additionalProperties: {type: string}, description: "Added to the record's labels; the request wins on a clash. Kubernetes label keys and values; others are 422"}
+    AdoptClusterPlan:
+      type: object
+      description: What an adopt would do
+      required: [record, env, provider, labels, project, project_exists, apps_in_project]
+      properties:
+        record: {$ref: '#/components/schemas/UnmanagedCluster'}
+        env: {type: string}
+        provider: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
+        project: {type: string, description: The AppProject of the cluster}
+        project_exists: {type: boolean}
+        apps_in_project: {type: array, items: {type: string}, description: 'Applications that are in the project already; a release waits until they are gone'}
     AuthRequest:
       type: object
       properties:
@@ -1205,6 +1293,7 @@ components:
             inventory: {type: string, description: 'The inventory that owns env, provider and labels; builtin when the request gave them'}
             inventory_missing: {type: boolean, description: 'The cluster is gone from its inventory list'}
             inventory_note: {type: string, description: 'What the inventory reports that was not applied, such as a different endpoint'}
+            origin: {type: string, enum: [onboarded, adopted], description: 'onboarded: runtime-manager made the ArgoCD record. adopted: the record was already there'}
             state: {type: string, enum: [ONBOARDING, READY, OFFBOARDING, OFFBOARDED]}
             k8s_version: {type: string}
             last_error: {type: string}
@@ -1380,6 +1469,18 @@ components:
       type: object
       properties:
         next_cursor: {type: string, description: Empty on the last page}
+    UnmanagedCluster:
+      type: object
+      required: [name, server, adoptable]
+      properties:
+        name: {type: string, description: "The record's name, as ArgoCD has it. It may break the cluster name rules."}
+        server: {type: string}
+        server_version: {type: string}
+        connection_state: {type: string}
+        adoptable: {type: boolean}
+        reason: {type: string, description: "Which check failed, naming the other cluster or instance. Empty when adoptable."}
+    UnmanagedClusterList:
+      allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/UnmanagedCluster'}}}}]
     ArgoCDInstanceList:
       allOf: [{$ref: '#/components/schemas/Page'}, {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/ArgoCDInstance'}}}}]
     AddonList:

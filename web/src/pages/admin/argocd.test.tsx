@@ -59,6 +59,16 @@ describe('ArgoCD page', () => {
     await screen.findByRole('table', { name: 'ArgoCD instances' })
     expect(screen.queryByRole('button', { name: 'Create instance' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Reset breaker/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Adopt clusters/ })).not.toBeInTheDocument()
+  })
+
+  it('links admins from each instance to its adopt page', async () => {
+    show(['admin'])
+    expect(await screen.findByRole('link', { name: 'Adopt clusters of second' })).toHaveAttribute(
+      'href',
+      '/admin/adopt?instance=second',
+    )
+    expect(screen.getByRole('link', { name: 'Adopt clusters of main' })).toBeInTheDocument()
   })
 
   it('shows Reset breaker only on a tripped instance, and asks first', async () => {

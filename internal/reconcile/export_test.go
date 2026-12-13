@@ -13,6 +13,11 @@ func (m *Manager) Refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 	return m.refresh(ctx, c, cl)
 }
 
+// DeleteRecords deletes the ArgoCD cluster records of a cluster.
+func (m *Manager) DeleteRecords(ctx context.Context, c *argocd.Client, name string) error {
+	return m.deleteRecords(ctx, c, name)
+}
+
 // Namespaces runs the namespaces step once.
 func (m *Manager) Namespaces(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster) error {
 	return m.namespaces(ctx, c, inst, cl)

@@ -388,6 +388,67 @@ describe('Offboard', () => {
   })
 })
 
+describe('An adopted cluster', () => {
+  const adopted = { ...cluster, origin: 'adopted' }
+
+  it('shows the badge', async () => {
+    show(['viewer'], { cluster: adopted })
+    expect(await screen.findByText('Adopted')).toBeInTheDocument()
+  })
+
+  it('has Release, and no Rotate token or Offboard', async () => {
+    show(['admin'], { cluster: adopted })
+    expect(await screen.findByRole('button', { name: 'Release' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Install' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Rotate token' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Offboard' })).not.toBeInTheDocument()
+  })
+
+  it('hides Release from an operator', async () => {
+    show(['operator'], { cluster: adopted })
+    await screen.findByRole('link', { name: 'Install' })
+    expect(screen.queryByRole('button', { name: 'Release' })).not.toBeInTheDocument()
+  })
+
+  it('says what a release removes and keeps, and sends the mode', async () => {
+    show(['admin'], { cluster: adopted })
+    let url: URL | undefined
+    server.use(
+      http.delete('/v1/clusters/c1', ({ request }) => {
+        url = new URL(request.url)
+        return HttpResponse.json({ id: 'op-off', state: 'RUNNING' }, { status: 202 })
+      }),
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Release' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Release cluster' })
+    expect(dialog).toHaveTextContent(/removes the addons .* and the ArgoCD project addons-c1/)
+    expect(dialog).toHaveTextContent('The ArgoCD cluster record and its login stay as they are.')
+    expect(dialog).not.toHaveTextContent(/offboard/i)
+    await user.click(within(dialog).getByRole('radio', { name: /uninstall/i }))
+    await user.type(within(dialog).getByLabelText(/to confirm/), 'c1')
+    await user.click(within(dialog).getByRole('button', { name: 'Release cluster' }))
+    expect(await screen.findByText('operation page')).toBeInTheDocument()
+    expect(url?.searchParams.get('mode')).toBe('uninstall')
+  })
+
+  it('can be released while its adopt is not finished, and says so', async () => {
+    show(['admin'], { cluster: { ...adopted, state: 'ONBOARDING' } })
+    expect(await screen.findByText(/The adopt of this cluster is not finished/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Release' })).toBeEnabled()
+  })
+})
+
+describe('An onboarded cluster that is ONBOARDING', () => {
+  it('has no Offboard, Release or adopt text', async () => {
+    show(['admin'], { cluster: { ...cluster, origin: 'onboarded', state: 'ONBOARDING' } })
+    expect(await screen.findByText('Onboarding')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Offboard' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Release' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/adopt/i)).not.toBeInTheDocument()
+  })
+})
+
 describe('Rotate token', () => {
   it('asks to confirm and sends POST with If-Match', async () => {
     show(['admin'])

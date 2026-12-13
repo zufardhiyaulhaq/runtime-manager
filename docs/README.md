@@ -13,14 +13,14 @@
 ## Concepts
 
 - [Addon catalog](concepts/addon-catalog.md): addons, versions, overlays, values and instances.
-- [Clusters](concepts/clusters.md): onboard, day 2, offboard, ArgoCD instances and the delete breaker.
+- [Clusters](concepts/clusters.md): onboard, adopt a cluster ArgoCD already has, day 2, release, offboard, ArgoCD instances and the delete breaker.
 - [Namespaces](concepts/namespaces.md): namespaces with labels and annotations.
 - [Git catalog](concepts/git-catalog.md): keep the catalog in a git repository.
 - [Inventories](concepts/inventories.md): take cluster data from your inventory or CMDB.
 - [Access providers](concepts/access-providers.md): one-time cluster access for setup.
 - [Approval](concepts/approval.md): hold changes until they are approved.
 - [Events](concepts/events.md): send changes to a webhook.
-- [Import and adopt](concepts/import-and-adopt.md): take over addons that already run.
+- [Import and adopt](concepts/import-and-adopt.md): take over addons that already run, after you adopt the cluster.
 - [UI](concepts/ui.md): the web UI and what each role sees.
 - [Adapters](concepts/adapters.md): plug in your own systems.
 

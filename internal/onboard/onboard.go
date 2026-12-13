@@ -248,21 +248,31 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	}
 	defer unlock()
 
-	// Step 0: record the cluster as ONBOARDING (or return the READY one).
-	// prev is the server of an earlier failed attempt, read before the row
-	// is overwritten: its ArgoCD record is ours to delete.
+	// Before the row is written: a record in ArgoCD that is not ours is 409
+	// and leaves nothing behind.
+	if err := s.checkRecords(ctx, want, inst); err != nil {
+		return store.Cluster{}, false, err
+	}
+
+	// Step 0: record the cluster as ONBOARDING (or return the READY one). The
+	// row shows the endpoint of this attempt. Which ArgoCD records are ours
+	// is in record_servers, which step 0 does not change.
 	var row store.Cluster
-	var prev string
 	done := false
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
 		cur, err := tx.GetClusterForUpdate(req.Name)
-		if err == nil && cur.State == store.ClusterOnboarding {
-			prev = cur.Endpoint.Server
-		}
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 		case err != nil:
 			return err
+		case cur.Origin == store.OriginAdopted && cur.State == store.ClusterOnboarding:
+			return fail(http.StatusConflict, "the adopt of cluster %s from ArgoCD instance %s is not finished: send POST /v1/clusters/%s:adopt again with that instance, or release the cluster with DELETE /v1/clusters/%s", req.Name, cur.ArgoCDInstance, req.Name, req.Name)
+		case cur.State == store.ClusterOffboarding:
+			return fail(http.StatusConflict, "cluster %s (%s) is OFFBOARDING; onboard it again when it is OFFBOARDED", req.Name, cur.Origin)
+		case cur.Origin == store.OriginAdopted && cur.State != store.ClusterOffboarded:
+			return fail(http.StatusConflict, "cluster %s is adopted already: its ArgoCD record belongs to someone else, and onboarding does not replace it", req.Name)
+		case cur.ArgoCDInstance != req.ArgoCDInstance && cur.State == store.ClusterOnboarding:
+			return fail(http.StatusConflict, "onboarding of cluster %s on ArgoCD instance %s is not finished: send it again with that instance", req.Name, cur.ArgoCDInstance)
 		case cur.ArgoCDInstance != req.ArgoCDInstance && cur.State != store.ClusterOffboarded:
 			return fail(http.StatusConflict, "cluster %s is managed by ArgoCD instance %s", req.Name, cur.ArgoCDInstance)
 		case cur.State == store.ClusterReady && sameSpec(cur, want) && cur.InventorySource == want.InventorySource:
@@ -279,7 +289,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 			}
 			done = true
 			return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "set-inventory", ObjectKind: "cluster", ObjectKey: req.Name, Before: cur, After: row})
-		case cur.State == store.ClusterReady || cur.State == store.ClusterOffboarding:
+		case cur.State == store.ClusterReady:
 			return fail(http.StatusConflict, "cluster %s is %s with another spec; onboarding does not change an onboarded cluster", req.Name, cur.State)
 		}
 		if inst.Status != "active" {
@@ -336,14 +346,9 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		return row, false, fail(http.StatusUnprocessableEntity, "%v", err)
 	}
 	ac := s.NewArgoCD(resolved)
-	// Only the record of an earlier failed attempt (prev) may be deleted; a
-	// record with this name anywhere else is someone else's: 409.
-	_, err = clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, prev)
-	switch {
-	case errors.Is(err, clusterlogin.ErrServerTaken), errors.Is(err, clusterlogin.ErrNameTaken):
-		return row, false, fail(http.StatusConflict, "%v", err)
-	case err != nil:
-		return row, false, fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
+	// The push checks the records again, for one made since checkRecords.
+	if err := clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, s.mine(ctx, row)); err != nil {
+		return row, false, recordErr(err)
 	}
 	repos, err := s.Store.CatalogRepoURLs(ctx)
 	if err != nil {
@@ -387,6 +392,65 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	return row, err == nil && created, err
 }
 
+// saveTimeout bounds one write of record_servers. It has its own deadline: the
+// push may have used up the one of the call, and the write after it decides
+// whether a retry knows its own record.
+const saveTimeout = 10 * time.Second
+
+// mine is what the row cur says about the ArgoCD records of its onboarding.
+func (s *Service) mine(ctx context.Context, cur store.Cluster) *clusterlogin.Mine {
+	return &clusterlogin.Mine{Servers: cur.RecordServers, Save: func(servers []string) error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
+		defer cancel()
+		return s.Store.SetRecordServers(ctx, cur.Name, servers)
+	}}
+}
+
+// recordErr maps an error of CheckNew or PushNew.
+func recordErr(err error) error {
+	switch {
+	case errors.Is(err, clusterlogin.ErrSave):
+		return err
+	case errors.Is(err, clusterlogin.ErrServerTaken), errors.Is(err, clusterlogin.ErrNameTaken):
+		return fail(http.StatusConflict, "%v", err)
+	}
+	return fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
+}
+
+// checkRecords refuses, with 409, an onboarding that would touch an ArgoCD
+// record it did not make. It asks ArgoCD only when step 0 is about to start
+// an attempt; step 0 decides every other case by itself. The caller holds the
+// cluster lock.
+func (s *Service) checkRecords(ctx context.Context, want store.Cluster, inst store.ArgoCDInstance) error {
+	cur, err := s.Store.GetCluster(ctx, want.Name)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	starts := err != nil || cur.State == store.ClusterOffboarded ||
+		(cur.State == store.ClusterOnboarding && cur.Origin == store.OriginOnboarded && cur.ArgoCDInstance == want.ArgoCDInstance)
+	if !starts || inst.Status != "active" {
+		return nil
+	}
+	resolved, err := s.Registry.Get(ctx, want.ArgoCDInstance)
+	if err != nil {
+		return fail(http.StatusUnprocessableEntity, "%v", err)
+	}
+	if err := clusterlogin.CheckNew(ctx, s.NewArgoCD(resolved), want.Name, want.Endpoint.Server, s.mine(ctx, cur)); err != nil {
+		return recordErr(err)
+	}
+	return nil
+}
+
+// LabelManagedBy with the value ManagedBy is on every ArgoCD object that
+// runtime-manager makes, except the cluster record.
+const (
+	LabelManagedBy = "runtime-manager.io/managed-by"
+	ManagedBy      = "runtime-manager"
+)
+
+// ManagedByUs reports whether an ArgoCD object carries runtime-manager's label.
+func ManagedByUs(o api.ObjectMeta) bool { return o.Labels[LabelManagedBy] == ManagedBy }
+
 // Project is the AppProject of a cluster: this cluster is the only
 // destination and the catalog repos are the only sources.
 func Project(cluster string, repos []string) api.AppProject {
@@ -394,7 +458,7 @@ func Project(cluster string, repos []string) api.AppProject {
 		repos = []string{}
 	}
 	return api.AppProject{
-		Metadata: api.ObjectMeta{Name: ProjectName(cluster), Labels: map[string]string{"runtime-manager.io/managed-by": "runtime-manager"}},
+		Metadata: api.ObjectMeta{Name: ProjectName(cluster), Labels: map[string]string{LabelManagedBy: ManagedBy}},
 		Spec: api.AppProjectSpec{
 			Description:              "Addons of cluster " + cluster + ", managed by runtime-manager",
 			SourceRepos:              repos,

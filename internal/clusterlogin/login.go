@@ -47,8 +47,24 @@ type Result struct {
 	Kubeconfig []byte
 }
 
+// StrategyExternal is the auth strategy of an adopted cluster: whoever made
+// its ArgoCD record owns the login. It is never in Deps.Strategies. It is only
+// a name to show: CheckOwner decides by the origin.
+const StrategyExternal = "external"
+
+// CheckOwner refuses, with a 409 *Error, every read or change of the login of
+// an adopted cluster, and every write of its ArgoCD record: both belong to
+// whoever made the record. Each path that ends in such a write calls it, at
+// its start and again where the write happens (Login, Rotate and Push).
+func CheckOwner(cl store.Cluster) error {
+	if cl.Origin == store.OriginAdopted {
+		return fail(http.StatusConflict, "cluster %s is adopted: its ArgoCD login belongs to the record's owner", cl.Name)
+	}
+	return nil
+}
+
 // Error is a login failure with its HTTP status: 422 for bad or missing
-// input, 502 when the cluster failed.
+// input, 409 for an adopted cluster, 502 when the cluster failed.
 type Error struct {
 	Status int
 	Msg    string
@@ -60,14 +76,23 @@ func fail(status int, format string, a ...any) *Error {
 	return &Error{Status: status, Msg: fmt.Sprintf(format, a...)}
 }
 
+// strategy looks up an auth strategy by name.
+func (d Deps) strategy(name string) (adapter.ClusterAuthStrategy, error) {
+	st, ok := d.Strategies[name]
+	if !ok {
+		return nil, fail(http.StatusUnprocessableEntity, "auth strategy %q is not available", name)
+	}
+	return st, nil
+}
+
 // ValidateConfig checks an auth config before it is stored: it must be a
 // JSON object (or empty or null), and a strategy that implements
 // adapter.ConfigValidator must accept it. The error is a 422 and names no
 // value from the config.
 func (d Deps) ValidateConfig(strategy string, config json.RawMessage) error {
-	st, ok := d.Strategies[strategy]
-	if !ok {
-		return fail(http.StatusUnprocessableEntity, "auth strategy %q is not available", strategy)
+	st, err := d.strategy(strategy)
+	if err != nil {
+		return err
 	}
 	if err := adapter.DecodeConfig(config, &map[string]json.RawMessage{}); err != nil {
 		return fail(http.StatusUnprocessableEntity, "auth.config must be a JSON object")
@@ -99,9 +124,12 @@ type prepared struct {
 }
 
 func (d Deps) prepare(ctx context.Context, cl store.Cluster, ep adapter.Endpoint, in Input) (prepared, error) {
-	strategy, ok := d.Strategies[cl.AuthStrategy]
-	if !ok {
-		return prepared{}, fail(http.StatusUnprocessableEntity, "auth strategy %q is not available", cl.AuthStrategy)
+	if err := CheckOwner(cl); err != nil {
+		return prepared{}, err
+	}
+	strategy, err := d.strategy(cl.AuthStrategy)
+	if err != nil {
+		return prepared{}, err
 	}
 	ca, err := d.ca(ctx, ep)
 	if err != nil {

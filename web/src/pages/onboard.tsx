@@ -1,9 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, X } from 'lucide-react'
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { api } from '@/api/client'
 import type { components } from '@/api/schema'
+import {
+  ClusterFields,
+  EMPTY_META,
+  Field,
+  metaRequest,
+  text,
+  type ClusterMeta,
+} from '@/components/cluster-fields'
 import { NativeSelect } from '@/components/native-select'
 import { Problem } from '@/components/problem'
 import { Button } from '@/components/ui/button'
@@ -24,39 +31,12 @@ const NAME_PATTERN = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/
 const BUILTIN = 'builtin'
 const STRATEGIES = ['serviceaccount-token', 'provided-token'] as const
 type Strategy = (typeof STRATEGIES)[number]
-type Label = { key: string; value: string }
-
-function Field({
-  label,
-  hint,
-  children,
-}: {
-  label: string
-  hint?: ReactNode
-  children: (id: string) => ReactNode
-}) {
-  const id = useId()
-  return (
-    <div className="flex flex-col gap-1.5">
-      <label htmlFor={id} className="text-sm font-medium">
-        {label}
-      </label>
-      {children(id)}
-      {hint && <p className="text-muted-foreground text-xs">{hint}</p>}
-    </div>
-  )
-}
-
-// text returns a trimmed value, or undefined when it is empty.
-const text = (v: string) => (v.trim() === '' ? undefined : v.trim())
 
 function buildRequest(f: {
   name: string
   inventory: string
   argocd: string
-  env: string
-  provider: string
-  labels: Label[]
+  meta: ClusterMeta
   server: string
   caRef: string
   serverName: string
@@ -98,12 +78,7 @@ function buildRequest(f: {
   // With an inventory, env, provider, labels and endpoint come from it.
   // Sending them is a 400.
   if (f.inventory === BUILTIN) {
-    if (text(f.env)) req.env = text(f.env)
-    if (text(f.provider)) req.provider = text(f.provider)
-    const labels = Object.fromEntries(
-      f.labels.filter((l) => l.key.trim() !== '').map((l) => [l.key.trim(), l.value.trim()]),
-    )
-    if (Object.keys(labels).length > 0) req.labels = labels
+    Object.assign(req, metaRequest(f.meta))
     req.argocd_endpoint = {
       server: f.server.trim(),
       ...(text(f.caRef) ? { ca_ref: text(f.caRef) } : {}),
@@ -128,9 +103,7 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
   const [name, setName] = useState('')
   const [inventory, setInventory] = useState<string | null>(null)
   const [argocd, setArgocd] = useState(instances.length === 1 ? (instances[0] ?? '') : '')
-  const [env, setEnv] = useState('')
-  const [provider, setProvider] = useState('')
-  const [labels, setLabels] = useState<Label[]>([])
+  const [meta, setMeta] = useState(EMPTY_META)
   const [server, setServer] = useState('')
   const [caRef, setCaRef] = useState('')
   const [serverName, setServerName] = useState('')
@@ -167,9 +140,7 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
         name,
         inventory: chosen,
         argocd,
-        env,
-        provider,
-        labels,
+        meta,
         server,
         caRef,
         serverName,
@@ -184,9 +155,6 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
       }),
     )
   }
-
-  const setLabel = (i: number, patch: Partial<Label>) =>
-    setLabels((ls) => ls.map((l, n) => (n === i ? { ...l, ...patch } : l)))
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
@@ -239,55 +207,7 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
 
       {chosen === BUILTIN && (
         <>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Environment">
-              {(id) => <Input id={id} value={env} onChange={(e) => setEnv(e.target.value)} />}
-            </Field>
-            <Field label="Provider">
-              {(id) => (
-                <Input id={id} value={provider} onChange={(e) => setProvider(e.target.value)} />
-              )}
-            </Field>
-          </div>
-          <fieldset className="flex flex-col gap-2">
-            <legend className="text-sm font-medium">Labels</legend>
-            {labels.map((l, i) => (
-              <div key={i} className="flex items-center gap-2">
-                <Input
-                  aria-label={`Label key ${i + 1}`}
-                  placeholder="key"
-                  value={l.key}
-                  onChange={(e) => setLabel(i, { key: e.target.value })}
-                  className="font-mono"
-                />
-                <Input
-                  aria-label={`Label value ${i + 1}`}
-                  placeholder="value"
-                  value={l.value}
-                  onChange={(e) => setLabel(i, { value: e.target.value })}
-                  className="font-mono"
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={`Remove label ${i + 1}`}
-                  onClick={() => setLabels((ls) => ls.filter((_, n) => n !== i))}
-                >
-                  <X aria-hidden="true" />
-                </Button>
-              </div>
-            ))}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="self-start"
-              onClick={() => setLabels((ls) => [...ls, { key: '', value: '' }])}
-            >
-              <Plus aria-hidden="true" /> Add label
-            </Button>
-          </fieldset>
+          <ClusterFields value={meta} onChange={setMeta} />
           <Field label="API server URL">
             {(id) => (
               <Input

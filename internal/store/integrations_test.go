@@ -161,7 +161,7 @@ func TestEventTriggers(t *testing.T) {
 			return err
 		})
 		mustTx(t, s, func(tx *store.Tx) error { _, err := tx.SetClusterState("c1", store.ClusterReady); return err })
-		data := oneEvent(t, s, "cluster.onboarded", "cluster", "c1", "name", "env", "state", "path")
+		data := oneEvent(t, s, "cluster.onboarded", "cluster", "c1", "name", "env", "state", "origin", "path")
 		if data["env"] != "prod" || data["state"] != "READY" || data["path"] != "/v1/clusters/c1" {
 			t.Errorf("data = %v", data)
 		}
@@ -172,7 +172,7 @@ func TestEventTriggers(t *testing.T) {
 		seedLifecycleCluster(t, s, "c1")
 		mustTx(t, s, func(tx *store.Tx) error { _, err := tx.SetClusterState("c1", store.ClusterOffboarding); return err })
 		mustTx(t, s, func(tx *store.Tx) error { _, err := tx.SetClusterState("c1", store.ClusterOffboarded); return err })
-		oneEvent(t, s, "cluster.offboarded", "cluster", "c1", "name", "env", "state", "path")
+		oneEvent(t, s, "cluster.offboarded", "cluster", "c1", "name", "env", "state", "origin", "path")
 		if n := len(eventsOf(t, s, "cluster.onboarded")); n != 0 {
 			t.Errorf("onboarded events = %d", n)
 		}
@@ -185,7 +185,7 @@ func TestEventTriggers(t *testing.T) {
 		if err := s.SetInventoryFlags(ctx, "c1", true, ""); err != nil {
 			t.Fatal(err)
 		}
-		data := oneEvent(t, s, "cluster.inventory_missing", "cluster", "c1", "name", "inventory", "path")
+		data := oneEvent(t, s, "cluster.inventory_missing", "cluster", "c1", "name", "inventory", "origin", "path")
 		if data["inventory"] != "inv1" {
 			t.Errorf("data = %v", data)
 		}

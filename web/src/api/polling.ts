@@ -12,8 +12,9 @@ export function useHidden(): boolean {
   return useSyncExternalStore(subscribe, () => document.hidden)
 }
 
-// usePollInterval is the refetch interval for lists: 10 s, and off while the
-// page is hidden. It comes back by itself when the page is shown again.
-export function usePollInterval(): number | false {
-  return useHidden() ? false : POLL_MS
+// usePollInterval is the refetch interval for lists: ms (10 s by default), and
+// off while the page is hidden. It comes back by itself when the page is shown
+// again.
+export function usePollInterval(ms: number = POLL_MS): number | false {
+  return useHidden() ? false : ms
 }

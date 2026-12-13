@@ -23,5 +23,7 @@ Why each part is needed:
 - `projects` on `addons-*`: each cluster gets its own AppProject, `addons-<cluster>`.
 - `applications` in `addons-*`: each addon is an Application in its cluster's project.
 
+[Adopting a cluster](../concepts/clusters.md#adopt-a-cluster-argocd-already-has) needs no more than this policy. It reads the cluster records (`clusters, get`), reads and writes the project `addons-<cluster>`, and writes the Applications in it. It never writes a cluster record. So for a token that is used only to adopt, `clusters, get` is enough: `create`, `update` and `delete` on `clusters` are for onboarding.
+
 A token without `clusters, get` does not get an error from the list call. ArgoCD returns an empty list, so runtime-manager sees every cluster as missing.
 

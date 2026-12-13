@@ -17,13 +17,17 @@ A sink name is a DNS label and is used once; `builtin`, `inline` and `api` are r
 | Type | Subject | When |
 |---|---|---|
 | `operation.waiting_approval`, `.running`, `.succeeded`, `.failed`, `.superseded`, `.cancelled` | `operation`, the id | an Operation is created or changes state. A rejected change is `operation.failed` with "rejected by ..." in `message`. |
-| `cluster.onboarded` | `cluster`, the name | a cluster goes from `ONBOARDING` to `READY` |
-| `cluster.offboarded` | `cluster`, the name | a cluster becomes `OFFBOARDED` |
+| `cluster.onboarded` | `cluster`, the name | an onboarded cluster goes from `ONBOARDING` to `READY` |
+| `cluster.offboarded` | `cluster`, the name | an onboarded cluster becomes `OFFBOARDED` |
+| `cluster.adopted` | `cluster`, the name | an [adopted](clusters.md#adopt-a-cluster-argocd-already-has) cluster goes from `ONBOARDING` to `READY` |
+| `cluster.released` | `cluster`, the name | an adopted cluster becomes `OFFBOARDED` (a [release](clusters.md#release-a-cluster)). It can come with no `cluster.adopted` before it, when the adopt did not finish. |
 | `cluster.inventory_missing` | `cluster`, the name | its inventory no longer lists the cluster |
 | `instance.health_changed` | `instance`, `<cluster>/<instance>` | the health of an instance changes |
 | `breaker.tripped`, `breaker.reset` | `argocd_instance`, the name | the delete breaker of an ArgoCD instance trips or is reset |
 | `orphan.found` | `orphan`, `<argocd>/<project>/<app>` | a new orphan Application is found |
 | `catalog.synced`, `catalog.sync_failed` | `catalog_source`, the name | a catalog sync changed rows, or its error changed |
+
+Every `cluster.` event has `origin` in `data`: `onboarded` or `adopted`. Use it to tell the 2 kinds of cluster apart, for example in a sink that has `types: [cluster.]`.
 
 ## The webhook
 

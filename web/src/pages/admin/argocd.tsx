@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useId, useState } from 'react'
+import { Link } from 'react-router'
 import { api } from '@/api/client'
 import { useCursorList } from '@/api/cursor-list'
 import type { components } from '@/api/schema'
@@ -194,17 +195,28 @@ export default function ArgoCD() {
     columns.push({
       id: 'actions',
       header: 'Actions',
-      cell: (i) =>
-        i.delete_breaker_tripped_at ? (
-          <Button
-            variant="outline"
-            size="sm"
-            aria-label={`Reset breaker for ${i.name}`}
-            onClick={() => setReset(i.name ?? '')}
-          >
-            Reset breaker
+      cell: (i) => (
+        <span className="flex flex-wrap gap-2">
+          <Button asChild variant="outline" size="sm">
+            <Link
+              to={`/admin/adopt?instance=${encodeURIComponent(i.name ?? '')}`}
+              aria-label={`Adopt clusters of ${i.name}`}
+            >
+              Adopt clusters
+            </Link>
           </Button>
-        ) : null,
+          {i.delete_breaker_tripped_at && (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={`Reset breaker for ${i.name}`}
+              onClick={() => setReset(i.name ?? '')}
+            >
+              Reset breaker
+            </Button>
+          )}
+        </span>
+      ),
     })
   }
 

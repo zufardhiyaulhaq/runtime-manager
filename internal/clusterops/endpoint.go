@@ -12,7 +12,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // EndpointRequest is PATCH /v1/clusters/{c}/argocd-endpoint. Each field named
@@ -154,7 +153,7 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, cl store.Cluste
 	if err != nil {
 		return cl, op, failOp(http.StatusUnprocessableEntity, err.Error())
 	}
-	stale, err := clusterlogin.Push(ctx, s.NewArgoCD(inst), api.Cluster{Name: cl.Name, Server: next.Server, Config: res.Config})
+	stale, err := clusterlogin.Push(ctx, s.NewArgoCD(inst), cl, next.Server, res.Config)
 	switch {
 	case errors.Is(err, clusterlogin.ErrServerTaken):
 		return cl, op, failOp(http.StatusConflict, err.Error())

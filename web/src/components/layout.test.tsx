@@ -36,6 +36,10 @@ describe('Layout', () => {
       '/admin/addons',
     )
     expect(within(nav).getByRole('link', { name: 'ArgoCD' })).toBeInTheDocument()
+    expect(within(nav).getByRole('link', { name: 'Adopt clusters' })).toHaveAttribute(
+      'href',
+      '/admin/adopt',
+    )
     expect(within(nav).getByRole('link', { name: 'Sources' })).toBeInTheDocument()
   })
 

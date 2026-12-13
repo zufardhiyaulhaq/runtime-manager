@@ -21,7 +21,7 @@
 
 4. [Verify the image](setup/install.md#verify-the-image) if you want to check the release.
 
-To roll back the chart, use `helm rollback`. A new version may have changed the database, so restore the backup if the old version does not start.
+To roll back the chart, use `helm rollback`. A new version may have changed the database, so restore the backup if the old version does not start. Read the [notes on older builds](#changes-of-milestone-m7-adopt-clusters) before you roll back from a build that has adopted clusters.
 
 ## 0.1.0 (first release)
 
@@ -31,6 +31,20 @@ Known limits:
 
 - Roles are global (`viewer`, `operator`, `admin`). There is no scope per team or per cluster.
 - Traces are the only OpenTelemetry signal.
+
+## Changes of milestone M7 (adopt clusters)
+
+No version has this yet. Read it if you run a build from `main` before 0.1.0.
+
+- **Migration `0006_cluster_origin.sql`** runs at start. It adds `origin` to every cluster (`onboarded` for the ones you have) and a list of servers for onboardings that are not finished. It also replaces the function that writes the cluster events. It only moves forward.
+- **Onboarding never takes over a record it did not make.** Before, an onboard call replaced the login in an ArgoCD record with the same name and server. Now it answers `409` and names `:adopt`, and nothing is stored. To use runtime-manager on such a cluster, [adopt it](concepts/clusters.md#adopt-a-cluster-argocd-already-has). A script that relied on the old behavior must change.
+- **Event data has `origin`.** Every `cluster.` event now has `origin` in `data` (`onboarded` or `adopted`). A sink that reads `data` with a strict schema must allow the new field. Two new types are added: `cluster.adopted` and `cluster.released` (see [Events](concepts/events.md)).
+- **Older builds can delete an ArgoCD record.** A build from before M7 does not know adopted clusters. When it runs the release of an adopted cluster, it deletes the ArgoCD record. During a rolling upgrade an old replica can be the leader for a while, and after a rollback it can be the leader again. So:
+  - Adopt nothing until every replica runs the new build.
+  - Do not run an older build against a database that has adopted clusters.
+  - Before a rollback, check that no adopted cluster is `OFFBOARDING`. While the old build runs, adopt and release nothing.
+- A cluster that was stuck in `ONBOARDING` before the upgrade is not in the unmanaged list. Send its onboard call once more. The call finishes the onboarding, or it finds that the record in ArgoCD is not from runtime-manager, and then the list shows that record.
+- `GET /v1/clusters` has an `origin` filter, and a cluster has an `origin` field.
 
 ## Releasing (for maintainers)
 

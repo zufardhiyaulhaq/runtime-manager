@@ -204,6 +204,8 @@ func TestRefreshClearsOwnError(t *testing.T) {
 
 func TestRefreshSkipsWhenLocked(t *testing.T) {
 	e := newEnv(t, config.Reconcile{CredentialRefresh: 50 * time.Millisecond})
+	cc := &countingCreds{CredentialStore: e.creds}
+	e.deps.Login.Creds = cc
 	e.refreshCluster(true)
 	e.start()
 	e.storedHash()
@@ -217,13 +219,18 @@ func TestRefreshSkipsWhenLocked(t *testing.T) {
 			unlock()
 		}
 	}()
-	// Let a pass in flight finish, then change the bytes.
-	time.Sleep(300 * time.Millisecond)
-	before := e.checkedAt()
 	if err := e.creds.Put(bg, caRef, []byte("ca-two")); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(700 * time.Millisecond) // several passes, each one due
+	// A pass that finds the old bytes marks the check without the lock, and
+	// that is right. So read the time only after such a pass is over. Passes
+	// run one after another and each reads 2 refs, the CA first: the second
+	// read from here on is of a later pass, which finds the new bytes.
+	reads := cc.gets.Load()
+	waitFor(t, 5*time.Second, "a pass that sees the new CA", func() bool { return cc.gets.Load() >= reads+2 })
+	before := e.checkedAt()
+	reads = cc.gets.Load()
+	waitFor(t, 10*time.Second, "3 more passes while locked", func() bool { return cc.gets.Load() >= reads+8 })
 	if n := e.argo.Calls(postPath); n != 0 {
 		t.Errorf("POST %d times while locked", n)
 	}
@@ -236,6 +243,41 @@ func TestRefreshSkipsWhenLocked(t *testing.T) {
 	unlock()
 	released = true
 	waitFor(t, 5*time.Second, "new CA in ArgoCD", func() bool { return e.caAtArgoCD() == "ca-two" })
+}
+
+// The login of an adopted cluster belongs to the owner of its record: its refs
+// are not even read. The strategy of the row does not matter.
+func TestRefreshSkipsAdopted(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: time.Millisecond})
+	cc := &countingCreds{CredentialStore: e.creds}
+	e.deps.Login.Creds = cc
+	e.refreshCluster(true)
+	storetest.Exec(t, e.store, `UPDATE clusters SET origin = 'adopted', refs_hash = 'of-old-bytes' WHERE name = 'c1'`)
+	e.argo.PutCluster(api.Cluster{Name: "c1", Server: "https://10.0.0.10:6443", Config: api.ClusterConfig{BearerToken: "owner"}})
+	m := reconcile.New(e.deps)
+	client := e.deps.NewArgoCD(adapter.ArgoCDInstance{Name: "a1", URL: e.argo.URL(), Token: "argo-token"})
+	cl, err := e.store.GetCluster(bg, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Refresh(bg, client, cl); err != nil {
+		t.Fatal(err)
+	}
+	if n := cc.gets.Load(); n != 0 {
+		t.Errorf("%d refs read, want none", n)
+	}
+	// The pass read the row before the name got its new life: the row that
+	// counts is the one under the lock.
+	cl.Origin = store.OriginOnboarded
+	if err := m.Refresh(bg, client, cl); err != nil {
+		t.Fatal(err)
+	}
+	if calls := e.argo.ClusterCalls(); len(calls) != 0 {
+		t.Errorf("calls = %v, want none", calls)
+	}
+	if got, _ := e.store.GetCluster(bg, "c1"); got.RefsHash != "of-old-bytes" || got.RefsCheckedAt != nil || got.LastError != "" {
+		t.Errorf("the refresh wrote the row: hash %q, checked %v, error %q", got.RefsHash, got.RefsCheckedAt, got.LastError)
+	}
 }
 
 func TestRefreshKeepsLeftoverError(t *testing.T) {

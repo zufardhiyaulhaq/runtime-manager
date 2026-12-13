@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,13 @@ const (
 	ClusterReady       = "READY"
 	ClusterOffboarding = "OFFBOARDING"
 	ClusterOffboarded  = "OFFBOARDED"
+)
+
+// Cluster origins. An onboarded cluster has an ArgoCD record that
+// runtime-manager made. An adopted cluster had its record before.
+const (
+	OriginOnboarded = "onboarded"
+	OriginAdopted   = "adopted"
 )
 
 // Cluster is an onboarded (or onboarding) cluster. Auth and access config are
@@ -35,22 +43,35 @@ type Cluster struct {
 	InventorySource  string            `db:"inventory_source" json:"inventory"`
 	InventoryMissing bool              `db:"inventory_missing" json:"inventory_missing"`
 	InventoryNote    string            `db:"inventory_note" json:"inventory_note"`
-	State            string            `db:"state" json:"state"`
-	K8sVersion       string            `db:"k8s_version" json:"k8s_version"`
-	K8sCheckedAt     *time.Time        `db:"k8s_version_checked_at" json:"-"`
-	RefsHash         string            `db:"refs_hash" json:"-"`
-	RefsCheckedAt    *time.Time        `db:"refs_checked_at" json:"-"`
-	LastError        string            `db:"last_error" json:"last_error"`
-	RV               int64             `db:"rv" json:"-"`
-	CreatedAt        time.Time         `db:"created_at" json:"created_at"`
-	UpdatedAt        time.Time         `db:"updated_at" json:"updated_at"`
+	Origin           string            `db:"origin" json:"origin"`
+	// RecordServers are the servers (no trailing '/') at which an onboarding
+	// that is not finished made, or may have made, an ArgoCD record. Only a
+	// record at one of them is ours to replace or delete. It is internal and
+	// empty in every state but ONBOARDING.
+	RecordServers []string   `db:"record_servers" json:"-"`
+	State         string     `db:"state" json:"state"`
+	K8sVersion    string     `db:"k8s_version" json:"k8s_version"`
+	K8sCheckedAt  *time.Time `db:"k8s_version_checked_at" json:"-"`
+	RefsHash      string     `db:"refs_hash" json:"-"`
+	RefsCheckedAt *time.Time `db:"refs_checked_at" json:"-"`
+	LastError     string     `db:"last_error" json:"last_error"`
+	RV            int64      `db:"rv" json:"-"`
+	CreatedAt     time.Time  `db:"created_at" json:"created_at"`
+	UpdatedAt     time.Time  `db:"updated_at" json:"updated_at"`
 }
 
-const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, inventory_missing, inventory_note, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, rv, created_at, updated_at`
+const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, inventory_missing, inventory_note, origin, record_servers, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, rv, created_at, updated_at`
 
 // Info converts the row into what adapters see.
 func (c Cluster) Info() adapter.ClusterInfo {
 	return adapter.ClusterInfo{Name: c.Name, Env: c.Env, Provider: c.Provider, Labels: c.Labels, Endpoint: c.Endpoint, AuthConfig: c.AuthConfig, AccessConfig: c.AccessConfig}
+}
+
+// MadeNoRecord reports whether c is an onboarding that is not finished and
+// certainly made no ArgoCD record. Such a row owns nothing in ArgoCD, so an
+// adopt may take its name.
+func (c Cluster) MadeNoRecord() bool {
+	return c.State == ClusterOnboarding && c.Origin == OriginOnboarded && len(c.RecordServers) == 0
 }
 
 func (c *Cluster) defaults() {
@@ -69,6 +90,9 @@ func (c *Cluster) defaults() {
 	if c.InventorySource == "" {
 		c.InventorySource = "builtin"
 	}
+	if c.Origin == "" {
+		c.Origin = OriginOnboarded
+	}
 	if c.State == "" {
 		c.State = ClusterOnboarding
 	}
@@ -77,24 +101,44 @@ func (c *Cluster) defaults() {
 // UpsertCluster inserts the cluster or replaces its spec fields (state kept
 // from c). It locks the row for the rest of the transaction. It clears
 // inventory_missing and inventory_note: they describe what an inventory said
-// about the spec this call replaces.
+// about the spec this call replaces. A row that was OFFBOARDED starts a new
+// life: record_servers of the old one is emptied, any other row keeps it.
 func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 	c.defaults()
-	rows, err := t.tx.Query(t.ctx, `INSERT INTO clusters (name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, state)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	rows, err := t.tx.Query(t.ctx, `INSERT INTO clusters (name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, origin, state)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (name) DO UPDATE SET env = EXCLUDED.env, provider = EXCLUDED.provider, labels = EXCLUDED.labels,
 			argocd_instance = EXCLUDED.argocd_instance, argocd_endpoint = EXCLUDED.argocd_endpoint, auth_strategy = EXCLUDED.auth_strategy,
 			auth_config = EXCLUDED.auth_config, access_provider = EXCLUDED.access_provider, access_config = EXCLUDED.access_config,
 			inventory_source = EXCLUDED.inventory_source, inventory_missing = false, inventory_note = '',
-			state = EXCLUDED.state, rv = clusters.rv + 1, updated_at = now()
+			origin = EXCLUDED.origin, state = EXCLUDED.state,
+			record_servers = CASE WHEN clusters.state = 'OFFBOARDED' THEN '{}' ELSE clusters.record_servers END, rv = clusters.rv + 1, updated_at = now()
 		RETURNING `+clusterCols,
-		c.Name, c.Env, c.Provider, c.Labels, c.ArgoCDInstance, c.Endpoint, c.AuthStrategy, string(c.AuthConfig), c.AccessProvider, string(c.AccessConfig), c.InventorySource, c.State)
+		c.Name, c.Env, c.Provider, c.Labels, c.ArgoCDInstance, c.Endpoint, c.AuthStrategy, string(c.AuthConfig), c.AccessProvider, string(c.AccessConfig), c.InventorySource, c.Origin, c.State)
 	return one[Cluster](rows, err)
 }
 
-// SetClusterState changes a cluster's state.
+// SetRecordServers replaces record_servers of a cluster whose onboarding is
+// not finished. Any other cluster is an error: the caller must then not write
+// to ArgoCD. It does not bump rv: nothing a caller sees changed.
+func (s *Store) SetRecordServers(ctx context.Context, name string, servers []string) error {
+	if servers == nil {
+		servers = []string{}
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state = 'ONBOARDING' AND origin = 'onboarded'`, name, servers)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("store: cluster %s is not being onboarded", name)
+	}
+	return nil
+}
+
+// SetClusterState changes a cluster's state. READY ends an onboarding, so it
+// clears record_servers.
 func (t *Tx) SetClusterState(name, state string) (Cluster, error) {
-	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET state = $2, rv = rv + 1, updated_at = now() WHERE name = $1 RETURNING `+clusterCols, name, state)
+	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET state = $2, record_servers = CASE WHEN $2 = 'READY' THEN '{}' ELSE record_servers END, rv = rv + 1, updated_at = now() WHERE name = $1 RETURNING `+clusterCols, name, state)
 	return one[Cluster](rows, err)
 }
 
@@ -163,13 +207,18 @@ func (s *Store) GetCluster(ctx context.Context, name string) (Cluster, error) {
 	return one[Cluster](rows, err)
 }
 
+// ClusterFilter narrows ListClusters. An empty field matches every cluster.
+type ClusterFilter struct {
+	Origin string
+}
+
 // ListClusters lists clusters by name.
-func (s *Store) ListClusters(ctx context.Context, p Page) ([]Cluster, string, error) {
+func (s *Store) ListClusters(ctx context.Context, f ClusterFilter, p Page) ([]Cluster, string, error) {
 	after, err := p.after()
 	if err != nil {
 		return nil, "", err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+clusterCols+` FROM clusters WHERE name > $1 ORDER BY name LIMIT $2`, after, p.limit()+1)
+	rows, err := s.pool.Query(ctx, `SELECT `+clusterCols+` FROM clusters WHERE name > $1 AND ($3 = '' OR origin = $3) ORDER BY name LIMIT $2`, after, p.limit()+1, f.Origin)
 	if err != nil {
 		return nil, "", err
 	}

@@ -119,14 +119,17 @@ const MODES: { value: Mode; text: string }[] = [
   },
 ]
 
+// OffboardDialog offboards an onboarded cluster, or releases an adopted one.
 export function OffboardDialog({
   cluster,
+  adopted,
   etag,
   open,
   onOpenChange,
-}: Dialog & { cluster: string; etag: string }) {
+}: Dialog & { cluster: string; adopted: boolean; etag: string }) {
   // The parent passes the ETag it saw when the dialog opened.
   const navigate = useNavigate()
+  const title = adopted ? 'Release cluster' : 'Offboard cluster'
   const [mode, setMode] = useState<Mode>('orphan')
   const name = useId()
   const mutation = useMutation({
@@ -142,9 +145,19 @@ export function OffboardDialog({
     <ConfirmDialog
       open={open}
       onOpenChange={onOpenChange}
-      title="Offboard cluster"
-      description="This removes the cluster from runtime-manager. Namespaces always stay."
-      confirmLabel="Offboard cluster"
+      title={title}
+      description={
+        adopted ? (
+          <>
+            This removes the addons (see the mode) and the ArgoCD project{' '}
+            <span className="font-mono">addons-{cluster}</span> that runtime-manager made. The
+            ArgoCD cluster record and its login stay as they are. Namespaces always stay.
+          </>
+        ) : (
+          'This removes the cluster from runtime-manager. Namespaces always stay.'
+        )
+      }
+      confirmLabel={title}
       typeToConfirm={cluster}
       destructive
       pending={mutation.isPending}

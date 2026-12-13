@@ -1,5 +1,14 @@
 # Import and adopt
 
+This page is about addons. Adopting an addon instance is not the same as [adopting a cluster](clusters.md#adopt-a-cluster-argocd-already-has):
+
+| | What it takes over | Call |
+|---|---|---|
+| Adopt a cluster | A cluster that ArgoCD has already. runtime-manager then manages addons on it. It installs nothing and takes over no Application. | `POST /v1/clusters/{c}:adopt` |
+| Adopt an instance | One addon that another tool installed on a cluster that runtime-manager manages | `POST /v1/clusters/{c}/instances/{n}:adopt` |
+
+For a cluster that ArgoCD has, do both, in this order. First adopt the cluster. Then take over its charts one by one with the 2 steps below, when you choose to. Adopting the cluster does not touch the Applications that already run there.
+
 An addon that another tool installed can move to runtime-manager in 2 steps. Nothing on the cluster is deleted or created again.
 
 1. **Import** (admin): `POST /v1/clusters/{c}/instances/{n}:import` with `{addon, version, namespace, release_name, values}`. Describe what runs today: the version, the Helm release name the other tool used (the default is the instance name), and the same values. The row is `IMPORTED`. Import creates no Application and no Operation, and an `IMPORTED` row takes no other write until it is adopted.
