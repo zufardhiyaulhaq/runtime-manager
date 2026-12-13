@@ -87,8 +87,10 @@ func DecodeInput(material json.RawMessage, kubeconfig string) (clusterlogin.Inpu
 	return in, nil
 }
 
-// detachTimeout is the default Service.DetachTimeout: the calls to ArgoCD, and one
-// wait for the cluster row between them.
+// detachTimeout is the default Service.DetachTimeout: the calls to ArgoCD, and the
+// waits for the cluster row between them. A move to a new server saves the servers
+// of its records before and after the create, so it can wait for the row more than
+// once, about 90 seconds in all.
 const detachTimeout = 2*time.Minute + clusterlogin.RowTimeout
 
 // finishCtx returns a fresh context, bounded by s.RowTimeout, for the writes that
@@ -212,9 +214,13 @@ func loginErr(err error) error {
 	return err
 }
 
-// save stores the new login and the audit row, if the cluster did not change
-// since target read it. lastError replaces last_error; nil clears an error and
-// leaves a note. ArgoCD has the login already, so save has its own time.
+// save stores the new login and the audit row. lastError replaces last_error; nil
+// clears an error and leaves a note. ArgoCD has the login already, so save has its
+// own time, and it does not compare rv: an inventory re-read moves rv without the
+// cluster lock, and a 412 here would hide that ArgoCD has the new login. It writes
+// only the login, so what the inventory wrote stays. The state and the endpoint
+// change only under the lock. They are checked for the case that the lock was
+// lost with its connection.
 func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluster, authConfig json.RawMessage, hash string, lastError *string, action string) (store.Cluster, error) {
 	ctx, cancel := s.finishCtx(ctx)
 	defer cancel()
@@ -224,10 +230,10 @@ func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluste
 		if err != nil {
 			return err
 		}
-		if cur.RV != cl.RV {
-			return store.ErrConflict
+		if cur.State != store.ClusterReady || cur.Endpoint != cl.Endpoint {
+			return fail(http.StatusConflict, "ArgoCD has the new login, but cluster %s changed during the call and its row was not updated; read it again", cl.Name)
 		}
-		if out, err = tx.SetClusterLogin(cl.Name, cl.Endpoint, authConfig, hash); err != nil {
+		if out, err = tx.SetClusterLogin(cl.Name, cur.Endpoint, authConfig, hash); err != nil {
 			return err
 		}
 		if lastError != nil {

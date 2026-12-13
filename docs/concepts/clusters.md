@@ -337,7 +337,7 @@ ArgoCD can wait a long time for a cluster that drops packets. So after the first
 
 An `IMPORTED` instance is different. An adopt shows the error only on its Operation, and not in `last_error`. When runtime-manager turns auto-sync off for an instance that no adopt works on, the error is only in the log, and the next check tries again.
 
-While ArgoCD waits for such a cluster, a change of its address, a token rotation, a change of its login or an offboard can wait too, up to about 45 seconds. It then goes on and does not fail because of the wait. This is on purpose: no Application is written after an offboard or a move started. When a proxy or a load balancer is in front of runtime-manager, give it a longer read timeout, for example 240 seconds. If the proxy ends the call too early, read the cluster and its Operations before you send the call again: the change of an address or a login goes on without the caller.
+While ArgoCD waits for such a cluster, a change of its address, a token rotation, a change of its login or an offboard can wait too, up to about 45 seconds. A move to a new server can wait more than once, up to about 90 seconds. The call then goes on and does not fail because of the wait. This is on purpose: no Application is written after an offboard or a move started. When a proxy or a load balancer is in front of runtime-manager, give it a longer read timeout, for example 240 seconds. If the proxy ends the call too early, read the cluster and its Operations before you send the call again: the change of an address or a login goes on without the caller.
 
 An instance leaves `UNKNOWN` by itself when ArgoCD works again.
 

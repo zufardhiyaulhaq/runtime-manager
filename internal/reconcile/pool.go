@@ -31,7 +31,9 @@ func (m *Manager) clusterLimit() int {
 
 // pushSlots limits the cluster locks that one pass holds at the same time. Each
 // ArgoCD instance has its own, so a slow one does not hold up the pushes to
-// another. Only with more than maxAllPushes instances can they wait for each other.
+// another. They can wait for each other only with more than maxAllPushes instances,
+// and for a short time after instances were added: a pass that already runs keeps
+// the larger part that it got at its start.
 type pushSlots struct {
 	own chan struct{}
 	all chan struct{} // of the Manager, for every instance

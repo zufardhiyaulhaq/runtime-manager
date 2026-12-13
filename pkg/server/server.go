@@ -48,7 +48,8 @@ import (
 )
 
 // Run starts the API, the ops endpoints and the reconciler, and blocks until
-// ctx ends. Then it drains HTTP for up to 30 s and releases the leader lock.
+// ctx ends. Then it stops the reconciler, which also gives the leader lock back,
+// and lets running HTTP calls end for up to shutdownDrain.
 func Run(ctx context.Context, configPath string, opts ...Option) error {
 	var o options
 	for _, opt := range opts {
@@ -259,6 +260,9 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		rdeps.Sessions, rdeps.SessionIdle = st, cfg.Auth.OIDC.SessionIdleTimeout
 	}
 	mgr := reconcile.New(rdeps)
+	// The reconciler has its own context: it stops before the running calls end.
+	mctx, mcancel := context.WithCancel(rctx)
+	defer mcancel()
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	if lp != nil {
@@ -269,7 +273,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		go func() { defer wg.Done(); lp.provider.Run(rctx) }()
 	}
 	wg.Add(3)
-	go func() { defer wg.Done(); _ = mgr.Run(rctx) }()
+	go func() { defer wg.Done(); _ = mgr.Run(mctx) }()
 	go func() { defer wg.Done(); errs <- serve(apiSrv, apiL) }()
 	go func() { defer wg.Done(); errs <- serve(opsSrv, opsL) }()
 	log.Info("runtime-manager started", "api", apiL.Addr().String(), "ops", opsL.Addr().String())
@@ -279,7 +283,10 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	case <-ctx.Done():
 	case runErr = <-errs:
 	}
-	sctx, scancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// First the reconciler: it can hold the row of a cluster while ArgoCD works on
+	// an Application, and a running call can wait for that row.
+	mcancel()
+	sctx, scancel := context.WithTimeout(context.Background(), shutdownDrain)
 	defer scancel()
 	_ = apiSrv.Shutdown(sctx)
 	_ = opsSrv.Shutdown(sctx)
@@ -294,6 +301,11 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 // timeouts limit how long a client can hold a connection without a full
 // request.
 type timeouts struct{ header, read, idle time.Duration }
+
+// shutdownDrain is how long running calls have to end at the stop. A call that
+// already changed ArgoCD must still save the row, and can wait for it. The chart
+// gives the pod more time than this (terminationGracePeriodSeconds).
+const shutdownDrain = clusterlogin.RowTimeout + 15*time.Second
 
 // argoCDTimeout is how long a call to ArgoCD may take. The calls in which ArgoCD
 // can wait for a target cluster get argocd.TargetTimeout. Only the reconciler

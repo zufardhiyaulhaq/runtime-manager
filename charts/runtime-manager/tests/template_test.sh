@@ -84,6 +84,7 @@ has "container port http 8080" 'containerPort: 8080' "$deploy"
 has "container port ops 9090" 'containerPort: 9090' "$deploy"
 has "port 8080 is named http" '^ *- name: http$' "$deploy"
 has "port 9090 is named ops" '^ *- name: ops$' "$deploy"
+has "the pod has 90 s to stop" '^      terminationGracePeriodSeconds: 90$' "$deploy"
 live=$(block "$deploy" livenessProbe 4)
 has "liveness probe GET /healthz" 'path: /healthz' "$live"
 has "liveness probe on ops" 'port: ops' "$live"

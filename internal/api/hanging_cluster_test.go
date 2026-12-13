@@ -174,3 +174,87 @@ func TestEndpointRowLockedTooLong(t *testing.T) {
 		t.Errorf("operation = %s %q", op.State, op.Message)
 	}
 }
+
+// An inventory re-read can change the row while ArgoCD saves the new login. The
+// call goes on: the row gets the login that ArgoCD has, and keeps what the
+// inventory wrote.
+func TestInventoryWriteDuringPush(t *testing.T) {
+	for what, call := range map[string]func(h *harness, cur resp) resp{
+		"rotate": func(h *harness, cur resp) resp {
+			return h.do("POST", "/v1/clusters/c1:rotate-token", map[string]any{"access": map[string]any{"kubeconfig": "a3ViZWNvbmZpZw=="}}, "If-Match", etag(cur))
+		},
+		"login": func(h *harness, cur resp) resp {
+			return h.do("PUT", "/v1/clusters/c1/argocd-auth", map[string]any{"config": map[string]any{"user": "new"}, "material": map[string]any{"token": "new"}}, "If-Match", etag(cur))
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			h := newHarness(t)
+			if what == "rotate" {
+				h.seedArgoCD("a1")
+				if r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1")); r.Code != 201 {
+					t.Fatalf("onboard: %d %s", r.Code, r.Body)
+				}
+			} else {
+				endpointCluster(t, h, "c1")
+			}
+			cur := h.do("GET", "/v1/clusters/c1", nil)
+			before := h.argo.ClustersNamed("c1")[0].Config.BearerToken
+			entered, release := h.argo.HoldNextClusterCreate()
+			defer release()
+			out := make(chan resp, 1)
+			go func() { out <- call(h, cur) }()
+			<-entered
+			if err := h.store.InTx(context.Background(), func(tx *store.Tx) error {
+				_, err := tx.SetClusterInventoryData("c1", "staging", "p2", map[string]string{"from": "inventory"})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			release()
+			if r := <-out; r.Code != 200 {
+				t.Fatalf("%d %s", r.Code, r.Body)
+			}
+			if h.argo.ClustersNamed("c1")[0].Config.BearerToken == before {
+				t.Error("ArgoCD has the old token")
+			}
+			row := h.cluster("c1")
+			if row.Env != "staging" || row.Provider != "p2" || row.Labels["from"] != "inventory" {
+				t.Errorf("the inventory data is gone: %+v", row)
+			}
+			if what == "login" && !strings.Contains(string(row.AuthConfig), "new") {
+				t.Errorf("auth config = %s, want the new one", row.AuthConfig)
+			}
+			var n int
+			if err := h.store.Pool().QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE object_key = 'c1' AND action IN ('rotate-token', 'argocd-auth')`).Scan(&n); err != nil || n != 1 {
+				t.Errorf("audit rows = %d, %v", n, err)
+			}
+		})
+	}
+}
+
+// The lock was lost with its connection, and an offboard started during the push.
+// The login is not written over it.
+func TestSaveRefusesAClusterThatIsNotReady(t *testing.T) {
+	h := newHarness(t)
+	cur := endpointCluster(t, h, "c1")
+	entered, release := h.argo.HoldNextClusterCreate()
+	defer release()
+	out := make(chan resp, 1)
+	go func() {
+		out <- h.do("PUT", "/v1/clusters/c1/argocd-auth", map[string]any{"config": map[string]any{"user": "new"}, "material": map[string]any{"token": "new"}}, "If-Match", etag(cur))
+	}()
+	<-entered
+	if err := h.store.InTx(context.Background(), func(tx *store.Tx) error {
+		_, err := tx.SetClusterState("c1", store.ClusterOffboarding)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if r := <-out; r.Code != 409 || !strings.Contains(r.Body.String(), "ArgoCD has the new login") {
+		t.Errorf("%d %s", r.Code, r.Body)
+	}
+	if row := h.cluster("c1"); strings.Contains(string(row.AuthConfig), "new") {
+		t.Errorf("auth config = %s was written", row.AuthConfig)
+	}
+}

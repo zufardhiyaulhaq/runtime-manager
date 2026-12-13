@@ -19,3 +19,6 @@ func WithTimeouts(header, read, idle time.Duration) Option {
 
 // DefaultHTTPServer is the server of both listeners, with the limits Run uses.
 func DefaultHTTPServer() *http.Server { return newHTTPServer(http.NotFoundHandler(), defaultTimeouts) }
+
+// ShutdownDrain is how long running calls have at the stop.
+const ShutdownDrain = shutdownDrain
