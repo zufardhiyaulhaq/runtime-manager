@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -297,7 +298,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		}
 		// Again, with the write: the cluster lock does not stop a call for
 		// another name with the same server.
-		if err := checkServer(tx, want); err != nil {
+		if err := checkServer(tx, cur, want); err != nil {
 			return err
 		}
 		row, err = tx.UpsertCluster(want)
@@ -428,8 +429,13 @@ func recordErr(err error) error {
 }
 
 // checkServer refuses, with 409, the server of want when another live cluster
-// uses it.
-func checkServer(tx *store.Tx, want store.Cluster) error {
+// uses it. cur is the row now. A half-done onboarding that may have a record at
+// the server has the server already, so its retry always goes on.
+func checkServer(tx *store.Tx, cur, want store.Cluster) error {
+	if cur.State == store.ClusterOnboarding && cur.Origin == store.OriginOnboarded && cur.ArgoCDInstance == want.ArgoCDInstance &&
+		slices.Contains(cur.RecordServers, want.Endpoint.Server) {
+		return nil
+	}
 	err := tx.CheckServer(want.Name, want.ArgoCDInstance, want.Endpoint.Server)
 	var used *store.ServerUsedError
 	if errors.As(err, &used) {
@@ -453,7 +459,7 @@ func (s *Service) checkRecords(ctx context.Context, want store.Cluster, inst sto
 	if !starts || inst.Status != "active" {
 		return nil
 	}
-	if err := s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, want) }); err != nil {
+	if err := s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, cur, want) }); err != nil {
 		return err
 	}
 	resolved, err := s.Registry.Get(ctx, want.ArgoCDInstance)

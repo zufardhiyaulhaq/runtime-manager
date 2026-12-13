@@ -392,7 +392,59 @@ func rotate(t *testing.T, s adapter.ClusterAuthStrategy) (string, func(context.C
 	if err != nil {
 		t.Fatal(err)
 	}
-	return cfg.BearerToken, finish
+	return cfg.BearerToken, func(ctx context.Context) error {
+		kept, err := finish(ctx, false)
+		if len(kept) != 0 {
+			t.Errorf("kept = %v", kept)
+		}
+		return err
+	}
+}
+
+// With keep, finish deletes nothing and names the old Secrets of the cluster,
+// not the new one and not one of another cluster.
+func TestRotateFinishKeeps(t *testing.T) {
+	cs := fake.NewSimpleClientset(
+		saToken("old", "old-jwt", map[string]string{ManagedByLabel: ManagedByValue, TokenLabel: "argocd-manager"}),
+		saToken("of-c2", "c2-jwt", map[string]string{ManagedByLabel: ManagedByValue, TokenLabel: "argocd-manager", TokenClusterLabel: "c2"}))
+	tokenFiller(cs, 1)
+	_, finish, err := strategy(cs, time.Second).(adapter.TokenRotator).Rotate(ctx, input("c1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := finish(ctx, true)
+	if err != nil || !reflect.DeepEqual(kept, []string{"kube-system/old"}) {
+		t.Errorf("kept = %v, %v", kept, err)
+	}
+	if n := secretNames(t, cs); len(n) != 3 {
+		t.Errorf("secrets = %v, want all 3", n)
+	}
+}
+
+// Cleanup also removes what an offboarded cluster left on the API server, and
+// still nothing of any other cluster.
+func TestCleanupOfFormerClusters(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	tokenFiller(cs, 1)
+	s := strategy(cs, time.Second)
+	for _, c := range []string{"c1", "former", "c2"} {
+		login(t, s, adapter.ClusterInfo{Name: c})
+	}
+	in := input("c1")
+	in.FormerClusters = []string{"former"}
+	if err := s.(adapter.Cleaner).Cleanup(ctx, in); err == nil || !strings.Contains(err.Error(), "another login uses it") {
+		t.Errorf("cleanup = %v", err)
+	}
+	if n := secretNames(t, cs); !reflect.DeepEqual(n, secretsOf(t, cs, "c2")) {
+		t.Errorf("secrets = %v, want only the one of c2", n)
+	}
+	in = input("c2")
+	if err := s.(adapter.Cleaner).Cleanup(ctx, in); err != nil {
+		t.Error(err)
+	}
+	if sa, crb := account(t, cs); sa || crb {
+		t.Errorf("left: ServiceAccount %v, binding %v", sa, crb)
+	}
 }
 
 // TestRotateFinishKeepsOne: Rotate adds a labelled Secret and leaves the old

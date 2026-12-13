@@ -3,16 +3,22 @@ package api_test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/satoken"
+	argoapi "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // usedBy is the text of every 409 about a server that a live cluster uses.
@@ -143,38 +149,197 @@ func TestOnboardOneServerInParallel(t *testing.T) {
 	}
 }
 
-// A database from before this rule can hold 2 live clusters with one server.
-// Both go on working.
-func TestExistingSharedServerKeepsWorking(t *testing.T) {
-	h := twoInstances(t)
-	if err := h.creds.Put(t.Context(), "db://kubeconfigs/c1", []byte("admin-kubeconfig")); err != nil {
+// oldTokenName is a token Secret from a build before the cluster label. Each
+// cluster on that API server used it.
+const oldTokenName = "argocd-manager-token"
+
+// sharedPair is a database from before the rule: c1 on a1 and dup on a2 are
+// READY at argoServer, and both log in with one token Secret that has no
+// cluster label. It returns the ArgoCD of a2.
+func sharedPair(t *testing.T) (*harness, *argocdfake.Server) {
+	t.Helper()
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	argo2 := argocdfake.New("argo-token")
+	t.Cleanup(argo2.Close)
+	if r := h.do("POST", "/v1/argocd-instances", map[string]any{"name": "a2", "url": argo2.URL()}); r.Code != 201 {
+		t.Fatalf("create a2: %d %s", r.Code, r.Body)
+	}
+	if r := h.do("PUT", "/v1/argocd-instances/a2/credentials", map[string]any{"token": "argo-token"}); r.Code != 204 {
+		t.Fatalf("credentials of a2: %d %s", r.Code, r.Body)
+	}
+	old := foreignToken()
+	old.Labels = map[string]string{satoken.ManagedByLabel: satoken.ManagedByValue, satoken.TokenLabel: "argocd-manager"}
+	old.Data["token"] = []byte("old-jwt")
+	if _, err := h.kube.CoreV1().Secrets("kube-system").Create(t.Context(), old, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	body := onboardOn("c1", "a1", argoServer)
-	body["access"] = map[string]any{"kubeconfig_ref": "db://kubeconfigs/c1"}
-	if r := h.do("POST", "/v1/clusters", body); r.Code != 201 {
+	if err := h.creds.Put(t.Context(), "db://kubeconfigs/all", []byte("admin-kubeconfig")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range [][2]string{{"c1", "a1"}, {"dup", "a2"}} {
+		if r := h.do("POST", "/v1/clusters", sharedBody(c[0], c[1])); r.Code != 201 {
+			t.Fatalf("onboard %s: %d %s", c[0], r.Code, r.Body)
+		}
+		storetest.Exec(t, h.store, `UPDATE clusters SET state = 'OFFBOARDED'`) // frees the server for the next one
+	}
+	storetest.Exec(t, h.store, `UPDATE clusters SET state = 'READY'`)
+	for name, got := range map[string][]argoapi.Cluster{"c1": h.argo.ClustersNamed("c1"), "dup": argo2.ClustersNamed("dup")} {
+		if len(got) != 1 || got[0].Config.BearerToken != "old-jwt" {
+			t.Fatalf("%s in ArgoCD = %+v, want the shared token", name, got)
+		}
+	}
+	return h, argo2
+}
+
+func sharedBody(name, instance string) map[string]any {
+	b := onboardOn(name, instance, argoServer)
+	b["access"] = map[string]any{"kubeconfig_ref": "db://kubeconfigs/all"}
+	return b
+}
+
+// change sends a change to a cluster with its current ETag.
+func (h *harness) change(method, cluster, path string, body any) resp {
+	h.t.Helper()
+	cur := h.do("GET", "/v1/clusters/"+cluster, nil)
+	return h.do(method, "/v1/clusters/"+cluster+path, body, "If-Match", etag(cur))
+}
+
+// loginLives fails when the token that ArgoCD has for a cluster is not in a
+// Secret on the cluster, or the ServiceAccount or its binding is gone.
+func (h *harness) loginLives(argo *argocdfake.Server, name string) {
+	h.t.Helper()
+	recs := argo.ClustersNamed(name)
+	if len(recs) != 1 {
+		h.t.Fatalf("ArgoCD records of %s = %+v", name, recs)
+	}
+	list, err := h.kube.CoreV1().Secrets("kube-system").List(h.t.Context(), metav1.ListOptions{})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	live := slices.ContainsFunc(list.Items, func(s corev1.Secret) bool { return string(s.Data["token"]) == recs[0].Config.BearerToken })
+	_, saErr := h.kube.CoreV1().ServiceAccounts("kube-system").Get(h.t.Context(), "argocd-manager", metav1.GetOptions{})
+	_, crbErr := h.kube.RbacV1().ClusterRoleBindings().Get(h.t.Context(), "argocd-manager", metav1.GetOptions{})
+	if !live || saErr != nil || crbErr != nil {
+		h.t.Errorf("the login of %s is dead: token Secret there %v, ServiceAccount %v, binding %v", name, live, saErr, crbErr)
+	}
+}
+
+// nothingOnCluster fails when an object of the login is left.
+func (h *harness) nothingOnCluster() {
+	h.t.Helper()
+	_, saErr := h.kube.CoreV1().ServiceAccounts("kube-system").Get(h.t.Context(), "argocd-manager", metav1.GetOptions{})
+	_, crbErr := h.kube.RbacV1().ClusterRoleBindings().Get(h.t.Context(), "argocd-manager", metav1.GetOptions{})
+	if s := h.tokenSecrets(h.t); len(s) != 0 || saErr == nil || crbErr == nil {
+		h.t.Errorf("left: token Secrets %v, ServiceAccount %v, binding %v", s, saErr == nil, crbErr == nil)
+	}
+}
+
+const dupShares = "cluster dup of ArgoCD instance a2 uses the same API server"
+
+// A rotation or an offboard of one of 2 clusters that share a server never
+// takes the login of the other. The last one removes everything.
+func TestSharedServerKeepsTheOtherLogin(t *testing.T) {
+	for _, rotate := range []bool{true, false} {
+		t.Run(fmt.Sprintf("rotate %v", rotate), func(t *testing.T) {
+			h, argo2 := sharedPair(t)
+			if rotate {
+				r := h.change("POST", "c1", ":rotate-token", nil)
+				if r.Code != 200 {
+					t.Fatalf("rotate: %d %s", r.Code, r.Body)
+				}
+				if msg, _ := r.json(t)["last_error"].(string); !strings.Contains(msg, oldTokenName) || !strings.Contains(msg, dupShares) {
+					t.Errorf("last_error = %q, want the Secret that stays and why", msg)
+				}
+				if got := h.argo.ClustersNamed("c1"); len(got) != 1 || got[0].Config.BearerToken == "old-jwt" {
+					t.Errorf("c1 in ArgoCD = %+v, want a new token", got)
+				}
+				h.loginLives(h.argo, "c1")
+				h.loginLives(argo2, "dup")
+			}
+			before := h.tokenSecrets(t)
+			h.startReconciler(config.Reconcile{})
+			op := h.waitOp(h.offboardOp(h.offboard("c1", "")), store.OpSucceeded)
+			if op.Message != "offboarded; ServiceAccount kept: "+dupShares {
+				t.Errorf("message = %q", op.Message)
+			}
+			h.checkOffboarded("c1")
+			if now := h.tokenSecrets(t); !slices.Equal(now, before) {
+				t.Errorf("token Secrets = %v, before the offboard %v", now, before)
+			}
+			h.loginLives(argo2, "dup")
+
+			op = h.waitOp(h.offboardOp(h.offboard("dup", "")), store.OpSucceeded)
+			if op.Message != "offboarded" {
+				t.Errorf("message of the last one = %q", op.Message)
+			}
+			h.nothingOnCluster()
+		})
+	}
+}
+
+// Every other call goes on working for 2 clusters that share a server, and
+// leaves the login of the other one as it is.
+func TestExistingSharedServerKeepsWorking(t *testing.T) {
+	h, argo2 := sharedPair(t)
+	if r := h.do("POST", "/v1/clusters", sharedBody("c1", "a1")); r.Code != 200 {
+		t.Fatalf("the same onboard again: %d %s", r.Code, r.Body)
+	}
+	// A new CA at the same server, then a refresh of it.
+	if err := h.creds.Put(t.Context(), "db://ca", []byte("CA-1")); err != nil {
+		t.Fatal(err)
+	}
+	if r := h.change("PATCH", "c1", "/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{"ca_ref": "db://ca"}}); r.Code != 200 {
+		t.Fatalf("new CA: %d %s", r.Code, r.Body)
+	}
+	if err := h.creds.Put(t.Context(), "db://ca", []byte("CA-2")); err != nil {
+		t.Fatal(err)
+	}
+	h.startReconciler(config.Reconcile{})
+	eventually(t, 10*time.Second, "the refresh", func() bool {
+		got := h.argo.ClustersNamed("c1")
+		return len(got) == 1 && string(got[0].Config.TLSClientConfig.CAData) == "CA-2"
+	})
+	eventually(t, 10*time.Second, "the end of the refresh", func() bool { return slices.Contains(h.auditActions("cluster/c1"), "refresh-login") })
+	h.loginLives(h.argo, "c1")
+	h.loginLives(argo2, "dup")
+	// A move away frees nothing that dup needs, and then c1 cannot come back.
+	if r := h.change("PATCH", "c1", "/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{"server": newServer}}); r.Code != 200 {
+		t.Fatalf("move away: %d %s", r.Code, r.Body)
+	}
+	h.loginLives(h.argo, "c1")
+	h.loginLives(argo2, "dup")
+	wantError(t, h.change("PATCH", "c1", "/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{"server": argoServer}}), 409, usedBy(argoServer, "dup", "a2"))
+}
+
+// A login change is for the strategies that do not rotate.
+func TestSharedServerLoginChange(t *testing.T) {
+	h := twoInstances(t)
+	if r := h.do("POST", "/v1/clusters", providedTokenBody("c1", map[string]any{"strategy": "provided-token", "material": map[string]any{"token": "t1"}})); r.Code != 201 {
 		t.Fatalf("onboard: %d %s", r.Code, r.Body)
 	}
 	h.putRow("dup", "a2", argoServer, store.ClusterReady)
+	if r := h.change("PUT", "c1", "/argocd-auth", map[string]any{"material": map[string]any{"token": "t2"}}); r.Code != 200 {
+		t.Fatalf("login change: %d %s", r.Code, r.Body)
+	}
+	if got := h.argo.ClustersNamed("c1"); len(got) != 1 || got[0].Config.BearerToken != "t2" {
+		t.Errorf("c1 in ArgoCD = %+v", got)
+	}
+}
 
-	cur := h.do("POST", "/v1/clusters", body)
-	if cur.Code != 200 {
-		t.Fatalf("the same onboard again: %d %s", cur.Code, cur.Body)
+// A half-done onboarding keeps the server it has already: the same call
+// finishes it, also when another cluster shares the server. It cannot go to
+// another server that someone uses.
+func TestOnboardRetryAtItsOwnSharedServer(t *testing.T) {
+	h := halfOnboard(t) // c1 made its record at argoServer
+	h.seedArgoCD("a2")
+	h.putRow("dup", "a2", argoServer, store.ClusterReady)
+	h.putRow("other", "a2", newServer, store.ClusterReady)
+	wantError(t, h.do("POST", "/v1/clusters", onboardAt(newServer)), 409, usedBy(newServer, "other", "a2"))
+	if r := h.do("POST", "/v1/clusters", onboardAt(argoServer)); r.Code != 201 {
+		t.Fatalf("retry: %d %s", r.Code, r.Body)
 	}
-	cur = h.do("GET", "/v1/clusters/c1", nil)
-	if r := h.do("POST", "/v1/clusters/c1:rotate-token", nil, "If-Match", etag(cur)); r.Code != 200 {
-		t.Fatalf("rotate: %d %s", r.Code, r.Body)
-	}
-	cur = h.do("GET", "/v1/clusters/c1", nil)
-	if r := h.do("PATCH", "/v1/clusters/c1/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{"ca_data": caTwo}}, "If-Match", etag(cur)); r.Code != 200 {
-		t.Fatalf("new CA at the same server: %d %s", r.Code, r.Body)
-	}
-	h.startReconciler(config.Reconcile{})
-	h.waitOp(h.offboardOp(h.offboard("c1", "")), store.OpSucceeded)
-	h.checkOffboarded("c1")
-	if c := h.cluster("dup"); c.State != store.ClusterReady {
-		t.Errorf("dup = %+v", c)
-	}
+	h.ours(argoServer)
 }
 
 func TestMoveToServerOfAnotherCluster409(t *testing.T) {

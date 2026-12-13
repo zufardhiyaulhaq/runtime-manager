@@ -437,6 +437,8 @@ paths:
       description: >-
         Makes a new token on the cluster, pushes it to ArgoCD, and only then deletes the old tokens.
         If ArgoCD refuses the new token the old one stays valid and the call returns 502; retry it.
+        When another live cluster uses the same server (only a database from an older build has this), the old
+        tokens are kept, because the other cluster may log in with them. The answer is 200, and last_error names them.
         Returns 409 for a strategy without token rotation, for a cluster that is not READY, and for an adopted
         cluster: its ArgoCD login belongs to the record's owner.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
@@ -255,9 +256,30 @@ func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster stri
 	return s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, leftover, "argocd-auth")
 }
 
+// keptMessage is the last_error of a cluster whose rotation kept the old
+// tokens because of shared. It is empty when there are none.
+func keptMessage(kept []string, err error, shared string) string {
+	switch {
+	case err != nil:
+		return fmt.Sprintf("token rotated; old token Secrets were kept, and their names are not known (%v): %s", err, shared)
+	case len(kept) == 0:
+		return ""
+	}
+	return fmt.Sprintf("token rotated; kept the old token Secrets %s: %s", strings.Join(kept, ", "), shared)
+}
+
+// joinMsg joins 2 messages. Each one may be empty.
+func joinMsg(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + "; " + b
+}
+
 // Rotate makes a new token, pushes it to ArgoCD and only then deletes the old
 // ones. If the push fails, the old token stays valid and stays in ArgoCD, and
-// the caller can retry.
+// the caller can retry. While another live cluster uses the same API server,
+// the old ones stay and last_error names them.
 func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster string, ifMatch int64, in clusterlogin.Input) (store.Cluster, error) {
 	cl, unlock, err := s.target(ctx, cluster, ifMatch)
 	if err != nil {
@@ -277,9 +299,15 @@ func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster strin
 	if err != nil {
 		return cl, err // finish is not called: the old token is still the one in ArgoCD
 	}
-	// ArgoCD has the new token, so the old ones are dead weight. A failure
-	// here must not hide that the rotation worked: save first, report after.
-	finishErr := finish(ctx)
+	// ArgoCD has the new token, so the old ones are dead weight, unless another
+	// cluster may log in with them. A failure here must not hide that the
+	// rotation worked: save first, report after.
+	shared := s.Store.SharedServer(ctx, cl)
+	kept, finishErr := finish(ctx, shared != "")
+	if shared != "" {
+		leftover = joinMsg(leftover, keptMessage(kept, finishErr, shared))
+		finishErr = nil
+	}
 	out, err := s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, leftover, "rotate-token")
 	if err != nil {
 		return out, err
