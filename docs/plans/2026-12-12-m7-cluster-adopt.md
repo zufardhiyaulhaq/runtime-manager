@@ -20,7 +20,7 @@ The M1–M6 Global Constraints still apply. In addition:
 
 - **Never write to an adopted record.** runtime-manager never creates, upserts, updates or deletes the ArgoCD cluster record of an `origin=adopted` cluster. It never reads or changes that record's login either. The only ArgoCD writes allowed for an adopted cluster are the AppProject `addons-<c>` and the Applications of its own instances.
 - **No auto-install on adopt.** `install_selector` is never applied to an adopted cluster.
-- **Origin is fixed.** It is set when the row is first written and never changes. Onboard on an adopted name returns `409`, and adopt on an onboarded name returns `409`.
+- **Origin is fixed from ONBOARDING until OFFBOARDED.** Only a new onboard or adopt of an OFFBOARDED name sets it again. In every other state, onboard on an adopted name returns `409`, and adopt on an onboarded name returns `409`.
 - **Events.** `cluster.adopted` (ONBOARDING to READY, adopted) and `cluster.released` (to OFFBOARDED, adopted). Onboarded clusters keep `cluster.onboarded` and `cluster.offboarded`. Every cluster event's data gains `origin`.
 - **No platform names** in code, docs, tests, fixtures or commits. Examples use `example.com` and `10.0.0.x`.
 - **Text.** Plain, easy English. New docs pass `skills/prose-slop-check/check.py`.
@@ -52,11 +52,13 @@ The M1–M6 Global Constraints still apply. In addition:
   - `TestClusterOriginDefault`: an existing-style upsert with no origin reads back `onboarded`.
   - `TestClusterOriginAdopted`: an upsert with `adopted` reads back `adopted`.
   - `TestClusterEventsByOrigin`: drive ONBOARDING to READY to OFFBOARDING to OFFBOARDED for one onboarded and one adopted cluster. Assert the event types `cluster.onboarded`, `cluster.offboarded`, `cluster.adopted`, `cluster.released`, each with `data.origin`.
+  - `TestClusterOriginAfterOffboarded`: an upsert over an OFFBOARDED row with the other origin reads back the new origin.
   - `TestListClustersOriginFilter`.
 - [ ] **Step 2: Run them.** They fail.
 - [ ] **Step 3: Implement.**
   - Write the migration: add the column with `CHECK`, then `CREATE OR REPLACE FUNCTION cluster_event()` with the type chosen by `NEW.origin` and `'origin', NEW.origin` in every `jsonb_build_object`.
-  - Update the store code.
+  - Update the store code. An empty `Origin` in `UpsertCluster` means `onboarded`.
+  - Where a contract test or the OpenAPI `Cluster` schema needs `origin` now, add it in this task, with the event schemas and event type lists (config, events, conformance) that name the cluster events.
 - [ ] **Step 4: Run** `go test ./internal/store/...` with the test DB. They pass.
 - [ ] **Step 5: Commit** `feat(store): cluster origin and adopted/released events`.
 
@@ -68,7 +70,8 @@ The M1–M6 Global Constraints still apply. In addition:
 - Test: `internal/api/adopt_test.go`
 
 **Interfaces:**
-- Consumes: `argocd.Client.ListClusters(ctx, "", "")`. This task adds `Labels map[string]string \`json:"labels,omitempty"\`` to `api.Cluster` (pkg/argocd/types.go) so the record's labels are read, and the fake stores and returns them. Onboard never sets it, so onboard's writes do not change., `store` cluster lookups, and the cluster name validation used by onboard.
+- Consumes: `argocd.Client.ListClusters(ctx, "", "")`, `store` cluster lookups, and the cluster name validation used by onboard.
+- Adds `Labels map[string]string` (JSON `labels,omitempty`) to `api.Cluster` (pkg/argocd/types.go) so the record's labels are read. The fake stores and returns them. Onboard never sets it, so onboard's writes do not change.
 - Produces:
   - `adopt.Service` with `Unmanaged(ctx, instance string) ([]Candidate, error)`.
   - `Candidate{Name, Server, ServerVersion, ConnectionState string; Adoptable bool; Reason string}`.
@@ -80,6 +83,8 @@ The M1–M6 Global Constraints still apply. In addition:
   - A record of an OFFBOARDED cluster is listed.
   - Two records with one name: `adoptable:false`, reason "2 records named X".
   - A server used by another runtime-manager cluster: `adoptable:false`.
+  - A name used by a cluster of another ArgoCD instance: listed, `adoptable:false`.
+  - Two ArgoCD instances, both with `https://kubernetes.default.svc`: the second one's record is not refused because of its server.
   - A name that fails the rules: `adoptable:false`.
   - The `in-cluster` record (`https://kubernetes.default.svc`) is listed as adoptable.
   - An unknown instance returns `404`.
@@ -91,7 +96,8 @@ The M1–M6 Global Constraints still apply. In addition:
 ### Task 3: Adopt a cluster
 
 **Files:**
-- Modify: `internal/adopt/adopt.go`, `internal/api/routes.go` (`{"POST", "/v1/clusters/{c}:adopt", "adoptCluster", admin}`), `internal/api/handlers.go`, `internal/onboard/onboard.go` (adopted-name check), `api/openapi.yaml` (`AdoptClusterRequest`, `AdoptClusterPlan`, `Cluster.origin`, `?origin=` on the cluster list)
+- Create: `internal/adopt/adopt.go`
+- Modify: `internal/clusterlogin/push.go` (`PushNew`), `internal/api/routes.go` (`{"POST", "/v1/clusters/{c}:adopt", "adoptCluster", admin}`), `internal/api/handlers.go`, `internal/onboard/onboard.go` (adopted-name check), `api/openapi.yaml` (`AdoptClusterRequest`, `AdoptClusterPlan`, `Cluster.origin`, `?origin=` on the cluster list)
 - Test: `internal/api/adopt_test.go`
 
 **Interfaces:**
@@ -99,7 +105,7 @@ The M1–M6 Global Constraints still apply. In addition:
 - Produces:
   - `adopt.Service.Adopt(ctx, p adapter.Principal, name string, req Request, dryRun bool) (store.Cluster, *Plan, bool, error)`.
   - `Request{ArgoCDInstance, Env, Provider string; Labels map[string]string}`.
-  - `Plan{Record Candidate; Project string; ProjectExists bool; AppsInProject []string}`.
+  - `Plan{Record Candidate; Env, Provider string; Labels map[string]string; Project string; ProjectExists bool; AppsInProject []string}`.
 
 - [ ] **Step 1: Failing tests.**
   - `TestAdoptCluster`:
@@ -117,10 +123,14 @@ The M1–M6 Global Constraints still apply. In addition:
   - `TestAdoptClusterServerTaken`: `409`.
   - `TestOnboardAdoptedName409`.
   - `TestAdoptOnboardedName409`.
+  - `TestAdoptForeignProject409`: a project `addons-c1` without the managed-by label gives `409`, no row, and the project unchanged.
+  - `TestAdoptResumesOnboarding`: the project upsert fails once, the row stays ONBOARDING with origin `adopted`, and the same call again gives READY.
+  - `TestOnboardOverHalfAdopted409`: onboard on that ONBOARDING adopted row gives `409`, and `ClusterCalls` shows no write. Without this check, `prev` would make `PushNew` treat the owner's record as its own.
+  - `TestOnboardSameServerForeignRecord409`: ArgoCD has a record with the same name and server that runtime-manager did not make. Onboard gives `409`, the message names `:adopt`, and nothing is written. A retry of a half-done onboard (`prev` is that server) still upserts.
   - `TestAdoptClusterNeedsAdmin`.
   - `TestAdoptClusterInactiveInstance409`.
 - [ ] **Step 2: Run them.** They fail.
-- [ ] **Step 3: Implement** design §4 steps 1–6.
+- [ ] **Step 3: Implement** design §4 steps 1 to 7.
   - Merge the labels and default `env` and `provider` from the record labels, as design §4 step 3 says. Copy once; never re-read them later.
   - Write the row with `origin=adopted`, `auth_strategy="external"`, `{}` configs, `inventory_source` builtin, state ONBOARDING.
   - Upsert the project.
@@ -152,10 +162,11 @@ The M1–M6 Global Constraints still apply. In addition:
     - instance Applications follow the mode;
     - the state is OFFBOARDED;
     - the event is `cluster.released`.
+  - `TestReleaseThenOnboard409`: after a release, onboard with the same name and server gives `409` and the record is unchanged.
   - `TestReadoptAfterRelease`: adopt again gives READY, and the record is untouched.
   - `TestOffboardOnboardedUnchanged`: the existing behaviour stays (the record is deleted).
 - [ ] **Step 2: Run them.** They fail.
-- [ ] **Step 3: Implement.** Put one check at the top of each credential path. In the reconciler `refresh`, skip adopted clusters. In `offboard`, branch on origin.
+- [ ] **Step 3: Implement.** Put one check at the top of each credential path, also where an approved or running change is applied (`gated.go`, `runEndpoint`). In the reconciler `refresh`, skip adopted clusters. In `offboard`, branch on origin.
 - [ ] **Step 4: Run** `go test ./...`. It passes.
 - [ ] **Step 5: Commit** `feat: refuse login changes on adopted clusters and release them without touching the record`.
 
