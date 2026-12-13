@@ -40,7 +40,7 @@ runtime-manager writes nothing to an adopted record, not even a marker label. Th
 **List the records runtime-manager does not manage yet:**
 ```
 GET /v1/argocd-instances/{i}/unmanaged-clusters        (read)
-→ [{name, server, server_version, connection_state, adoptable, reason}]
+→ {items: [{name, server, server_version, connection_state, adoptable, reason}], next_cursor}
 ```
 A record is unmanaged when no runtime-manager cluster of this ArgoCD instance in state ONBOARDING, READY or OFFBOARDING has its name. A cluster that was released (OFFBOARDED) is unmanaged again. `adoptable` is false, with a `reason`, when:
 - the name fails runtime-manager's cluster name rules;
@@ -59,14 +59,14 @@ POST /v1/clusters/{c}:adopt?dry_run=true|false         (admin)
 1. The ArgoCD instance must be active.
 2. Find exactly one record named `{c}` in that instance. None is `404`. More than one is `409`.
 3. Build the cluster labels: start from the record's own labels, then add the request's labels on top (the request wins on a clash). `env` defaults to the record label `env`, and `provider` to the record label `provider`. Then validate the name, env and labels with the same rules as onboard. The labels are copied once, at adopt. runtime-manager does not keep them in step with the record later.
-4. With `dry_run=true`, stop here and return what would happen: the record, the resulting cluster (name, env, provider, labels), the project name, whether the project exists, and any Applications already in that project.
+4. With `dry_run=true`, stop after these checks (and the project check of step 6) and return what would happen: the record, the resulting cluster (name, env, provider, labels), the project name, whether the project exists, and any Applications already in that project.
 5. Write the cluster row with `origin=adopted`, `auth_strategy=external`, empty `auth_config` and `access_config`, state ONBOARDING.
 6. Upsert the AppProject `addons-<c>`. If a project with that name exists and does not have runtime-manager's managed-by label, someone else made it: adopt returns `409` before step 5 and changes nothing.
 7. Set state READY. The trigger emits `cluster.adopted`.
 
 The call is idempotent. On a READY adopted cluster, a call whose given fields (instance, `env`, `provider`, each label) all match the stored cluster returns that cluster, without reading the record again. Any other value returns `409`, as with onboard. A call that failed half-way leaves ONBOARDING, and the same call again finishes it. `POST /v1/clusters` (onboard) for a name that is adopted returns `409`, and so does adopt for a name that is onboarded, in every state but OFFBOARDED.
 
-Onboard also returns `409`, and names `:adopt`, when ArgoCD has a record with the same name and the same server that no earlier attempt of this onboard made. Before M7 it replaced the login in that record.
+Onboard also returns `409`, and names `:adopt`, when ArgoCD has a record with the same name and the same server that no earlier attempt of this onboard made. The check runs before the cluster row is written, so a refused call leaves nothing behind. Before M7 it replaced the login in that record.
 
 `GET /v1/clusters` and `GET /v1/clusters/{c}` return `origin`. A list filter `?origin=` is added.
 

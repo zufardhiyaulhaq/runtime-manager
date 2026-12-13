@@ -126,7 +126,7 @@ The M1–M6 Global Constraints still apply. In addition:
   - `TestAdoptForeignProject409`: a project `addons-c1` without the managed-by label gives `409`, no row, and the project unchanged.
   - `TestAdoptResumesOnboarding`: the project upsert fails once, the row stays ONBOARDING with origin `adopted`, and the same call again gives READY.
   - `TestOnboardOverHalfAdopted409`: onboard on that ONBOARDING adopted row gives `409`, and `ClusterCalls` shows no write. Without this check, `prev` would make `PushNew` treat the owner's record as its own.
-  - `TestOnboardSameServerForeignRecord409`: ArgoCD has a record with the same name and server that runtime-manager did not make. Onboard gives `409`, the message names `:adopt`, and nothing is written. A retry of a half-done onboard (`prev` is that server) still upserts.
+  - `TestOnboardSameServerForeignRecord409`: ArgoCD has a record with the same name and server that runtime-manager did not make. Onboard gives `409`, the message names `:adopt`, and nothing is written: no ArgoCD write and no cluster row. The same call a second time gives the same `409`. A retry of a half-done onboard (`prev` is that server) still upserts.
   - `TestAdoptClusterNeedsAdmin`.
   - `TestAdoptClusterInactiveInstance409`.
 - [ ] **Step 2: Run them.** They fail.
@@ -136,6 +136,8 @@ The M1–M6 Global Constraints still apply. In addition:
   - Upsert the project.
   - Set READY in one transaction with an audit entry `adopt`.
   - Take the same cluster lock as onboard.
+  - In onboard, check for a record that is not ours before step 0 writes the row. If the row were written first, the refused call would leave the server in it, and the next call would read that server as `prev` and replace the owner's login.
+  - Adopt answers `201` with the cluster when this call made it READY, `200` with the cluster when it was READY already, and `200` with the Plan for a dry run. A dry run runs every check, so it returns the same `404`, `409` or `422` as the real call.
   - Read the Kubernetes version from the record's `Info.ServerVersion` when it is set.
   - `auth_strategy="external"` must be accepted by any code that looks up a strategy for a READY cluster. Make the lookup return a clear "adopted" error, never a panic.
 - [ ] **Step 4: Run** `go test ./...` with the test DB. It passes. Then run `make generate`.
