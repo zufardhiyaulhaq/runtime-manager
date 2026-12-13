@@ -5,7 +5,8 @@
 # a Postgres container and a Dex container (the login provider). Also the
 # Playwright browser for the UI e2e (not with RM_E2E_SKIP_UI=1). Writes
 # test/e2e/.work/env for e2e_test.go. Uses its own kubeconfig files. .work
-# is git-ignored and only its owner can read it.
+# is git-ignored and only its owner can read it. After a run that was stopped
+# in the middle, run make e2e-down first: its Applications stay in ArgoCD.
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./versions.env

@@ -247,7 +247,8 @@ func (a *argo) send(method, path string, body any) (int, []byte) {
 	req, _ := http.NewRequest(method, a.url+path, rd)
 	req.Header.Set("Authorization", "Bearer "+a.token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	// A refresh answers only when the controller is done: do not wait forever.
+	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
 	if err != nil {
 		a.t.Fatal(err)
 	}
@@ -1100,6 +1101,85 @@ func (c *client) unmanaged(name string) map[string]any {
 		}
 	}
 	return nil
+}
+
+// waitForArgoCD waits until ArgoCD's controller has finished its work on the
+// Applications of a cluster. Call it before the cluster's record is deleted.
+//
+// Why: a comparison of an Application that still runs when the record goes puts
+// the cluster back in the controller's cache, with the old login. ArgoCD (seen
+// with v3.6.6) does not replace that entry when a record with a new login comes
+// for the same server, so the next cluster there gets 401 and never syncs.
+//
+// The signal is a refresh of each Application. The controller works on one
+// comparison of an Application at a time, and the refresh answers when its own
+// has ended, so every earlier one has ended too. An operation that still runs
+// starts another comparison when it ends, so it must be finished first.
+func (c *client) waitForArgoCD(ad *argo, cluster string) {
+	c.t.Helper()
+	project := "addons-" + cluster
+	// With namespace rows, the reconciler makes this Application soon after the
+	// onboard: wait for it, or it may come in the middle of the offboard.
+	m, _ := c.must(200, "GET", clusterPath(cluster)+"/namespaces", nil)
+	rows, _ := m["items"].([]any)
+	var last string
+	defer func() {
+		if c.t.Failed() {
+			c.t.Logf("ArgoCD's work on %s: %s", cluster, last)
+		}
+	}()
+	waitFor(c.t, 3*time.Minute, "ArgoCD to finish its work on "+cluster, func() bool {
+		names := []string{}
+		for _, a := range ad.items("/api/v1/applications", url.Values{"projects": {project}}) {
+			md, _ := a["metadata"].(map[string]any)
+			names = append(names, fmt.Sprint(md["name"]))
+		}
+		if last = "no namespaces Application yet"; len(rows) > 0 && !slices.Contains(names, cluster+"-namespaces") {
+			return false
+		}
+		last = fmt.Sprintf("%d Applications", len(names))
+		for _, n := range names {
+			code, raw := ad.do("GET", "/api/v1/applications/"+n+"?"+url.Values{"refresh": {"normal"}, "project": {project}}.Encode())
+			var a struct {
+				Operation map[string]any `json:"operation"`
+				Status    struct {
+					ReconciledAt   string `json:"reconciledAt"`
+					OperationState struct {
+						Phase string `json:"phase"`
+					} `json:"operationState"`
+					Conditions []struct {
+						Type    string `json:"type"`
+						Message string `json:"message"`
+					} `json:"conditions"`
+				} `json:"status"`
+			}
+			if err := json.Unmarshal(raw, &a); err != nil || code != 200 {
+				last = fmt.Sprintf("refresh of %s = %d", n, code)
+				return false
+			}
+			phase := a.Status.OperationState.Phase
+			last += fmt.Sprintf("; %s reconciled at %s, operation %q, conditions %v", n, a.Status.ReconciledAt, phase, a.Status.Conditions)
+			if a.Operation != nil || phase == "Running" || phase == "Terminating" {
+				return false
+			}
+			for _, cond := range a.Status.Conditions {
+				if cond.Type == "ComparisonError" {
+					return false
+				}
+			}
+		}
+		return true
+	})
+	c.t.Logf("ArgoCD finished its work on %s: %s", cluster, last)
+}
+
+// offboard offboards a cluster after ArgoCD finished its work on it, and waits
+// for the Operation. what names it in a failure.
+func (c *client) offboard(ad *argo, cluster, mode, what string) map[string]any {
+	c.t.Helper()
+	c.waitForArgoCD(ad, cluster)
+	m, _ := c.must(202, "DELETE", clusterPath(cluster)+"?mode="+mode, nil, "If-Match", c.etag(clusterPath(cluster)))
+	return c.succeeds(opID(m), 10*time.Minute, what)
 }
 
 // release deletes an adopted cluster and checks that the Operation succeeded
@@ -1992,8 +2072,7 @@ func TestE2E(t *testing.T) {
 	})
 	ok = ok && t.Run("TestE2EOffboardUninstall", func(t *testing.T) {
 		use(t)
-		m, _ := c.must(202, "DELETE", clusterPath(t1)+"?mode=uninstall", nil, "If-Match", c.etag(clusterPath(t1)))
-		op := c.succeeds(opID(m), 10*time.Minute, "offboard uninstall")
+		op := c.offboard(ad, t1, "uninstall", "offboard uninstall")
 		if msg := fmt.Sprint(op["message"]); strings.Contains(msg, "kept") {
 			t.Fatalf("offboard kept the ServiceAccount: %s", msg)
 		}
@@ -2036,8 +2115,7 @@ func TestE2E(t *testing.T) {
 			t.Fatalf("re-onboard = %v", m)
 		}
 		ad.wantServers(t1, ep1)
-		m, _ = c.must(202, "DELETE", clusterPath(t1)+"?mode=orphan", nil, "If-Match", c.etag(clusterPath(t1)))
-		c.succeeds(opID(m), 10*time.Minute, "offboard orphan of the re-onboarded cluster")
+		c.offboard(ad, t1, "orphan", "offboard orphan of the re-onboarded cluster")
 		if cl, _ := c.must(200, "GET", clusterPath(t1), nil); cl["state"] != "OFFBOARDED" {
 			t.Fatalf("cluster = %v", cl)
 		}
@@ -2048,8 +2126,7 @@ func TestE2E(t *testing.T) {
 		if ad.app(t2+"-podinfo") == nil {
 			t.Fatalf("Application %s-podinfo is missing before the offboard", t2)
 		}
-		m, _ := c.must(202, "DELETE", clusterPath(t2)+"?mode=orphan", nil, "If-Match", c.etag(clusterPath(t2)))
-		c.succeeds(opID(m), 10*time.Minute, "offboard orphan")
+		c.offboard(ad, t2, "orphan", "offboard orphan")
 		if ad.app(t2+"-podinfo") != nil {
 			t.Fatalf("Application %s-podinfo is still in ArgoCD", t2)
 		}
@@ -2132,8 +2209,7 @@ func TestE2E(t *testing.T) {
 		if len(bad) > 0 {
 			t.Fatalf("the inventory refused calls: %v", bad)
 		}
-		m, _ = c.must(202, "DELETE", clusterPath(t2)+"?mode=orphan", nil, "If-Match", c.etag(clusterPath(t2)))
-		c.succeeds(opID(m), 10*time.Minute, "offboard orphan of the inventory cluster")
+		c.offboard(ad, t2, "orphan", "offboard orphan of the inventory cluster")
 		ad.wantServers(t2)
 	})
 	ok = ok && t.Run("TestE2EAccessHTTP", func(t *testing.T) {
@@ -2172,8 +2248,7 @@ func TestE2E(t *testing.T) {
 		}
 		// Offboard with uninstall: it deletes the ServiceAccount and its
 		// token, so a later run on these clusters starts clean.
-		m, _ = c.must(202, "DELETE", clusterPath(t1)+"?mode=uninstall", nil, "If-Match", c.etag(clusterPath(t1)))
-		c.succeeds(opID(m), 10*time.Minute, "offboard uninstall of the access-provider cluster")
+		c.offboard(ad, t1, "uninstall", "offboard uninstall of the access-provider cluster")
 		ad.wantServers(t1)
 		if _, err := k1.CoreV1().ServiceAccounts("kube-system").Get(bg, "argocd-manager", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 			t.Fatalf("ServiceAccount argocd-manager after the offboard: err %v, want not found", err)
@@ -2687,8 +2762,7 @@ func TestE2E(t *testing.T) {
 		}
 		o.unchanged(t, before, "after the browser's adopt and release")
 
-		m, _ = c.must(202, "DELETE", clusterPath(t1)+"?mode=uninstall", nil, "If-Match", c.etag(clusterPath(t1)))
-		c.succeeds(opID(m), 10*time.Minute, "offboard uninstall of the UI cluster")
+		c.offboard(ad, t1, "uninstall", "offboard uninstall of the UI cluster")
 		offboarded = true
 		ad.wantServers(t1)
 	})
