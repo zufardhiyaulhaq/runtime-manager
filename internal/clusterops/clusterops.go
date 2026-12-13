@@ -162,24 +162,27 @@ func (s *Service) lock(ctx context.Context, name string, ifMatch int64) (cl stor
 }
 
 // push writes the login to ArgoCD. An ErrCleanup error means ArgoCD saved the
-// login, but old records with the same name at another server could not be
-// listed or deleted. That is not a failure of this call: push returns the
-// leftover message, and the caller saves it as last_error with the new login.
-func (s *Service) push(ctx context.Context, cl store.Cluster, cfg api.ClusterConfig) (leftover string, err error) {
+// login, but old records of ours at another server could not be listed or
+// deleted. That is not a failure of this call, and neither is a record of
+// someone else with the same name: push returns the message about them, and the
+// caller saves it as last_error with the new login.
+func (s *Service) push(ctx context.Context, cl store.Cluster, cfg api.ClusterConfig) (lastError string, err error) {
 	inst, err := s.Registry.Get(ctx, cl.ArgoCDInstance)
 	if err != nil {
 		return "", fail(http.StatusUnprocessableEntity, "%v", err)
 	}
-	stale, err := clusterlogin.Push(ctx, s.NewArgoCD(inst), cl, cl.Endpoint.Server, cfg)
+	left, err := clusterlogin.Push(ctx, s.NewArgoCD(inst), cl, cl.Endpoint.Server, cfg, clusterlogin.MineOf(ctx, s.Store, cl))
 	switch {
 	case err == nil, errors.Is(err, clusterlogin.ErrCleanup):
-		left := clusterlogin.LeftoverMessage(stale, err)
-		if left != "" && s.Log != nil {
-			s.Log.Warn("cluster record left behind", "cluster", cl.Name, "err", left)
+		msg := left.LastError(cl.Name, err)
+		if msg != "" && s.Log != nil {
+			s.Log.Warn("more than one ArgoCD record of the cluster", "cluster", cl.Name, "err", msg)
 		}
-		return left, nil
-	case errors.Is(err, clusterlogin.ErrServerTaken):
+		return msg, nil
+	case errors.Is(err, clusterlogin.ErrServerTaken), errors.Is(err, clusterlogin.ErrNameTaken):
 		return "", fail(http.StatusConflict, "%v", err)
+	case errors.Is(err, clusterlogin.ErrSave):
+		return "", err
 	}
 	return "", fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
 }
@@ -250,13 +253,13 @@ func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster stri
 	if err != nil {
 		return cl, loginErr(err)
 	}
-	leftover, err := s.push(ctx, cl, res.Config)
+	pushErr, err := s.push(ctx, cl, res.Config)
 	if err != nil {
 		return cl, err
 	}
 	var msg *string
-	if leftover != "" {
-		msg = &leftover
+	if pushErr != "" {
+		msg = &pushErr
 	}
 	return s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, msg, "argocd-auth")
 }
@@ -293,7 +296,7 @@ func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster strin
 	if err != nil {
 		return cl, loginErr(err)
 	}
-	leftover, err := s.push(ctx, cl, res.Config)
+	pushErr, err := s.push(ctx, cl, res.Config)
 	if err != nil {
 		return cl, err // finish is not called: the old token is still the one in ArgoCD
 	}
@@ -301,8 +304,8 @@ func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster strin
 	// here must not hide that the rotation worked: save first, report after.
 	kept, finishErr := finish(ctx)
 	msg := keptNote(kept, shared)
-	if leftover != "" { // an error, so it goes first and the prefix goes
-		msg = strings.TrimSuffix(leftover+"; "+strings.TrimPrefix(msg, store.NotePrefix), "; ")
+	if pushErr != "" { // an error, so it goes first and the prefix goes
+		msg = strings.TrimSuffix(pushErr+"; "+strings.TrimPrefix(msg, store.NotePrefix), "; ")
 	}
 	// The note of an earlier rotation ends here, because this one knows what is
 	// left. After a finish that failed it does not know.

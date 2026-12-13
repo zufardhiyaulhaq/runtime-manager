@@ -499,9 +499,11 @@ func TestPurgeOldOperations(t *testing.T) {
 }
 
 func TestVersionReadUsesList(t *testing.T) {
-	e := newEnv(t, config.Reconcile{})
+	// The check for other records with the name reads the whole list once for
+	// all clusters. It is not due here.
+	e := newEnv(t, config.Reconcile{CredentialRefresh: time.Hour})
 	const server = "https://10.0.0.10:6443"
-	storetest.Exec(t, e.store, `UPDATE clusters SET argocd_endpoint = $1 WHERE name = 'c1'`, `{"server":"`+server+`"}`)
+	storetest.Exec(t, e.store, `UPDATE clusters SET argocd_endpoint = $1, refs_checked_at = now() WHERE name = 'c1'`, `{"server":"`+server+`"}`)
 	e.argo.PutCluster(api.Cluster{Name: "c1", Server: server})
 	e.argo.SetClusterInfo("c1", api.ClusterInfo{ServerVersion: "1.31"})
 	// Many other clusters: the version read of c1 must not list them all.

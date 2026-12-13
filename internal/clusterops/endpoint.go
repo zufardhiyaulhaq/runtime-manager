@@ -73,8 +73,12 @@ func checkServer(tx *store.Tx, cl store.Cluster, server string) error {
 // ArgoCD checks the server before it saves, so a create that fails changes
 // nothing and the cluster row keeps its endpoint. After a create that worked,
 // the row always moves to the new endpoint, even if an old record could not be
-// deleted (decision D11): ArgoCD has a working record there. The same PATCH
-// again finishes the cleanup.
+// deleted: ArgoCD has a working record there. The same PATCH again finishes the
+// cleanup.
+//
+// Only records that runtime-manager made are replaced or deleted. One of
+// someone else with the cluster's name is 409 when it is at the new server. At
+// any other server it stays, the change succeeds, and last_error names it.
 //
 // A server that another live cluster uses is 409, and no Operation is made.
 //
@@ -178,19 +182,23 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, cl store.Cluste
 	if err != nil {
 		return cl, op, failOp(http.StatusUnprocessableEntity, err.Error())
 	}
-	stale, err := clusterlogin.Push(ctx, s.NewArgoCD(inst), cl, next.Server, res.Config)
+	left, err := clusterlogin.Push(ctx, s.NewArgoCD(inst), cl, next.Server, res.Config, clusterlogin.MineOf(ctx, s.Store, cl))
 	switch {
-	case errors.Is(err, clusterlogin.ErrServerTaken):
+	case errors.Is(err, clusterlogin.ErrServerTaken), errors.Is(err, clusterlogin.ErrNameTaken):
 		return cl, op, failOp(http.StatusConflict, err.Error())
-	case err != nil && !errors.Is(err, clusterlogin.ErrCleanup):
+	case err == nil, errors.Is(err, clusterlogin.ErrCleanup):
+	case errors.Is(err, clusterlogin.ErrSave):
+		return cl, op, failOp(http.StatusInternalServerError, err.Error())
+	default:
 		// The create failed; ArgoCD saved nothing.
 		return cl, op, failOp(http.StatusBadGateway, fmt.Sprintf("ArgoCD cluster record: %v", err))
 	}
 
 	// The new record is live. The row moves to it in every case.
 	state, msg, status := store.OpSucceeded, "endpoint changed", http.StatusOK
-	if left := clusterlogin.LeftoverMessage(stale, err); left != "" {
-		state, msg, status = store.OpFailed, left, http.StatusBadGateway
+	lastError := left.LastError(cl.Name, err)
+	if err != nil {
+		state, msg, status = store.OpFailed, lastError, http.StatusBadGateway
 	}
 	done, cancelDone := finishCtx(ctx)
 	defer cancelDone()
@@ -202,8 +210,8 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, cl store.Cluste
 		if out, err = tx.SetClusterLogin(cl.Name, next, cl.AuthConfig, res.RefsHash); err != nil {
 			return err
 		}
-		if state == store.OpFailed {
-			if out, err = tx.SetClusterError(cl.Name, msg); err != nil {
+		if lastError != "" {
+			if out, err = tx.SetClusterError(cl.Name, lastError); err != nil {
 				return err
 			}
 		}

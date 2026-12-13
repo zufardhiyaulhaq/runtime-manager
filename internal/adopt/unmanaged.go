@@ -57,8 +57,10 @@ type Record struct {
 	Candidate
 }
 
-// Unmanaged lists the records of an ArgoCD instance that no live
-// runtime-manager cluster of that instance owns, sorted by name and server.
+// Unmanaged lists the records of an ArgoCD instance whose name no live
+// runtime-manager cluster of that instance has, sorted by name and server. A
+// record of someone else with the name of such a cluster is not in the list:
+// its name is taken, so it cannot be adopted. The cluster's last_error names it.
 func (s *Service) Unmanaged(ctx context.Context, instance string) ([]Candidate, error) {
 	records, err := s.records(ctx, instance)
 	if err != nil {

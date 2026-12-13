@@ -28,7 +28,7 @@ There are 3 global roles: `viewer`, `operator` and `admin`. They come from group
 | `reconcile.interval` | duration | `60s` | How often the reconciler checks every instance. Must be more than 0. |
 | `reconcile.operation_timeout` | duration | `15m` | How long an Operation may run before it fails. |
 | `reconcile.max_backoff` | duration | `5m` | The longest wait between tries of a failed step. |
-| `reconcile.credential_refresh` | duration | `1h` | How often it checks if the refs of a cluster login changed. |
+| `reconcile.credential_refresh` | duration | `1h` | How often it checks if the refs of a cluster login changed, and if ArgoCD has a record of someone else with the cluster's name. |
 | `reconcile.max_cascade_deletes_per_minute` | integer | `10` | The delete breaker: the max number of Applications it may delete in one minute because a cluster or instance went. |
 | `reconcile.orphan_scan_interval` | duration | `1h` | How often it looks for Applications that no instance owns. |
 

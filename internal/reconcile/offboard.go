@@ -28,7 +28,9 @@ import (
 //     and an IMPORTED one without cascade);
 //     an Application that ArgoCD is still deleting gets no second delete;
 //  2. delete <cluster>-namespaces without cascade;
-//  3. delete the AppProject, then every cluster record with our name, by server;
+//  3. delete the AppProject, then the cluster records that runtime-manager made,
+//     by server; one of someone else with our name stays, and the last message
+//     names it;
 //  4. remove what the auth strategy made on the cluster, if a kubeconfig exists;
 //  5. in one transaction: instances DISABLED, cluster OFFBOARDED, its orphan
 //     rows removed, Operation SUCCEEDED, audit row.
@@ -51,6 +53,10 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		return err
 	}
 	if err := m.clearProjectError(ctx, cl); err != nil {
+		return err
+	}
+	// Nothing looks for such a record any more: step 3 reports it.
+	if err := m.clearError(ctx, cl, store.RecordErrorPrefix); err != nil {
 		return err
 	}
 	uninstall := clusterops.OffboardMode(op.Params) == clusterops.ModeUninstall
@@ -189,12 +195,16 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	if adopted {
 		final = "released; the ArgoCD cluster record and its login were left as they were" + kept
 	} else {
-		if err := m.deleteRecords(ctx, c, cl.Name); err != nil {
+		others, err := m.deleteRecords(ctx, c, cl.Name)
+		if err != nil {
 			_ = m.progress(ctx, op, "deleting the ArgoCD cluster record", err.Error())
 			return err
 		}
 
 		// Step 4.
+		if len(others) > 0 {
+			kept += fmt.Sprintf("; kept the ArgoCD record(s) named %s at %s: not made by runtime-manager", cl.Name, strings.Join(others, ", "))
+		}
 		final = "offboarded" + kept
 		if why := m.cleanup(ctx, cl); why != "" {
 			final += "; ServiceAccount kept: " + why
@@ -306,28 +316,34 @@ func dependentPresent(i store.Instance, present []store.Instance, addons map[str
 	return false
 }
 
-// deleteRecords deletes every ArgoCD cluster record named name, by server. It
-// reads the cluster again and refuses an adopted one: its records are not ours.
+// deleteRecords deletes the ArgoCD cluster records named name that
+// runtime-manager made, by server. It reads the cluster again: record_servers
+// says which ones these are, and an adopted cluster is refused. kept are the
+// servers of the other records with that name: they are not ours.
 // clusterlogin.DeleteRecord decides "gone" by listing the server again, never
-// from the delete's status. An empty list means done.
-func (m *Manager) deleteRecords(ctx context.Context, c *argocd.Client, name string) error {
+// from the delete's status. No record of ours in the list means done.
+func (m *Manager) deleteRecords(ctx context.Context, c *argocd.Client, name string) (kept []string, err error) {
 	cl, err := m.d.Store.GetCluster(ctx, name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := clusterlogin.CheckOwner(cl); err != nil {
-		return err
+		return nil, err
 	}
 	recs, err := named(ctx, c, name)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	kept = clusterlogin.Foreign(recs, name, cl.RecordServers)
 	for _, rec := range recs {
+		if slices.Contains(kept, rec.Server) {
+			continue
+		}
 		if err := clusterlogin.DeleteRecord(ctx, c, rec.Server); err != nil {
-			return fmt.Errorf("delete the record at %s: %w", rec.Server, err)
+			return nil, fmt.Errorf("delete the record at %s: %w", rec.Server, err)
 		}
 	}
-	return nil
+	return kept, nil
 }
 
 // named lists the cluster records with this name. It checks the names

@@ -173,6 +173,7 @@ func TestOffboardDeletesEveryRecord(t *testing.T) {
 	// A failed endpoint change left a second record with our name.
 	const old = "https://10.0.0.99:6443"
 	h.argo.PutCluster(argoapi.Cluster{Name: "c1", Server: old})
+	storetest.Exec(t, h.store, `UPDATE clusters SET record_servers = $1`, []string{argoServer, old})
 	// Its first delete fails; the next pass must try again.
 	h.argo.FailClusterDelete(old)
 	h.startReconciler(config.Reconcile{})

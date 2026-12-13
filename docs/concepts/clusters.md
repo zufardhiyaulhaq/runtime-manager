@@ -42,6 +42,19 @@ Other teams can use the same ArgoCD. So runtime-manager puts the label `runtime-
 
 If the object is not yours, rename or delete it. If runtime-manager made it and someone removed the label, add the label again. The work then goes on by itself. Send a failed change again.
 
+### ArgoCD cluster records
+
+ArgoCD keeps one cluster record per server address, so 2 records can have the same name. A record has no runtime-manager label. Instead, runtime-manager stores the servers at which it made a record for each onboarded cluster. It saves a server before it asks ArgoCD to make the record there, so it still knows its record after a crash or a lost answer. It replaces or deletes a record only when the record has the cluster's name and its server is in that list.
+
+| Someone else has a record with the cluster's name | What happens |
+|---|---|
+| At any server, when you onboard the cluster | `409`. See [adopt](#adopt-a-cluster-argocd-already-has). |
+| At the server you move the cluster to | `409`, and nothing changes. Delete that record in ArgoCD, or use another address. |
+| At any other server, when you rotate the token, change the login or move the address | The call works. The other record stays. The cluster's `last_error` starts with `cluster record:` and says where it is. |
+| When you offboard the cluster | The other record stays. The last message of the Operation says where it is. |
+
+ArgoCD can refuse Applications that use a name with 2 records. Delete or rename the other record in ArgoCD, or ask its owner to do it. runtime-manager looks for such records every hour (`reconcile.credential_refresh`) and at each change of the login or the address. The message goes away when the other record is gone. Any other error of the cluster is shown first, and the message comes back after that error is fixed. The list of [unmanaged records](#find-the-records) does not show such a record, because its name is in use.
+
 ## How ArgoCD logs in
 
 | Strategy | What ArgoCD uses |
@@ -107,7 +120,7 @@ The `exec` strategy stores `exec_provider_config` as it is, `env` included. So `
 | Action | Call |
 |---|---|
 | Rotate the ServiceAccount token | `POST /v1/clusters/<c>:rotate-token` |
-| Move the API server address, or change its certificate | `PATCH /v1/clusters/<c>/argocd-endpoint`. ArgoCD tests the new address before anything changes. An address that another cluster uses is `409`. |
+| Move the API server address, or change its certificate | `PATCH /v1/clusters/<c>/argocd-endpoint`. ArgoCD tests the new address before anything changes. An address that another cluster uses is `409`, and so is one where ArgoCD has a record of someone else. |
 | Renew a CA or client certificate | Nothing: when they are credential refs, runtime-manager reads them again every hour and pushes a new value. |
 | Change the login | `PUT /v1/clusters/<c>/argocd-auth` |
 | See what runs | `GET /v1/clusters/<c>/instances`, `.../capabilities`, `.../namespaces` |
@@ -287,13 +300,14 @@ A release also works while the cluster is `ONBOARDING`. Use it for an adopt that
 - `mode=orphan` (the default) deletes the Applications without cascade, so everything keeps running on the cluster.
 - `mode=uninstall` uninstalls each addon with its own `uninstall_policy`, dependents first.
 
-Then runtime-manager deletes the AppProject and the ArgoCD cluster record, and the ServiceAccount when it can still reach the cluster and [no other login uses it](#the-serviceaccount-on-the-cluster). The name can be onboarded again later. When a project `addons-<cluster>` of someone else was kept, rename or delete that project first.
+Then runtime-manager deletes the AppProject and the [ArgoCD cluster records that it made](#argocd-cluster-records), and the ServiceAccount when it can still reach the cluster and [no other login uses it](#the-serviceaccount-on-the-cluster). The name can be onboarded again later. When a project `addons-<cluster>` or a cluster record of someone else was kept, rename or delete it first.
 
 What stays after an offboard or a release, in both modes:
 
 - The namespaces.
 - The objects of every `IMPORTED` addon. Another tool still owns them. runtime-manager deletes only its own Application for the addon, without cascade. Adopt the addon first if you want `mode=uninstall` to remove it. `mode=uninstall` still removes a `MANAGED` addon that the `IMPORTED` one depends on. If that addon brings CRDs, every object of these CRDs goes too, also the objects of the `IMPORTED` addon. Use `mode=orphan`, or adopt the addon first.
 - A project `addons-<cluster>` without runtime-manager's label, and every Application in it without the label. The final message says that the project was kept.
+- An ArgoCD cluster record with the cluster's name that runtime-manager did not make. The final message of an offboard says where it is.
 
 An Application that no instance owns, or that has no runtime-manager label, is never deleted. When it is in a project with the label, the Operation waits and names it. If it has the name of an instance, `mode=uninstall` also keeps the addons that this instance depends on until the Application is gone or has the label. Delete it or move it to another project. If runtime-manager made it and someone removed the label, add the label again.
 

@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	argoapi "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -287,6 +288,7 @@ func TestRotateLeftoverSetsLastError(t *testing.T) {
 	cur := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
 	const other = "https://10.9.9.9:6443"
 	h.argo.PutCluster(argoapi.Cluster{Name: "c1", Server: other})
+	storetest.Exec(t, h.store, `UPDATE clusters SET record_servers = $1`, []string{argoServer, other}) // from a move
 	h.argo.FailClusterDelete(other)
 	r := h.do("POST", "/v1/clusters/c1:rotate-token", rotateKubeconfig, "If-Match", etag(cur))
 	if r.Code != 200 {

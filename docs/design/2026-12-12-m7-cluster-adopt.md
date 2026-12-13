@@ -82,7 +82,7 @@ Onboard knows its own records from `record_servers`:
 
 Migration `0006_cluster_origin.sql`:
 - `clusters.origin text NOT NULL DEFAULT 'onboarded' CHECK (origin IN ('onboarded','adopted'))`
-- `clusters.record_servers text[] NOT NULL DEFAULT '{}'`: the servers at which an onboarding that is not finished made, or may have made, an ArgoCD record. READY clears it. It is the only proof that a record belongs to runtime-manager; `argocd_endpoint` only shows the last attempt. It is internal: not in the API, the events or the audit log. The migration fills it with the server of each cluster that is ONBOARDING at that time.
+- `clusters.record_servers text[] NOT NULL DEFAULT '{}'`: the servers at which runtime-manager made, or may have made, an ArgoCD record for the cluster. It stays filled after READY, so a rotation, a login change, a move, the refresh and an offboard also touch only records at these servers. It is always empty for an adopted cluster, and a new life of an OFFBOARDED cluster starts with an empty list. It is the only proof that a record belongs to runtime-manager; `argocd_endpoint` only shows the last attempt. It is internal: not in the API, the events or the audit log. The migration fills it with the server of each cluster that is ONBOARDING at that time. Migration `0007_record_servers.sql` does the same for each onboarded cluster that is READY or OFFBOARDING.
 - `cluster_event()` is replaced: the type depends on `origin`, and the data gains `origin`.
 
 ## 6. Reconciler and offboard

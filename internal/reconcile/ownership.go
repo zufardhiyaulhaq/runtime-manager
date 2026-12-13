@@ -86,10 +86,15 @@ func (m *Manager) foreignProject(ctx context.Context, cl store.Cluster) error {
 // clearProjectError removes the last_error that foreignProject set, if any: the
 // project is ours again, or the cluster is being offboarded.
 func (m *Manager) clearProjectError(ctx context.Context, cl store.Cluster) error {
-	if !strings.HasPrefix(cl.LastError, projectErrPrefix) {
+	return m.clearError(ctx, cl, projectErrPrefix)
+}
+
+// clearError removes the last_error of cl when it starts with prefix.
+func (m *Manager) clearError(ctx context.Context, cl store.Cluster, prefix string) error {
+	if !strings.HasPrefix(cl.LastError, prefix) {
 		return nil
 	}
-	return m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, projectErrPrefix, "")
+	return m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, prefix, "")
 }
 
 // showForeignApp keeps the last_error of an IMPORTED row in step with err, the

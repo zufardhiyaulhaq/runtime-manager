@@ -353,7 +353,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	}
 	ac := s.NewArgoCD(resolved)
 	// The push checks the records again, for one made since checkRecords.
-	if err := clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, s.mine(ctx, row)); err != nil {
+	if err := clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, clusterlogin.MineOf(ctx, s.Store, row)); err != nil {
 		return row, false, recordErr(err)
 	}
 	repos, err := s.Store.CatalogRepoURLs(ctx)
@@ -401,20 +401,6 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "onboard", ObjectKind: "cluster", ObjectKey: req.Name, After: row})
 	})
 	return row, err == nil && created, err
-}
-
-// saveTimeout bounds one write of record_servers. It has its own deadline: the
-// push may have used up the one of the call, and the write after it decides
-// whether a retry knows its own record.
-const saveTimeout = 10 * time.Second
-
-// mine is what the row cur says about the ArgoCD records of its onboarding.
-func (s *Service) mine(ctx context.Context, cur store.Cluster) *clusterlogin.Mine {
-	return &clusterlogin.Mine{Servers: cur.RecordServers, Save: func(servers []string) error {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
-		defer cancel()
-		return s.Store.SetRecordServers(ctx, cur.Name, servers)
-	}}
 }
 
 // recordErr maps an error of CheckNew or PushNew.
@@ -467,7 +453,7 @@ func (s *Service) checkRecords(ctx context.Context, want store.Cluster, inst sto
 		return fail(http.StatusUnprocessableEntity, "%v", err)
 	}
 	ac := s.NewArgoCD(resolved)
-	if err := clusterlogin.CheckNew(ctx, ac, want.Name, want.Endpoint.Server, s.mine(ctx, cur)); err != nil {
+	if err := clusterlogin.CheckNew(ctx, ac, want.Name, want.Endpoint.Server, clusterlogin.MineOf(ctx, s.Store, cur)); err != nil {
 		return recordErr(err)
 	}
 	_, err = CheckProject(ctx, ac, want.Name)

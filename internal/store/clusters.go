@@ -44,10 +44,11 @@ type Cluster struct {
 	InventoryMissing bool              `db:"inventory_missing" json:"inventory_missing"`
 	InventoryNote    string            `db:"inventory_note" json:"inventory_note"`
 	Origin           string            `db:"origin" json:"origin"`
-	// RecordServers are the servers (no trailing '/') at which an onboarding
-	// that is not finished made, or may have made, an ArgoCD record. Only a
-	// record at one of them is ours to replace or delete. It is internal and
-	// empty in every state but ONBOARDING.
+	// RecordServers are the servers (no trailing '/') at which runtime-manager
+	// made, or may have made, an ArgoCD record for this cluster. It is the only
+	// proof that a record is ours: one with the cluster's name at any other
+	// server is never replaced or deleted. It is internal, and always empty for
+	// an adopted cluster. In an OFFBOARDED row it means nothing any more.
 	RecordServers []string   `db:"record_servers" json:"-"`
 	State         string     `db:"state" json:"state"`
 	K8sVersion    string     `db:"k8s_version" json:"k8s_version"`
@@ -120,27 +121,26 @@ func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 	return one[Cluster](rows, err)
 }
 
-// SetRecordServers replaces record_servers of a cluster whose onboarding is
-// not finished. Any other cluster is an error: the caller must then not write
-// to ArgoCD. It does not bump rv: nothing a caller sees changed.
+// SetRecordServers replaces record_servers of an onboarded cluster that is
+// ONBOARDING or READY. Any other cluster is an error: the caller must then not
+// write to ArgoCD. It does not bump rv: nothing a caller sees changed.
 func (s *Store) SetRecordServers(ctx context.Context, name string, servers []string) error {
 	if servers == nil {
 		servers = []string{}
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state = 'ONBOARDING' AND origin = 'onboarded'`, name, servers)
+	tag, err := s.pool.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state IN ('ONBOARDING', 'READY') AND origin = 'onboarded'`, name, servers)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("store: cluster %s is not being onboarded", name)
+		return fmt.Errorf("store: cluster %s is not an onboarded cluster that is ONBOARDING or READY", name)
 	}
 	return nil
 }
 
-// SetClusterState changes a cluster's state. READY ends an onboarding, so it
-// clears record_servers.
+// SetClusterState changes a cluster's state. It keeps record_servers.
 func (t *Tx) SetClusterState(name, state string) (Cluster, error) {
-	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET state = $2, record_servers = CASE WHEN $2 = 'READY' THEN '{}' ELSE record_servers END, rv = rv + 1, updated_at = now() WHERE name = $1 RETURNING `+clusterCols, name, state)
+	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET state = $2, rv = rv + 1, updated_at = now() WHERE name = $1 RETURNING `+clusterCols, name, state)
 	return one[Cluster](rows, err)
 }
 
@@ -274,16 +274,23 @@ const NotePrefix = "note: "
 // RefreshErrorPrefix starts every last_error the credential refresh writes.
 const RefreshErrorPrefix = "credential refresh: "
 
+// RecordErrorPrefix starts the last_error about an ArgoCD record of someone
+// else that has the cluster's name. It can stay for long, because the user may
+// not own that record. So every other error may replace it, like a note. The
+// reconciler looks again once per credential_refresh, and then it comes back.
+const RecordErrorPrefix = "cluster record: "
+
 // SetClusterRefsIf is SetClusterRefs for a caller that works from a row it read
 // earlier: it writes only if the row still has version rv. It sets last_error
 // only when setError is true and the current last_error is empty, starts with
-// RefreshErrorPrefix, or is a note (which "" does not clear): an error another flow set (a leftover record, a
-// namespaces error) is never overwritten. It reports whether the row was
-// written. It does not bump rv.
+// RefreshErrorPrefix, or is a note or a RecordErrorPrefix error (which "" does
+// not clear): an error another flow set (a leftover record, a namespaces error)
+// is never overwritten. It reports whether the row was written. It does not
+// bump rv.
 func (s *Store) SetClusterRefsIf(ctx context.Context, name string, rv int64, refsHash, lastError string, setError bool) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE clusters SET refs_hash = $3, refs_checked_at = now(),
-		last_error = CASE WHEN $5 AND (last_error = '' OR starts_with(last_error, $6) OR ($4 <> '' AND starts_with(last_error, $7))) THEN $4 ELSE last_error END
-		WHERE name = $1 AND rv = $2`, name, rv, refsHash, lastError, setError, RefreshErrorPrefix, NotePrefix)
+		last_error = CASE WHEN $5 AND (last_error = '' OR starts_with(last_error, $6) OR ($4 <> '' AND (starts_with(last_error, $7) OR starts_with(last_error, $8)))) THEN $4 ELSE last_error END
+		WHERE name = $1 AND rv = $2`, name, rv, refsHash, lastError, setError, RefreshErrorPrefix, NotePrefix, RecordErrorPrefix)
 	if err != nil {
 		return false, err
 	}

@@ -6,6 +6,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // Refresh runs one refresh with the given row snapshot.
@@ -14,7 +15,7 @@ func (m *Manager) Refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 }
 
 // DeleteRecords deletes the ArgoCD cluster records of a cluster.
-func (m *Manager) DeleteRecords(ctx context.Context, c *argocd.Client, name string) error {
+func (m *Manager) DeleteRecords(ctx context.Context, c *argocd.Client, name string) ([]string, error) {
 	return m.deleteRecords(ctx, c, name)
 }
 
@@ -46,4 +47,10 @@ var ArgoMessage = argoMessage
 // Pass runs one reconcile pass of an ArgoCD instance.
 func (m *Manager) Pass(ctx context.Context, name string) error {
 	return m.pass(ctx, name)
+}
+
+// CheckRecords runs the check for a record of someone else with the cluster's
+// name, with the given row snapshot.
+func (m *Manager) CheckRecords(ctx context.Context, list func() ([]api.Cluster, error), cl store.Cluster) error {
+	return m.checkRecords(ctx, list, cl)
 }

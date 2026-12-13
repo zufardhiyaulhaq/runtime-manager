@@ -2,6 +2,7 @@ package reconcile_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -48,7 +49,7 @@ func (e *env) refreshCluster(refToken bool) {
 		}
 		cfg = `{"token_ref":"` + tokenRef + `"}`
 	}
-	storetest.Exec(e.t, e.store, `UPDATE clusters SET auth_strategy = 'provided-token', auth_config = $1, argocd_endpoint = $2 WHERE name = 'c1'`,
+	storetest.Exec(e.t, e.store, `UPDATE clusters SET auth_strategy = 'provided-token', auth_config = $1, argocd_endpoint = $2, record_servers = '{https://10.0.0.10:6443}' WHERE name = 'c1'`,
 		cfg, `{"server":"https://10.0.0.10:6443","ca_ref":"`+caRef+`"}`)
 }
 
@@ -286,6 +287,7 @@ func TestRefreshKeepsLeftoverError(t *testing.T) {
 	e.start()
 	e.storedHash()
 	const other = "https://10.9.9.9:6443"
+	storetest.Exec(t, e.store, `UPDATE clusters SET record_servers = record_servers || $1`, []string{other})
 	e.argo.PutCluster(api.Cluster{Name: "c1", Server: other})
 	e.argo.FailClusterDelete(other)
 	if err := e.creds.Put(bg, caRef, []byte("ca-two")); err != nil {
@@ -402,5 +404,107 @@ func TestRefreshFailureKeepsLeftoverMessage(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if got := e.lastError(); got != leftover {
 		t.Errorf("after a good refresh last_error = %q, want the leftover message", got)
+	}
+}
+
+// A pushed CA leaves the record of someone else with the same name, and says
+// that it is there. Later checks keep the message until that record is gone.
+func TestRefreshKeepsForeignRecord(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: 50 * time.Millisecond})
+	e.refreshCluster(true)
+	const team = "https://10.9.9.9:6443"
+	e.argo.PutCluster(api.Cluster{Name: "c1", Server: "https://10.0.0.10:6443"})
+	e.argo.PutCluster(api.Cluster{Name: "c1", Server: team, Config: api.ClusterConfig{BearerToken: "team"}})
+	e.start()
+	e.storedHash()
+	if err := e.creds.Put(bg, caRef, []byte("ca-two")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "new CA in ArgoCD", func() bool {
+		return string(e.argo.Clusters()["https://10.0.0.10:6443"].Config.TLSClientConfig.CAData) == "ca-two"
+	})
+	const want = "cluster record: another ArgoCD record named c1 is at " + team + "; runtime-manager did not make it; Applications that use the name can fail until one of them is gone"
+	waitFor(t, 5*time.Second, "the message", func() bool { return e.lastError() == want })
+	if got := e.argo.Clusters()[team]; got.Config.BearerToken != "team" {
+		t.Errorf("the team's record changed (there: %v)", got.Server != "")
+	}
+	before := e.checkedAt()
+	waitFor(t, 5*time.Second, "later check", func() bool { return e.checkedAt().After(before) })
+	if got := e.lastError(); got != want {
+		t.Errorf("last_error = %q", got)
+	}
+	client := e.deps.NewArgoCD(adapter.ArgoCDInstance{Name: "a1", URL: e.argo.URL(), Token: "argo-token"})
+	if err := client.DeleteClusterByServer(bg, team); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "no message", func() bool { return e.lastError() == "" })
+}
+
+// Someone else's record with our name at our server: the push is refused and
+// the cluster says why.
+func TestRefreshRefusesForeignRecordAtOurServer(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: 50 * time.Millisecond})
+	e.refreshCluster(true)
+	storetest.Exec(t, e.store, `UPDATE clusters SET record_servers = '{}', refs_hash = 'of-old-bytes'`)
+	e.argo.PutCluster(api.Cluster{Name: "c1", Server: "https://10.0.0.10:6443", Config: api.ClusterConfig{BearerToken: "team"}})
+	e.start()
+	waitFor(t, 5*time.Second, "the refusal", func() bool {
+		return strings.HasPrefix(e.lastError(), "credential refresh: ") && strings.Contains(e.lastError(), "cannot prove")
+	})
+	if n := e.argo.Calls(postPath); n != 0 || e.argo.Clusters()["https://10.0.0.10:6443"].Config.BearerToken != "team" {
+		t.Errorf("%d creates sent, want none and the record unchanged", n)
+	}
+}
+
+// The check for such a record reads the cluster list of an ArgoCD instance
+// once per pass, not once per cluster, and not before it is due again.
+func TestForeignRecordCheckReadsOneList(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: time.Hour})
+	advance := e.clock()
+	for i := range 5 {
+		storetest.Exec(t, e.store, `INSERT INTO clusters (name, argocd_instance, auth_strategy, state) VALUES ($1, 'a1', 'provided-token', 'READY')`, fmt.Sprintf("d%d", i))
+	}
+	// The read of the version filters by server.
+	storetest.Exec(t, e.store, `UPDATE clusters SET k8s_version = '1.31', k8s_version_checked_at = now() + interval '1 day'`)
+	m := reconcile.New(e.deps)
+	for i, want := range []int{1, 1, 2} {
+		if i == 2 {
+			advance(2 * time.Hour)
+		}
+		e.pass(m)
+		if n := e.argo.Calls("GET /api/v1/clusters"); n != want {
+			t.Errorf("after pass %d: %d lists, want %d", i+1, n, want)
+		}
+	}
+}
+
+// A move that ended after the pass read the row changes which records are
+// ours. The check then says nothing: it would call our own record foreign.
+func TestForeignRecordCheckSkipsAChangedRow(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: time.Hour})
+	const old, next = "https://10.0.0.10:6443", "https://10.0.0.11:6443"
+	storetest.Exec(t, e.store, `UPDATE clusters SET argocd_endpoint = $1, record_servers = $2`, `{"server":"`+old+`"}`, []string{next})
+	snap, err := e.store.GetCluster(bg, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap.RecordServers = []string{old}
+	m := reconcile.New(e.deps)
+	check := func(cl store.Cluster) string {
+		t.Helper()
+		list := func() ([]api.Cluster, error) {
+			return []api.Cluster{{Name: "c1", Server: next}, {Name: "c1", Server: old}}, nil
+		}
+		if err := m.CheckRecords(bg, list, cl); err != nil {
+			t.Fatal(err)
+		}
+		return e.lastError()
+	}
+	if got := check(snap); got != "" {
+		t.Errorf("last_error = %q, want none", got)
+	}
+	snap.RecordServers = []string{next}
+	if got := check(snap); got != "" {
+		t.Errorf("the record at the cluster's own server: last_error = %q, want none", got)
 	}
 }

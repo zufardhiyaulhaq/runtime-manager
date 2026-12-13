@@ -334,7 +334,8 @@ paths:
       description: >-
         Offboards an onboarded cluster, or releases an adopted one, as an Operation of kind offboard. A READY
         cluster becomes OFFBOARDING and its instances are disabled; the reconciler then deletes the Applications,
-        the AppProject and every ArgoCD cluster record of the cluster, removes the ServiceAccount when the access
+        the AppProject and the ArgoCD cluster records that runtime-manager made (a record of someone else with the
+        cluster's name stays, and the final message says where it is), removes the ServiceAccount when the access
         provider still gives a kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default)
         deletes every Application without cascade, so all objects stay on the cluster. mode=uninstall removes
         each instance with its addon's uninstall_policy, dependents first; the Application of an IMPORTED
@@ -372,6 +373,8 @@ paths:
       description: >-
         Changes how ArgoCD logs in to a READY cluster and pushes the new login. A new config
         replaces the stored auth config. Material and kubeconfig are used in memory only.
+        An ArgoCD record with the cluster's name that runtime-manager did not make stays: at the cluster's own
+        server it is 409, at another server the call works and last_error says where the record is.
         Returns 409 for a strategy that rotates its own token (use :rotate-token), for a cluster that is not READY,
         and for an adopted cluster: its ArgoCD login belongs to the record's owner.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
@@ -391,9 +394,11 @@ paths:
         cannot reach changes nothing (502, the Operation ends FAILED). A server that another live
         cluster uses, or moves to now, is 409 and no Operation is made. This is checked again when a gated change is
         approved and when it runs: then the Operation ends FAILED. A server that has an ArgoCD record with another
-        name is 409, and the Operation ends FAILED.
+        name, or one with this cluster's name that runtime-manager did not make, is 409, and the Operation ends
+        FAILED. A record with this cluster's name that someone else has at any other server stays: the Operation
+        is SUCCEEDED, and last_error says where the record is.
         An adopted cluster is 409 too, and no Operation is made: its ArgoCD record belongs to someone else.
-        When the new record is saved but an old record of this cluster could not be deleted, the cluster moves
+        When the new record is saved but an old one that runtime-manager made could not be deleted, the cluster moves
         to the new endpoint, the Operation ends FAILED, and the call returns 502 with operation_id: send the same
         PATCH again to finish the cleanup. Material and kubeconfig are used in memory only. A trailing '/' on
         server is removed, as ArgoCD does.
@@ -440,6 +445,7 @@ paths:
         When another live cluster uses the same server (only a database from an older build has this), an old token
         Secret without the label runtime-manager.io/token-cluster is kept, because the other cluster may log in with
         it. The answer is 200, and last_error has a note that names it.
+        An ArgoCD record with the cluster's name that runtime-manager did not make is handled as in putArgoCDAuth.
         Returns 409 for a strategy without token rotation, for a cluster that is not READY, and for an adopted
         cluster: its ArgoCD login belongs to the record's owner.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]

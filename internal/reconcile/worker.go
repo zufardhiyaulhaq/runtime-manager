@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/codes"
@@ -62,6 +63,8 @@ func (m *Manager) pass(ctx context.Context, name string) (err error) {
 	if err != nil {
 		return err
 	}
+	// Every cluster record of the instance, read at most once per pass.
+	records := sync.OnceValues(func() ([]api.Cluster, error) { return c.ListClusters(ctx, "", "") })
 	var ready []string
 	for _, cl := range clusters {
 		if cl.State == store.ClusterReady {
@@ -86,6 +89,9 @@ func (m *Manager) pass(ctx context.Context, name string) (err error) {
 		// per pass. It never stops the instance work or the worker.
 		if err := m.refresh(ctx, c, cl); err != nil && ctx.Err() == nil {
 			m.d.Logger.Warn("reconciler: refresh credentials", "cluster", cl.Name, "err", err)
+		}
+		if err := m.checkRecords(ctx, records, cl); err != nil && ctx.Err() == nil {
+			m.d.Logger.Warn("reconciler: check for other cluster records", "cluster", cl.Name, "err", err)
 		}
 		foreign := false // the project is someone else's
 		if err := m.cluster(ctx, c, inst, cl, repos); err != nil {

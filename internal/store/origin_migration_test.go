@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"testing"
@@ -9,13 +10,11 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 )
 
-// An onboarding that is half done when the service is upgraded keeps its
-// proof: before this column, the server in the row was the proof.
-func TestMigrate0006FillsRecordServers(t *testing.T) {
-	t.Parallel()
-	s := storetest.Open(t)
+// migrateTo runs the first n migrations, as a build that has only those does.
+func migrateTo(t *testing.T, s *store.Store, n int) {
+	t.Helper()
 	storetest.Exec(t, s, `CREATE TABLE schema_migrations (version integer PRIMARY KEY)`)
-	for i, name := range store.MigrationNames()[:5] {
+	for i, name := range store.MigrationNames()[:n] {
 		sql, err := os.ReadFile("migrations/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -23,6 +22,14 @@ func TestMigrate0006FillsRecordServers(t *testing.T) {
 		storetest.Exec(t, s, string(sql))
 		storetest.Exec(t, s, `INSERT INTO schema_migrations VALUES ($1)`, i+1)
 	}
+}
+
+// An onboarding that is half done when the service is upgraded keeps its
+// proof: before this column, the server in the row was the proof.
+func TestMigrate0006FillsRecordServers(t *testing.T) {
+	t.Parallel()
+	s := storetest.Open(t)
+	migrateTo(t, s, 5)
 	storetest.Exec(t, s, `INSERT INTO argocd_instances (name, url) VALUES ('a1', 'https://argocd.example.com')`)
 	for name, state := range map[string]string{"on": "ONBOARDING", "ready": "READY", "off": "OFFBOARDING", "gone": "OFFBOARDED"} {
 		storetest.Exec(t, s, `INSERT INTO clusters (name, env, provider, argocd_instance, argocd_endpoint, auth_strategy, state)
@@ -33,12 +40,87 @@ func TestMigrate0006FillsRecordServers(t *testing.T) {
 	if err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string][]string{"on": {"https://10.0.0.1:6443"}, "ready": {}, "off": {}, "gone": {}, "blank": {}}
+	// Migration 0007 fills ready and off.
+	const server = "https://10.0.0.1:6443"
+	want := map[string][]string{"on": {server}, "ready": {server}, "off": {server}, "gone": {}, "blank": {}}
 	for name, w := range want {
 		var got []string
 		if err := s.Pool().QueryRow(ctx, `SELECT record_servers FROM clusters WHERE name = $1`, name).Scan(&got); err != nil || !reflect.DeepEqual(got, w) {
 			t.Errorf("%s: record_servers = %v, err %v, want %v", name, got, err, w)
 		}
+	}
+}
+
+// The clusters from before migration 0007 have a record that runtime-manager
+// made, at the server in the row. Nothing else in the rows changes.
+func TestMigrate0007FillsRecordServers(t *testing.T) {
+	t.Parallel()
+	s := storetest.Open(t)
+	migrateTo(t, s, 6)
+	storetest.Exec(t, s, `INSERT INTO argocd_instances (name, url) VALUES ('a1', 'https://argocd.example.com')`)
+	const ep, trimmed = `{"server": "https://10.0.0.1:6443//", "ca_data": "Q0E="}`, "https://10.0.0.1:6443"
+	want := map[string][]string{}
+	add := func(origin, state, endpoint string, list, after []string) {
+		name := fmt.Sprintf("c%d", len(want))
+		want[name] = after
+		storetest.Exec(t, s, `INSERT INTO clusters (name, env, provider, argocd_instance, argocd_endpoint, auth_strategy, origin, state, record_servers, last_error)
+			VALUES ($1, '', '', 'a1', $2, 'exec', $3, $4, $5, 'x')`, name, endpoint, origin, state, list)
+	}
+	none := []string{}
+	for _, state := range []string{"ONBOARDING", "READY", "OFFBOARDING", "OFFBOARDED"} {
+		filled := none
+		if state == "READY" || state == "OFFBOARDING" {
+			filled = []string{trimmed}
+		}
+		add("onboarded", state, ep, none, filled)
+		add("adopted", state, ep, none, none)
+		for _, blank := range []string{`{}`, `{"server": ""}`, `{"server": null}`, `{"server": "/"}`} {
+			add("onboarded", state, blank, none, none)
+		}
+		other := []string{"https://10.0.0.2:6443"}
+		add("onboarded", state, ep, other, other)
+	}
+	const rest = `SELECT string_agg((to_jsonb(c) - 'record_servers')::text, ' ' ORDER BY name) FROM clusters c`
+	var before, after string
+	if err := s.Pool().QueryRow(ctx, rest).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Pool().QueryRow(ctx, rest).Scan(&after); err != nil || before != after {
+		t.Errorf("another column changed (err %v)", err)
+	}
+	for name, w := range want {
+		c, err := s.GetCluster(ctx, name)
+		if err != nil || !reflect.DeepEqual(c.RecordServers, w) {
+			t.Errorf("%s %s at %q: record_servers = %v, err %v, want %v", c.Origin, c.State, c.Endpoint.Server, c.RecordServers, err, w)
+		}
+	}
+}
+
+// READY keeps the proof of which records are ours, and only a live onboarded
+// cluster can get a new list.
+func TestRecordServersAfterReady(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	upsertOrigin(t, s, "c1", "", store.ClusterOnboarding)
+	set := func(servers ...string) error { return s.SetRecordServers(ctx, "c1", servers) }
+	if err := set("https://10.0.0.1:6443"); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{store.ClusterReady, store.ClusterOffboarding, store.ClusterOffboarded} {
+		mustTx(t, s, func(tx *store.Tx) error { _, err := tx.SetClusterState("c1", state); return err })
+		if c, _ := s.GetCluster(ctx, "c1"); len(c.RecordServers) != 1 {
+			t.Errorf("%s: record_servers = %v, want it kept", state, c.RecordServers)
+		}
+		if err := set("https://10.0.0.1:6443"); (err == nil) != (state == store.ClusterReady) {
+			t.Errorf("%s: set: %v", state, err)
+		}
+	}
+	upsertOrigin(t, s, "c1", "adopted", store.ClusterReady)
+	if err := set("https://10.0.0.1:6443"); err == nil {
+		t.Error("an adopted cluster got a list")
 	}
 }
 

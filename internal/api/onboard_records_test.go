@@ -25,9 +25,7 @@ func (h *harness) ours(server string) {
 	if len(recs) != 1 || recs[0].Server != server || recs[0].Config.BearerToken != "jwt-1" {
 		h.t.Errorf("%d records of c1, want only ours at %s", len(recs), server)
 	}
-	if n := h.count(`SELECT count(*) FROM clusters WHERE name = 'c1' AND record_servers = '{}'`); n != 1 {
-		h.t.Error("a READY cluster still has record_servers")
-	}
+	h.wantRecordServers(server)
 }
 
 // halfOnboard leaves c1 ONBOARDING with our record at argoServer.

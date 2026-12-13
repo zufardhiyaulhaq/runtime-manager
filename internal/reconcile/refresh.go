@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // needsMaterialMsg is the last_error of a cluster whose login cannot be
@@ -81,13 +83,14 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 		return m.refreshFailed(ctx, cl, err.Error(), err)
 	}
 	// Same server, so this is one upsert. An ErrCleanup error means ArgoCD
-	// saved the login, but old records with the same name at another server
-	// could not be listed or deleted. That is saved as last_error below.
-	stale, err := clusterlogin.Push(ctx, c, cl, cl.Endpoint.Server, res.Config)
+	// saved the login, but old records of ours at another server could not be
+	// listed or deleted. That, or a record of someone else with the same name,
+	// is saved as last_error below.
+	left, err := clusterlogin.Push(ctx, c, cl, cl.Endpoint.Server, res.Config, clusterlogin.MineOf(ctx, m.d.Store, cl))
 	if err != nil && !errors.Is(err, clusterlogin.ErrCleanup) {
 		return m.refreshFailed(ctx, cl, "ArgoCD cluster record: "+err.Error(), err)
 	}
-	leftover := clusterlogin.LeftoverMessage(stale, err)
+	lastError := left.LastError(cl.Name, err)
 	var out store.Cluster
 	err = m.d.Store.InTx(ctx, func(tx *store.Tx) error {
 		cur, err := tx.GetClusterForUpdate(cl.Name)
@@ -100,10 +103,11 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 		if out, err = tx.SetClusterLogin(cl.Name, cl.Endpoint, cl.AuthConfig, res.RefsHash); err != nil {
 			return err
 		}
-		if leftover != "" {
-			// Not a refresh error (no prefix): later checks keep it until a
-			// push cleans up the old records.
-			if out, err = tx.SetClusterError(cl.Name, leftover); err != nil {
+		if lastError != "" {
+			// Not a refresh error (no prefix of ours): a later good refresh
+			// keeps it. A push ends it, and checkRecords when it is only about
+			// a record of someone else.
+			if out, err = tx.SetClusterError(cl.Name, lastError); err != nil {
 				return err
 			}
 		}
@@ -114,8 +118,8 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 	if err != nil {
 		return m.refreshFailed(ctx, cl, "save the new login: "+err.Error(), err)
 	}
-	if leftover != "" {
-		m.d.Logger.Warn("reconciler: cluster record left behind", "cluster", cl.Name, "err", leftover)
+	if lastError != "" {
+		m.d.Logger.Warn("reconciler: more than one ArgoCD record of the cluster", "cluster", cl.Name, "err", lastError)
 	}
 	// Mark the check; keep last_error as the transaction left it.
 	_, err = m.d.Store.SetClusterRefsIf(ctx, cl.Name, out.RV, res.RefsHash, "", false)
@@ -138,4 +142,36 @@ func (m *Manager) refreshFailed(ctx context.Context, cl store.Cluster, msg strin
 		return errors.Join(cause, err)
 	}
 	return cause
+}
+
+// checkRecords keeps the last_error about a record of someone else with the
+// name of cl in step with ArgoCD, as often as the refresh: such a record can
+// come and go without a push. cl is the row as it was before list was first
+// called. list gives every cluster record of the ArgoCD instance.
+//
+// When the row changed since, a push or a move may have changed which records
+// are ours after list read them, so nothing is written. The record at the
+// cluster's own server is never "another" one, also when a database that an
+// older build used does not say that it is ours.
+func (m *Manager) checkRecords(ctx context.Context, list func() ([]api.Cluster, error), cl store.Cluster) error {
+	if clusterlogin.CheckOwner(cl) != nil || !m.refreshDue(cl) {
+		return nil
+	}
+	recs, err := list()
+	if err != nil {
+		return err
+	}
+	now, err := m.d.Store.GetCluster(ctx, cl.Name)
+	if err != nil {
+		return err
+	}
+	if now.State != store.ClusterReady || now.RV != cl.RV || !slices.Equal(now.RecordServers, cl.RecordServers) {
+		return nil
+	}
+	ours := append(slices.Clone(now.RecordServers), clusterlogin.TrimServer(now.Endpoint.Server))
+	msg := clusterlogin.ForeignMessage(cl.Name, clusterlogin.Foreign(recs, cl.Name, ours))
+	if msg != "" && strings.HasPrefix(now.LastError, msg) {
+		return nil // a rotation may have added its note
+	}
+	return m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, store.RecordErrorPrefix, msg)
 }

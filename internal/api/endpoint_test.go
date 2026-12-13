@@ -291,7 +291,7 @@ func TestEndpointRowSaveFails(t *testing.T) {
 	ctx := t.Context()
 	for _, q := range []string{
 		`CREATE FUNCTION rm_block_cluster_update() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'blocked by test'; END $$ LANGUAGE plpgsql`,
-		`CREATE TRIGGER rm_block BEFORE UPDATE ON clusters FOR EACH ROW EXECUTE FUNCTION rm_block_cluster_update()`,
+		`CREATE TRIGGER rm_block BEFORE UPDATE OF argocd_endpoint ON clusters FOR EACH ROW EXECUTE FUNCTION rm_block_cluster_update()`,
 	} {
 		if _, err := h.store.Pool().Exec(ctx, q); err != nil {
 			t.Fatal(err)
