@@ -41,3 +41,23 @@ func TestMigrate0006FillsRecordServers(t *testing.T) {
 		}
 	}
 }
+
+func TestUpsertClusterResetsRecordServersOfOffboarded(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	upsertOrigin(t, s, "c1", "", store.ClusterOnboarding)
+	storetest.Exec(t, s, `UPDATE clusters SET record_servers = '{https://10.0.0.1:6443}' WHERE name = 'c1'`)
+	// An ONBOARDING row keeps its list.
+	upsertOrigin(t, s, "c1", "", store.ClusterOnboarding)
+	got, _ := s.GetCluster(ctx, "c1")
+	if len(got.RecordServers) != 1 {
+		t.Fatalf("ONBOARDING row: record_servers = %v, want it kept", got.RecordServers)
+	}
+	// An OFFBOARDED row starts a new life with an empty list.
+	storetest.Exec(t, s, `UPDATE clusters SET state = 'OFFBOARDED' WHERE name = 'c1'`)
+	upsertOrigin(t, s, "c1", "adopted", store.ClusterOnboarding)
+	got, _ = s.GetCluster(ctx, "c1")
+	if len(got.RecordServers) != 0 {
+		t.Fatalf("OFFBOARDED row: record_servers = %v, want empty", got.RecordServers)
+	}
+}
