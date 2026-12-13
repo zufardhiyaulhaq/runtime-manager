@@ -16,7 +16,8 @@ import (
 //     worker backs off.
 //   - One cluster (clusterError): ArgoCD itself failed (argocd.ErrServer) on a
 //     call about a cluster as a whole. Only the instances of that cluster are
-//     UNKNOWN. Their Operations do not time out on it.
+//     UNKNOWN. Their Operations do not time out on it. Only an offboard does,
+//     and only while ArgoCD works for another cluster.
 //   - One object (every other error): ArgoCD refused or failed on one
 //     Application, for example because it cannot reach the cluster. It shows on
 //     that instance, and its Operation times out.

@@ -43,7 +43,7 @@ func (m *Manager) Namespaces(ctx context.Context, c *argocd.Client, inst adapter
 
 // DeleteApp sends one Application delete through the breaker.
 func (m *Manager) DeleteApp(ctx context.Context, c *argocd.Client, argocdName, name, appNS, project string, cascade bool) error {
-	return m.deleteApp(ctx, c, argocdName, name, appNS, project, cascade)
+	return m.deleteApp(ctx, c, argocdName, source{}, name, appNS, project, cascade)
 }
 
 // ResourceDiffs lists the objects that differ, as an adopt reports them.

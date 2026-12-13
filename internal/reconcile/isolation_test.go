@@ -147,7 +147,7 @@ func TestUnreachableClusterDoesNotStopOthers(t *testing.T) {
 // managed-resources call of an adopt.
 func TestServerErrorIsPerObject(t *testing.T) {
 	setup := func(t *testing.T) (*env, *reconcile.Manager, func(time.Duration)) {
-		e := newEnv(t, config.Reconcile{OperationTimeout: time.Hour})
+		e := newEnv(t, config.Reconcile{Interval: time.Hour, OperationTimeout: time.Hour})
 		e.cluster("c2")
 		e.addon("a", "cascade")
 		return e, nil, e.clock()
@@ -226,7 +226,7 @@ var clusterCalls = map[string]string{
 func TestClusterFailureIsPerCluster(t *testing.T) {
 	for name, object := range clusterCalls {
 		t.Run(name, func(t *testing.T) {
-			e := newEnv(t, config.Reconcile{OperationTimeout: time.Hour})
+			e := newEnv(t, config.Reconcile{Interval: time.Hour, OperationTimeout: time.Hour})
 			storetest.Exec(t, e.store, `UPDATE clusters SET argocd_endpoint = '{"server":"https://10.0.0.10:6443"}'`)
 			e.cluster("c2")
 			e.addon("a", "cascade")
@@ -405,7 +405,7 @@ func TestFailedClusterDoesNotWakeTheWorker(t *testing.T) {
 func TestOffboardServerErrorIsPerCluster(t *testing.T) {
 	for name, object := range map[string]string{"project": "addons-c1", "list": "list:addons-c1", "application": "c1-a"} {
 		t.Run(name, func(t *testing.T) {
-			e := newEnv(t, config.Reconcile{OperationTimeout: time.Hour})
+			e := newEnv(t, config.Reconcile{Interval: time.Hour, OperationTimeout: time.Hour})
 			e.cluster("c2")
 			e.addon("a", "cascade")
 			e.put("a", nil)

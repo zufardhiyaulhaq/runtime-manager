@@ -90,7 +90,7 @@ func TestForeignProjectStopsItsCluster(t *testing.T) {
 	for name, p := range map[string]api.AppProject{"a team's project": theirs, "our project without its label": unlabelled} {
 		for _, origin := range []string{store.OriginOnboarded, store.OriginAdopted} {
 			t.Run(name+"/"+origin, func(t *testing.T) {
-				e := newEnv(t, config.Reconcile{OrphanScanInterval: time.Nanosecond})
+				e := newEnv(t, config.Reconcile{Interval: time.Minute, OrphanScanInterval: time.Nanosecond})
 				storetest.Exec(t, e.store, `UPDATE clusters SET origin = $1 WHERE name = 'c1'`, origin)
 				storetest.Exec(t, e.store, `INSERT INTO clusters (name, argocd_instance, auth_strategy, state) VALUES ('c2', 'a1', 'serviceaccount-token', 'READY')`)
 				advance := e.clock()
@@ -207,7 +207,7 @@ func TestForeignApplicationNotOverwritten(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e := newEnv(t, config.Reconcile{})
+			e := newEnv(t, config.Reconcile{Interval: time.Minute})
 			advance := e.clock()
 			e.addon("a", "cascade")
 			e.addon("b", "cascade")
@@ -279,7 +279,7 @@ func TestForeignNamespacesApplicationNotOverwritten(t *testing.T) {
 func TestUninstallKeepsForeignApplication(t *testing.T) {
 	for _, policy := range []string{"cascade", "orphan"} {
 		t.Run(policy, func(t *testing.T) {
-			e := newEnv(t, config.Reconcile{})
+			e := newEnv(t, config.Reconcile{Interval: time.Minute})
 			advance := e.clock()
 			e.addon("a", policy)
 			e.put("a", nil)

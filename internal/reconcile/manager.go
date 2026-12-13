@@ -135,6 +135,11 @@ type Manager struct {
 	// stopped in the last pass, kept in leader memory (see firstStep).
 	stopMu    sync.Mutex
 	stoppedAt map[string]stop
+
+	// deletedMu guards deleted: what the running offboard of each cluster began
+	// to delete, kept in leader memory (see firstDelete).
+	deletedMu sync.Mutex
+	deleted   map[string]offboardDeletes
 }
 
 // New returns a Manager.
@@ -179,7 +184,7 @@ func New(d Deps) *Manager {
 		d.Config.ClusterConcurrency = 10
 	}
 	return &Manager{d: d, breakers: map[string]*breaker{}, scans: map[string]time.Time{}, recordChecks: map[string]time.Time{}, errTimes: map[string]time.Time{},
-		pushes: make(chan struct{}, maxAllPushes), lateAnswer: lateAnswer, stoppedAt: map[string]stop{}}
+		pushes: make(chan struct{}, maxAllPushes), lateAnswer: lateAnswer, stoppedAt: map[string]stop{}, deleted: map[string]offboardDeletes{}}
 }
 
 // IsLeader reports whether this replica runs the workers now.

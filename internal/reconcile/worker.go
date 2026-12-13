@@ -83,8 +83,9 @@ func (m *Manager) pass(ctx context.Context, name string) (err error) {
 	var (
 		mu            sync.Mutex // guards the rest
 		tried, failed int
-		last          error // of a cluster that failed as a whole
-		wide          error // the first that is workerWide
+		last          error    // of a cluster that failed as a whole
+		offboards     []string // the OFFBOARDING clusters that failed as a whole
+		wide          error    // the first that is workerWide
 	)
 	eachCluster(ctx, m.clusterLimit(), clusters, func(cl store.Cluster) bool {
 		did, err := m.clusterPass(ctx, p, cl)
@@ -101,6 +102,9 @@ func (m *Manager) pass(ctx context.Context, name string) (err error) {
 			return false
 		case isClusterError(err):
 			failed, last = failed+1, err
+			if cl.State == store.ClusterOffboarding {
+				offboards = append(offboards, cl.Name)
+			}
 		}
 		return true
 	})
@@ -114,6 +118,16 @@ func (m *Manager) pass(ctx context.Context, name string) (err error) {
 	}
 	if failed > 0 && failed == tried {
 		return fmt.Errorf("%w: %w", errEveryCluster, last)
+	}
+	// ArgoCD works, so the time of these offboards counts.
+	for _, name := range offboards {
+		op, err := m.d.Store.RunningClusterOperation(ctx, name, approval.KindOffboard)
+		if err == nil && op != nil {
+			err = m.progress(ctx, op, op.Message, "")
+		}
+		if err != nil {
+			m.d.Logger.Warn("reconciler: offboard", "cluster", name, "err", err)
+		}
 	}
 	return nil
 }
@@ -254,7 +268,9 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 	healthy := map[string]bool{}
 	steps := make([]string, 0, len(list)+1)
 	for _, i := range list {
-		if i.Desired && i.Health == "Healthy" {
+		// Another tool runs an IMPORTED addon, and its health is not known here.
+		// It counts as healthy for the addons that depend on it.
+		if i.Desired && (i.Health == "Healthy" || i.ManagementMode == "IMPORTED") {
 			healthy[i.Addon] = true
 		}
 		steps = append(steps, i.Instance)
@@ -488,7 +504,7 @@ func (m *Manager) uninstall(ctx context.Context, c *argocd.Client, inst adapter.
 	if err != nil {
 		return err
 	}
-	err = m.deleteApp(ctx, c, inst.Name, appName, inst.Namespace, project, ad.UninstallPolicy != "orphan")
+	err = m.deleteApp(ctx, c, inst.Name, source{cluster: cl.Name}, appName, inst.Namespace, project, ad.UninstallPolicy != "orphan")
 	if errors.Is(err, ErrBreakerTripped) {
 		return m.progress(ctx, op, breakerMessage(inst.Name), "")
 	}
@@ -499,25 +515,27 @@ func (m *Manager) uninstall(ctx context.Context, c *argocd.Client, inst adapter.
 }
 
 // progress sets a running operation's message, or fails it after the timeout.
+// Call it when the pass worked on the operation, and not when ArgoCD as a whole
+// failed: the timeout counts only the time between such calls, at most 2 intervals
+// for each one. So the first call never fails the operation, and neither does an
+// outage, a time without a token or a time without a leader.
 func (m *Manager) progress(ctx context.Context, op *store.Operation, msg, cause string) error {
+	return m.count(ctx, op, msg, cause, false)
+}
+
+// count is progress. With reset the time starts again at 0.
+func (m *Manager) count(ctx context.Context, op *store.Operation, msg, cause string, reset bool) error {
 	if op == nil {
 		return nil
-	}
-	started := op.CreatedAt
-	if op.StartedAt != nil {
-		started = *op.StartedAt
-	}
-	if m.d.Now().Sub(started) > m.d.Config.OperationTimeout {
-		final := fmt.Sprintf("timed out after %s: %s", m.d.Config.OperationTimeout, msg)
-		if cause != "" {
-			final += ": " + cause
-		}
-		return m.d.Store.FinishOperation(ctx, op.ID, store.OpFailed, final)
 	}
 	if cause != "" {
 		msg += ": " + cause
 	}
-	return m.d.Store.SetOperationMessage(ctx, op.ID, msg)
+	active, err := m.d.Store.ProgressOperation(ctx, op.ID, msg, m.d.Now(), 2*m.d.Config.Interval, reset)
+	if err != nil || active <= m.d.Config.OperationTimeout {
+		return err
+	}
+	return m.d.Store.FinishOperation(ctx, op.ID, store.OpFailed, fmt.Sprintf("timed out after %s: %s", m.d.Config.OperationTimeout, msg))
 }
 
 // errorConditions are the Application condition types that mean something is

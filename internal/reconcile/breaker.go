@@ -17,6 +17,11 @@ import (
 // caller shows breakerMessage on its Operation and goes on with the pass.
 var ErrBreakerTripped = errors.New("delete breaker tripped")
 
+// errWaitForSlot is a cascade delete of an offboard that waits for its turn: the
+// offboard sent all that it may send in one minute. Nothing tripped, and the next
+// passes send the rest.
+var errWaitForSlot = errors.New("waiting for a free slot of the delete breaker")
+
 // breakerWindow is how far back the breaker counts cascade deletes.
 const breakerWindow = time.Minute
 
@@ -31,12 +36,24 @@ const breakerWindow = time.Minute
 type breaker struct {
 	mu sync.Mutex
 	// recent holds each Application with a cascade delete in the window,
-	// keyed by "<namespace>/<name>", with the time of that delete.
-	recent map[string]time.Time
+	// keyed by "<namespace>/<name>".
+	recent map[string]sentDelete
 	// tripped is the row's state at the last read; at is its trip time
 	// (zero when this leader tripped it and has not read the row since).
 	tripped bool
 	at      time.Time
+}
+
+// source is where a delete comes from: the cluster, and if its offboard sends it.
+type source struct {
+	cluster  string
+	offboard bool
+}
+
+// sentDelete is one cascade delete in the window.
+type sentDelete struct {
+	at   time.Time
+	from source
 }
 
 func breakerMessage(argocdName string) string {
@@ -49,7 +66,7 @@ func (m *Manager) breakerOf(argocdName string) *breaker {
 	defer m.mu.Unlock()
 	b, ok := m.breakers[argocdName]
 	if !ok {
-		b = &breaker{recent: map[string]time.Time{}}
+		b = &breaker{recent: map[string]sentDelete{}}
 		m.breakers[argocdName] = b
 	}
 	return b
@@ -111,7 +128,11 @@ func (m *Manager) setBreakerGauge(argocdName string, tripped bool) {
 // 60 s; when MaxCascadeDeletesPerMinute are already there, it trips the
 // breaker on the row and sends nothing. An Application counts once in the
 // window: sending its delete again (it is still being deleted) adds nothing.
-func (m *Manager) deleteApp(ctx context.Context, c *argocd.Client, argocdName, name, appNS, project string, cascade bool) error {
+//
+// An offboard removes one cluster on purpose, so it does not trip the breaker
+// alone: it waits with errWaitForSlot (see takeSlot). Deletes on more than one
+// cluster, or of many separate uninstalls, still trip it.
+func (m *Manager) deleteApp(ctx context.Context, c *argocd.Client, argocdName string, from source, name, appNS, project string, cascade bool) error {
 	if !cascade {
 		err := c.DeleteApplication(ctx, name, appNS, project, false)
 		m.countDelete(argocdName, false, err)
@@ -119,7 +140,7 @@ func (m *Manager) deleteApp(ctx context.Context, c *argocd.Client, argocdName, n
 	}
 	key, now := appNS+"/"+name, m.d.Now()
 	b := m.breakerOf(argocdName)
-	again, err := m.takeSlot(ctx, b, argocdName, name, key, now)
+	again, err := m.takeSlot(ctx, b, argocdName, from, name, key, now)
 	if err != nil {
 		return err
 	}
@@ -128,7 +149,7 @@ func (m *Manager) deleteApp(ctx context.Context, c *argocd.Client, argocdName, n
 		// Nothing was deleted: give the slot back. Until now it counted, so
 		// with clusters in parallel it can trip the breaker one delete early.
 		b.mu.Lock()
-		if at, ok := b.recent[key]; ok && at.Equal(now) {
+		if d, ok := b.recent[key]; ok && d.at.Equal(now) {
 			delete(b.recent, key)
 		}
 		b.mu.Unlock()
@@ -138,9 +159,18 @@ func (m *Manager) deleteApp(ctx context.Context, c *argocd.Client, argocdName, n
 }
 
 // takeSlot counts the cascade delete of one Application in the window before it
-// is sent, or refuses it with ErrBreakerTripped. again is true when the
-// Application was already counted.
-func (m *Manager) takeSlot(ctx context.Context, b *breaker, argocdName, name, key string, now time.Time) (again bool, err error) {
+// is sent, or refuses it with ErrBreakerTripped or errWaitForSlot. again is true
+// when the Application was already counted.
+//
+// The offboard of one cluster takes at most all slots but one, so that a single
+// uninstall on another cluster in the same minute does not find the window full.
+// With that many of its own deletes in the window, its next one waits. This says
+// nothing about other deletes: the offboards of 2 clusters fill the window
+// together and trip.
+//
+// A new leader starts with an empty window. A paced offboard then goes on at once,
+// so in the minute of a leader change it can send up to 2 times as many.
+func (m *Manager) takeSlot(ctx context.Context, b *breaker, argocdName string, from source, name, key string, now time.Time) (again bool, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	tripped, err := m.readBreaker(ctx, b, argocdName)
@@ -150,20 +180,27 @@ func (m *Manager) takeSlot(ctx context.Context, b *breaker, argocdName, name, ke
 	if tripped {
 		return false, ErrBreakerTripped
 	}
-	for k, at := range b.recent {
-		if now.Sub(at) > breakerWindow {
+	own := 0 // the deletes of the same source
+	for k, d := range b.recent {
+		switch {
+		case now.Sub(d.at) > breakerWindow:
 			delete(b.recent, k)
+		case d.from == from:
+			own++
 		}
 	}
 	if _, again := b.recent[key]; again {
 		return true, nil
 	}
-	max := m.d.Config.MaxCascadeDeletesPerMinute
-	if len(b.recent) < max {
-		b.recent[key] = now
+	limit := m.d.Config.MaxCascadeDeletesPerMinute
+	if from.offboard && own >= offboardSlots(limit) {
+		return false, errWaitForSlot
+	}
+	if len(b.recent) < limit {
+		b.recent[key] = sentDelete{now, from}
 		return false, nil
 	}
-	msg := fmt.Sprintf("%d cascade deletes in one minute; the delete of Application %s was not sent", max, name)
+	msg := fmt.Sprintf("%d cascade deletes in one minute; the delete of Application %s was not sent", limit, name)
 	if err := m.d.Store.TripDeleteBreaker(ctx, argocdName, msg); err != nil {
 		// Not tripped on the row: the full window refuses the next
 		// cascade delete too, and tries again.
@@ -172,9 +209,13 @@ func (m *Manager) takeSlot(ctx context.Context, b *breaker, argocdName, name, ke
 	b.tripped, b.at = true, time.Time{}
 	m.setBreakerGauge(argocdName, true)
 	m.d.Logger.Error("reconciler: delete breaker tripped; an admin must reset it",
-		"argocd", argocdName, "application", name, "max_cascade_deletes_per_minute", max)
+		"argocd", argocdName, "application", name, "max_cascade_deletes_per_minute", limit)
 	return false, ErrBreakerTripped
 }
+
+// offboardSlots is how many of the limit one offboard may use: all but one, and at
+// least one.
+func offboardSlots(limit int) int { return max(1, limit-1) }
 
 // beingDeleted reports an Application that ArgoCD is still deleting: a delete
 // was accepted and its finalizer has not finished. The reconciler sends it no

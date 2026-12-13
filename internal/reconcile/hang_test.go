@@ -24,7 +24,7 @@ const noAnswer = "ArgoCD did not answer in time; the cluster may not be reachabl
 // waits a short time.
 func hangEnv(t *testing.T) (*env, func(time.Duration)) {
 	t.Helper()
-	e := newEnv(t, config.Reconcile{OperationTimeout: time.Hour})
+	e := newEnv(t, config.Reconcile{Interval: time.Hour, OperationTimeout: time.Hour})
 	hc := &http.Client{Timeout: 400 * time.Millisecond}
 	e.deps.NewArgoCD = func(i adapter.ArgoCDInstance) *argocd.Client { return argocd.New(i, hc) }
 	e.cluster("c2")

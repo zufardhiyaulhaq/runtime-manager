@@ -45,7 +45,7 @@ Every ArgoCD can have a record at `https://kubernetes.default.svc`, for the clus
 - An install, an uninstall and an offboard are accepted, and wait. The message of the Operation says that the token is missing. Nothing is reported as installed, uninstalled or offboarded.
 - The hourly refresh of credentials waits too. The state and health of the addons are the last known ones.
 
-When the token is there again, all of it goes on. An Operation that waited longer than `reconcile.operation_timeout` can end `FAILED` then. Send that change again.
+When the token is there again, all of it goes on.
 
 ## Move an ArgoCD to a new URL
 

@@ -305,6 +305,8 @@ A release also works while the cluster is `ONBOARDING`. Use it for an adopt that
 - `mode=orphan` (the default) deletes the Applications without cascade, so everything keeps running on the cluster.
 - `mode=uninstall` uninstalls each addon with its own `uninstall_policy`, dependents first.
 
+With many addons, `mode=uninstall` takes some minutes. The [delete breaker](#argocd-instances) limits the cascade deletes, so the offboard sends a part of them each minute. Its message is then `deleting <n> Applications, at most <max> each minute`. It does not time out while ArgoCD accepts new deletes.
+
 Then runtime-manager deletes the AppProject and the [ArgoCD cluster records that it made](#argocd-cluster-records), and the ServiceAccount when it can still reach the cluster and [no other login uses it](#the-serviceaccount-on-the-cluster). The name can be onboarded again later. When a project `addons-<cluster>` or a cluster record of someone else was kept, rename or delete it first.
 
 What stays after an offboard or a release, in both modes:
@@ -316,7 +318,7 @@ What stays after an offboard or a release, in both modes:
 
 An Application that no instance owns, or that has no runtime-manager label, is never deleted. When it is in a project with the label, the Operation waits and names it. If it has the name of an instance, `mode=uninstall` also keeps the addons that this instance depends on until the Application is gone or has the label. Delete it or move it to another project. If runtime-manager made it and someone removed the label, add the label again.
 
-runtime-manager counts an object as deleted only when ArgoCD itself says so. When a proxy or an ingress in front of ArgoCD answers `404` or a web page, the Operation shows the error and waits. After ArgoCD is back, the offboard goes on, unless the Operation timed out first. Then send the `DELETE` again.
+runtime-manager counts an object as deleted only when ArgoCD itself says so. When a proxy or an ingress in front of ArgoCD answers `404` or a web page, the Operation shows the error and waits. After ArgoCD is back, the offboard goes on. The time of the outage does not count for [the timeout](../reference/configuration.md#reconcile).
 
 ## ArgoCD instances
 
@@ -328,8 +330,8 @@ A failure stops as little as it can:
 
 | What fails | What you see |
 |---|---|
-| ArgoCD does not answer, a proxy answers instead of it, or it refuses the token | Every instance on its `READY` clusters is `UNKNOWN`. runtime-manager waits before the next try, at most `reconcile.max_backoff`. |
-| ArgoCD answers with its own error for one cluster (its project, its list of Applications or its cluster record) | Only the instances of that cluster are `UNKNOWN`, and their Operations wait. The other clusters go on. When this is true for every cluster, it counts as the first row. |
+| ArgoCD does not answer, a proxy answers instead of it, or it refuses the token | Every instance on its `READY` clusters is `UNKNOWN`. runtime-manager waits before the next try, at most `reconcile.max_backoff`. Operations wait too, and this time does not count for their timeout. |
+| ArgoCD answers with its own error for one cluster (its project, its list of Applications or its cluster record) | Only the instances of that cluster are `UNKNOWN`, and their Operations wait. An offboard shows the error, and it can time out. The other clusters go on. When this is true for every cluster, it counts as the first row. |
 | ArgoCD answers with its own error for one Application, for example because it cannot reach the cluster | The `last_error` of that instance shows ArgoCD's text, and its Operation fails after `reconcile.operation_timeout`. Everything else goes on. |
 | ArgoCD does not answer in time about one Application, but it answers other calls | The same, with the text `ArgoCD did not answer in time; the cluster may not be reachable from ArgoCD`. |
 
@@ -341,4 +343,6 @@ While ArgoCD waits for such a cluster, a change of its address, a token rotation
 
 An instance leaves `UNKNOWN` by itself when ArgoCD works again.
 
-Each instance has a **delete breaker**. When too many cascade deletes happen in a short time (`reconcile.max_cascade_deletes_per_minute`, default 10), runtime-manager stops sending them until an admin resets the breaker. This keeps one bad change from removing addons from many clusters at once.
+Each instance has a **delete breaker**. It allows a number of cascade deletes in one minute (`reconcile.max_cascade_deletes_per_minute`, default 10). When one more is due, the breaker trips: runtime-manager stops sending cascade deletes until an admin resets the breaker. This keeps one bad change from removing addons from many clusters at once.
+
+An offboard with `mode=uninstall` removes one cluster on purpose, so it does not trip the breaker alone. It sends at most one delete less than the limit in one minute (9 with the default), and the rest in the next minutes. The free place is for one uninstall on another cluster. The breaker still trips when other deletes fill the limit together with the offboard. Examples are 2 uninstalls on another cluster in the same minute, or an offboard of a second cluster with `mode=uninstall`. So offboard clusters with many addons one after the other.

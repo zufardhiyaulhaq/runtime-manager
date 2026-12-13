@@ -48,8 +48,11 @@ import (
 // label.
 //
 // Timeouts follow progress: the Operation fails and the cluster stays
-// OFFBOARDING. A failure of ArgoCD on the project, the list or a record is a
-// clusterError.
+// OFFBOARDING. The time starts again with each Application that ArgoCD begins to
+// delete, because an offboard with more cascade deletes than the breaker allows in
+// one minute waits between them (see takeSlot). A failure of ArgoCD on the project,
+// the list or a record is a clusterError: its time counts only when ArgoCD works
+// for another cluster (see pass).
 func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, op *store.Operation) error {
 	if err := m.clearProjectError(ctx, cl); err != nil {
 		return err
@@ -63,16 +66,14 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	adopted := cl.Origin == store.OriginAdopted
 	p, found, err := c.FindProject(ctx, project)
 	if err != nil {
-		_ = m.progress(ctx, op, "reading the AppProject", err.Error())
-		return aboutCluster(err)
+		return m.offboardStopped(ctx, op, "reading the AppProject", err)
 	}
 	foreign := found && !onboard.ManagedByUs(p.Metadata) // someone else's
 
 	// Step 1.
 	apps, err := c.ListApplications(ctx, project)
 	if err != nil {
-		_ = m.progress(ctx, op, "listing the Applications", err.Error())
-		return aboutCluster(err)
+		return m.offboardStopped(ctx, op, "listing the Applications", err)
 	}
 	live := map[string]bool{}
 	// deleting holds the Applications that ArgoCD is still deleting: they
@@ -127,7 +128,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		strayMsg += ", or add the label " + ourLabel + " to those that runtime-manager made"
 	}
 	if len(present) > 0 {
-		sent, tripped, err := m.deleteApps(ctx, c, inst, cl, present, unlabelledInst, deleting, uninstall)
+		sent, err := m.deleteApps(ctx, c, inst, cl, op, present, unlabelledInst, deleting, uninstall)
 		if err != nil && workerWide(err) {
 			return err
 		}
@@ -139,14 +140,16 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 			}
 		}
 		switch {
-		case tripped:
+		case sent.tripped:
 			msg = breakerMessage(inst.Name)
-		case sent == 0 && len(wait) > 0:
+		case sent.paced:
+			msg = fmt.Sprintf("deleting %d Applications, at most %d each minute", len(present), m.d.Config.MaxCascadeDeletesPerMinute)
+		case sent.all == 0 && len(wait) > 0:
 			sort.Strings(wait)
 			msg = "waiting for ArgoCD to finish deleting " + strings.Join(wait, ", ")
-		case sent == 0 && err == nil && len(unlabelledInst) > 0:
+		case sent.all == 0 && err == nil && len(unlabelledInst) > 0:
 			msg = strayMsg
-		case sent == 0 && err == nil:
+		case sent.all == 0 && err == nil:
 			// uninstall mode, and each one waits for another: a cycle.
 			msg = fmt.Sprintf("waiting: %d Applications each wait for a dependent to go; check depends_on for a cycle, or %s with mode=orphan", len(present), clusterops.Removal(cl))
 		}
@@ -154,7 +157,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		if err != nil {
 			cause = err.Error()
 		}
-		if perr := m.progress(ctx, op, msg, cause); perr != nil {
+		if perr := m.count(ctx, op, msg, cause, sent.first); perr != nil {
 			return perr
 		}
 		return err
@@ -168,7 +171,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		return m.progress(ctx, op, "waiting for ArgoCD to finish deleting "+nsApp, "")
 	}
 	if live[nsApp] {
-		err := m.deleteApp(ctx, c, inst.Name, nsApp, inst.Namespace, project, false)
+		err := m.deleteApp(ctx, c, inst.Name, source{cl.Name, true}, nsApp, inst.Namespace, project, false)
 		if err != nil && !errors.Is(err, argocd.ErrNotFound) {
 			if workerWide(err) {
 				return err
@@ -176,14 +179,13 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 			_ = m.progress(ctx, op, "deleting the namespaces Application", err.Error())
 			return err
 		}
-		return m.progress(ctx, op, "deleting the namespaces Application", "")
+		return m.count(ctx, op, "deleting the namespaces Application", "", err == nil && m.firstDelete(cl.Name, op.ID, nsApp))
 	}
 
 	// Step 3.
 	if found && !foreign {
 		if err := c.DeleteProject(ctx, project); err != nil && !errors.Is(err, argocd.ErrNotFound) {
-			_ = m.progress(ctx, op, "deleting the AppProject", err.Error())
-			return aboutCluster(err)
+			return m.offboardStopped(ctx, op, "deleting the AppProject", err)
 		}
 	}
 	kept := ""
@@ -196,8 +198,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	} else {
 		others, err := m.deleteRecords(ctx, c, cl.Name)
 		if err != nil {
-			_ = m.progress(ctx, op, "deleting the ArgoCD cluster record", err.Error())
-			return aboutCluster(err)
+			return m.offboardStopped(ctx, op, "deleting the ArgoCD cluster record", err)
 		}
 
 		// Step 4.
@@ -211,6 +212,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	}
 
 	// Step 5.
+	m.forgetDeletes(cl.Name)
 	return m.d.Store.InTx(ctx, func(tx *store.Tx) error {
 		cur, err := tx.GetClusterForUpdate(cl.Name)
 		if err != nil {
@@ -241,6 +243,56 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	})
 }
 
+// offboardStopped shows on op that ArgoCD failed on a step about the cluster as a
+// whole, and returns the error. When ArgoCD itself may be down, it counts no time:
+// pass does that, once it knows that ArgoCD works for another cluster.
+func (m *Manager) offboardStopped(ctx context.Context, op *store.Operation, step string, err error) error {
+	err = aboutCluster(err)
+	if workerWide(err) || isClusterError(err) {
+		_ = m.d.Store.SetOperationMessage(ctx, op.ID, step+": "+err.Error())
+	} else {
+		_ = m.progress(ctx, op, step, err.Error())
+	}
+	return err
+}
+
+// offboardDeletes are the Applications that one offboard began to delete.
+type offboardDeletes struct {
+	op   string
+	apps map[string]bool
+}
+
+// firstDelete remembers a delete that ArgoCD accepted, and reports if it is the
+// first one of this Application in the offboard op. One that somebody creates again
+// each time is no progress.
+func (m *Manager) firstDelete(cluster, op, app string) bool {
+	m.deletedMu.Lock()
+	defer m.deletedMu.Unlock()
+	d := m.deleted[cluster]
+	if d.op != op {
+		d = offboardDeletes{op, map[string]bool{}}
+		m.deleted[cluster] = d
+	}
+	first := !d.apps[app]
+	d.apps[app] = true
+	return first
+}
+
+// forgetDeletes forgets what firstDelete remembers about a cluster.
+func (m *Manager) forgetDeletes(cluster string) {
+	m.deletedMu.Lock()
+	defer m.deletedMu.Unlock()
+	delete(m.deleted, cluster)
+}
+
+// deletesSent is what one pass did with the Applications of an offboard.
+type deletesSent struct {
+	all     int  // the deletes that were sent
+	first   bool // ArgoCD began to delete one more Application (see firstDelete)
+	tripped bool // the delete breaker held back a cascade delete
+	paced   bool // a cascade delete waits for the next minute
+}
+
 // deleteApps deletes the Applications of the present instances. In uninstall
 // mode an Application waits while an Application of an addon that depends on
 // its addon is still present; cascade follows the addon's uninstall_policy,
@@ -249,10 +301,10 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 // Application has no label of ours.
 // In orphan mode every Application goes at once, without cascade. An
 // Application in deleting (ArgoCD is still deleting it) gets no delete. It
-// tries every other delete and returns how many it sent, whether the delete
-// breaker held back a cascade delete, and the first other error. Non-cascade
-// deletes still go while the breaker is tripped.
-func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, present, unlabelled []store.Instance, deleting map[string]bool, uninstall bool) (sent int, tripped bool, err error) {
+// tries every other delete and returns what it sent, and the first error that is not
+// about the breaker. Non-cascade deletes still go while the breaker is tripped, or
+// while a cascade delete waits for a slot.
+func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, op *store.Operation, present, unlabelled []store.Instance, deleting map[string]bool, uninstall bool) (sent deletesSent, err error) {
 	project := onboard.ProjectName(cl.Name)
 	addons := map[string]store.Addon{}
 	dependents := slices.Concat(present, unlabelled)
@@ -263,7 +315,7 @@ func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter
 			}
 			ad, err := m.d.Store.GetAddon(ctx, i.Addon)
 			if err != nil {
-				return 0, false, err
+				return sent, err
 			}
 			addons[i.Addon] = ad
 		}
@@ -280,23 +332,31 @@ func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter
 			}
 			cascade = addons[i.Addon].UninstallPolicy == "cascade" && i.ManagementMode == "MANAGED"
 		}
-		err := m.deleteApp(ctx, c, inst.Name, cl.Name+"-"+i.Instance, inst.Namespace, project, cascade)
-		if errors.Is(err, ErrBreakerTripped) {
-			tripped = true
+		name := cl.Name + "-" + i.Instance
+		err := m.deleteApp(ctx, c, inst.Name, source{cl.Name, true}, name, inst.Namespace, project, cascade)
+		switch {
+		case errors.Is(err, ErrBreakerTripped):
+			sent.tripped = true
+			continue
+		case errors.Is(err, errWaitForSlot):
+			sent.paced = true
 			continue
 		}
-		sent++
+		sent.all++
+		if err == nil && m.firstDelete(cl.Name, op.ID, name) {
+			sent.first = true
+		}
 		if err == nil || errors.Is(err, argocd.ErrNotFound) {
 			continue
 		}
 		if workerWide(err) {
-			return sent, tripped, err
+			return sent, err
 		}
 		if first == nil {
 			first = err
 		}
 	}
-	return sent, tripped, first
+	return sent, first
 }
 
 // dependentPresent reports whether another present instance belongs to an

@@ -272,21 +272,6 @@ func TestOperationTimeout(t *testing.T) {
 	}
 }
 
-func TestTimeoutCountsFromStartedAt(t *testing.T) {
-	e := newEnv(t, config.Reconcile{OperationTimeout: 5 * time.Minute})
-	e.addon("a", "cascade")
-	op := e.put("a", nil)
-	// Created 20 minutes ago, started 1 minute ago: not timed out.
-	storetest.Exec(t, e.store, `UPDATE operations SET created_at = now() - interval '20 minutes', started_at = now() - interval '1 minute' WHERE id::text = $1`, op.ID)
-	e.start()
-	waitFor(t, 3*time.Second, "application", func() bool { _, ok := e.app("c1-a"); return ok })
-	e.argo.SetStatus("c1-a", api.ApplicationStatus{Health: api.HealthStatus{Status: "Degraded", Message: "image pull failed"}})
-	time.Sleep(1500 * time.Millisecond)
-	if got := e.op(op.ID); got.State != store.OpRunning {
-		t.Errorf("state = %s (%s), want RUNNING", got.State, got.Message)
-	}
-}
-
 func TestDriftRewritesApplication(t *testing.T) {
 	e := newEnv(t, config.Reconcile{})
 	e.addon("a", "cascade")

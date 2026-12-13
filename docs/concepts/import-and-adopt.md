@@ -28,4 +28,6 @@ ArgoCD's tracking metadata (the `argocd.argoproj.io/tracking-id` annotation and 
 
 When an adopt stops, the row stays `IMPORTED` and the Application stays with auto-sync off, so nothing on the cluster changes. To fix it, import again (with `If-Match`) with the version, release name or values that match what runs, or add the missing name to `previous_applications`, then adopt again. An adopt can be gated like an install: add `adopt` to the `kinds` of a rule.
 
+An addon that depends on an `IMPORTED` one can be installed at once. runtime-manager does not know the health of an `IMPORTED` addon, so it does not wait for it. Check that it works before you install an addon that needs it. After the adopt, the addon must be healthy like every other one.
+
 While a row is `IMPORTED`, runtime-manager never removes the addon from the cluster. An [offboard or a release](clusters.md#offboard) deletes only the Application that an adopt made, without cascade, also with `mode=uninstall`. The objects of the addon stay. One exception: `mode=uninstall` removes a `MANAGED` addon that this one depends on, and when its CRDs go, their objects go too. Use `mode=orphan`, or adopt the addon first.
