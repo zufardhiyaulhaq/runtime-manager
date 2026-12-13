@@ -9,7 +9,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
-	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 // needsMaterialMsg is the last_error of a cluster whose login cannot be
@@ -33,8 +32,9 @@ func (m *Manager) refreshDue(cl store.Cluster) bool {
 // Every failure is saved on the cluster (last_error) with the old hash, so the
 // next pass tries again, and is also returned so the pass can log it. Nothing
 // here ever holds login material: only refs are read, never request input.
+// An adopted cluster is skipped: its login is not ours.
 func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluster) error {
-	if !m.refreshDue(cl) {
+	if clusterlogin.CheckOwner(cl) != nil || !m.refreshDue(cl) {
 		return nil
 	}
 	hash, err := m.d.Login.RefsHash(ctx, cl, cl.Endpoint)
@@ -61,7 +61,7 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 	if err != nil {
 		return err
 	}
-	if cl.State != store.ClusterReady {
+	if cl.State != store.ClusterReady || clusterlogin.CheckOwner(cl) != nil {
 		return nil
 	}
 	if hash, err = m.d.Login.RefsHash(ctx, cl, cl.Endpoint); err != nil {
@@ -83,7 +83,7 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 	// Same server, so this is one upsert. An ErrCleanup error means ArgoCD
 	// saved the login, but old records with the same name at another server
 	// could not be listed or deleted. That is saved as last_error below.
-	stale, err := clusterlogin.Push(ctx, c, api.Cluster{Name: cl.Name, Server: cl.Endpoint.Server, Config: res.Config})
+	stale, err := clusterlogin.Push(ctx, c, cl, cl.Endpoint.Server, res.Config)
 	if err != nil && !errors.Is(err, clusterlogin.ErrCleanup) {
 		return m.refreshFailed(ctx, cl, "ArgoCD cluster record: "+err.Error(), err)
 	}

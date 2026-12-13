@@ -25,14 +25,18 @@ func (s *Service) gateFor(kind string, cl store.Cluster) string {
 // requestGated stores a cluster change that waits for approval. One
 // transaction ends an older waiting Operation of the same kind, locks the
 // cluster row and checks it is still cl and READY, creates the waiting
-// Operation and writes the "<kind>-requested" audit row. The cluster row does not
-// change. params are the Operation params; request is what the audit row
-// shows.
+// Operation and writes the "<kind>-requested" audit row ("release-requested"
+// for the offboard of an adopted cluster). The cluster row does not change.
+// params are the Operation params; request is what the audit row shows.
 func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, gate string, cl store.Cluster, params, request any) (store.Operation, error) {
 	var op store.Operation
 	raw, err := json.Marshal(params)
 	if err != nil {
 		return op, err
+	}
+	action := kind
+	if kind == "offboard" {
+		action = Removal(cl)
 	}
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
 		// The Operation rows first, then the cluster row: the same lock
@@ -56,7 +60,7 @@ func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, g
 		}
 		// The audit row holds the cluster as the API shows it: no auth
 		// config, no material.
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: kind + "-requested", ObjectKind: "cluster", ObjectKey: cl.Name,
+		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: action + "-requested", ObjectKind: "cluster", ObjectKey: cl.Name,
 			Before: cur, After: map[string]any{"operation": op.ID, "gate": gate, "request": request}})
 	})
 	return op, err
@@ -107,16 +111,20 @@ type endpointChange struct {
 // ApplyEndpoint starts an approved endpoint change. It is the approval
 // Applier for kind update-endpoint: tx already holds the Operation row lock.
 // The cluster must still be READY and unchanged since the request
-// (params.rv), and no other endpoint change of it may be RUNNING. The
-// Operation becomes RUNNING; the reconciler then runs the change
-// (RunEndpoint).
+// (params.rv), it may not be adopted, and no other endpoint change of it may
+// be RUNNING. The Operation becomes RUNNING; the reconciler then runs the
+// change (RunEndpoint).
 func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Operation) error {
 	var prm endpointRequest
 	if err := json.Unmarshal(op.Params, &prm); err != nil {
 		return &approval.Refused{Msg: "the Operation params cannot be read: " + err.Error()}
 	}
-	if _, err := s.approvedCluster(tx, op, prm.RV); err != nil {
+	cur, err := s.approvedCluster(tx, op, prm.RV)
+	if err != nil {
 		return err
+	}
+	if err := clusterlogin.CheckOwner(cur); err != nil {
+		return &approval.Refused{Msg: err.Error()}
 	}
 	// The cluster row lock is held, so two approvals cannot both pass here.
 	running, err := tx.RunningClusterOperation(op.Cluster, "update-endpoint")
@@ -172,6 +180,9 @@ func (s *Service) RunEndpoint(ctx context.Context, op store.Operation) error {
 	}
 	if cl.State != store.ClusterReady {
 		return failOp(fmt.Sprintf("cluster %s is %s; this needs a READY cluster", cl.Name, cl.State))
+	}
+	if err := clusterlogin.CheckOwner(cl); err != nil {
+		return failOp(err.Error())
 	}
 	if cl.Endpoint != prm.Request.From {
 		return failOp("the cluster endpoint changed after the approval; send the change again")

@@ -30,7 +30,7 @@ Every cluster has an `origin`: `onboarded` (runtime-manager created its ArgoCD r
 | `install_selector` auto-install | yes | no |
 | Who may do it | admin, no approval gate | admin, no approval gate |
 | Install, upgrade, remove, adopt addon instances | yes | yes |
-| `DELETE /v1/clusters/{c}` | **offboard**: deletes instances (mode), the project, the record, and the ServiceAccount it made | **release**: deletes instances (mode) and the project; the record and its login stay |
+| `DELETE /v1/clusters/{c}` | **offboard**: deletes instances (mode), the project, the record, and the ServiceAccount it made | **release**: deletes instances (mode) and the project, if the project has runtime-manager's label; the record and its login stay. Also possible in ONBOARDING |
 | Event when it becomes READY / OFFBOARDED | `cluster.onboarded` / `cluster.offboarded` | `cluster.adopted` / `cluster.released` |
 
 runtime-manager writes nothing to an adopted record, not even a marker label. The fact that a cluster is adopted lives in runtime-manager's own database. This keeps the change to the team's ArgoCD to one AppProject per cluster.
@@ -64,7 +64,7 @@ POST /v1/clusters/{c}:adopt?dry_run=true|false         (admin)
 6. Upsert the AppProject `addons-<c>`. If a project with that name exists and does not have runtime-manager's managed-by label, someone else made it: adopt returns `409` before step 5 and changes nothing.
 7. Set state READY. The trigger emits `cluster.adopted`.
 
-The call is idempotent. On a READY adopted cluster, a call whose given fields (instance, `env`, `provider`, each label) all match the stored cluster returns that cluster, without reading the record again. Any other value returns `409`, as with onboard. A call that failed half-way leaves ONBOARDING, and the same call again finishes it. `POST /v1/clusters` (onboard) for a name that is adopted returns `409`, and so does adopt for a name that is onboarded, in every state but OFFBOARDED.
+The call is idempotent. On a READY adopted cluster, a call whose given fields (instance, `env`, `provider`, each label) all match the stored cluster returns that cluster, without reading the record again. Any other value returns `409`, as with onboard. A call that failed half-way leaves ONBOARDING, and the same call again finishes it. When that cannot work any more, for example because the record is gone, `DELETE /v1/clusters/{c}` releases the cluster (section 6). `POST /v1/clusters` (onboard) for a name that is adopted returns `409`, and so does adopt for a name that is onboarded, in every state but OFFBOARDED.
 
 Adopt has one way into an onboarding that is not finished. When the cluster is ONBOARDING and runtime-manager made no ArgoCD record for it (`record_servers` is empty, section 5), adopt takes the cluster, from any ArgoCD instance, and the origin becomes `adopted`. This is the way out when an onboard fails and the owner then registers the cluster in ArgoCD. When runtime-manager may have made a record, adopt returns `409` and says to send the onboard call again.
 
@@ -72,7 +72,7 @@ Onboard also returns `409`, and names `:adopt`, when ArgoCD has a record with th
 
 Onboard knows its own records from `record_servers`:
 - The server is added right before ArgoCD is asked to create the record. A lost answer or a crash then does not lose the record.
-- It is removed when ArgoCD itself refused the create, or when a new list shows no record there. After any other failure it stays.
+- It is removed when ArgoCD itself refused to create a new record there, or when a new list shows no record of this name there. After any other failure it stays. A refused create also removes a server that was in the list before: our record there was gone, so a record that is there now belongs to someone else. A refused change of our own record removes nothing.
 - A retry may use the same server or another one. It replaces the record at its own server and deletes the other records in the list.
 - A refused check also removes the servers where ArgoCD has no record of ours any more, so its advice to adopt is correct.
 
@@ -88,8 +88,12 @@ Migration `0006_cluster_origin.sql`:
 ## 6. Reconciler and offboard
 
 - `refresh` skips clusters with `origin=adopted`.
+- One check on the origin guards the login and the record. `:rotate-token`, `PUT .../argocd-auth` and `PATCH .../argocd-endpoint` make it first, so a refused call leaves no Operation and no approval request. An approved or running endpoint change makes it again before it starts and ends FAILED. The code that builds a login and the code that writes or deletes a record make it once more.
 - `cluster()`, instance reconcile and the orphan scan are unchanged. They work only through the AppProject and Applications.
-- `offboard` for `origin=adopted` skips `deleteRecords` and `cleanup`. Everything else is the same, including the stray-Application check and `?mode=orphan|uninstall`.
+- `offboard` for `origin=adopted` is a release. It skips `deleteRecords` and `cleanup`, and it does not read the cluster records, so it works when the owner deleted, renamed or copied the record. The steps for the instances are the same, including the stray-Application check and `?mode=orphan|uninstall`.
+- A release deletes the AppProject only when the project has runtime-manager's managed-by label. A project without it belongs to someone else. It stays, with every Application in it that does not have the label, and the stray check does not count those Applications.
+- A release also works in state ONBOARDING, for an adopt that cannot be finished. It moves the cluster to OFFBOARDING and takes the same steps. The approval gate is for READY clusters only, so it does not apply here. `cluster.released` can then come without a `cluster.adopted` before it. `DELETE` on an ONBOARDING cluster with `origin=onboarded` stays `409`.
+- The Operation kind is `offboard` for both origins. For an adopted cluster the messages, the errors, the approval text and the audit actions (`release-requested`, `release-start`, `release`) say release. The last message says that the ArgoCD record and its login were left as they were.
 
 ## 7. UI
 

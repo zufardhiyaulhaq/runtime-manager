@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -29,21 +30,27 @@ func TrimServer(server string) string { return strings.TrimRight(server, "/") }
 // successful create with it.
 var ErrCleanup = errors.New("new record saved; old records not cleaned")
 
-// Push writes next to ArgoCD and removes the other records with its name
-// (plan decisions D11 and D12):
+// Push writes the record of cl, with login cfg at server, to ArgoCD and removes
+// the other records with its name (plan decisions D11 and D12):
 //
-//  1. List the records at next.Server. One with another name: ErrServerTaken.
-//  2. Create next: with upsert when the record at that server is ours, a
+//  1. List the records at server. One with another name: ErrServerTaken.
+//  2. Create the record: with upsert when the record at that server is ours, a
 //     plain create when there is none. ArgoCD checks the server first; if the
 //     create fails, the error is returned and nothing else was sent.
-//  3. List the records named next.Name and delete, by server, every one not
-//     at next.Server.
+//  3. List the records named cl.Name and delete, by server, every one not
+//     at server.
+//
+// The records of an adopted cluster are not ours: Push sends nothing and
+// returns the error of CheckOwner.
 //
 // stale lists the servers whose records could not be deleted, and err is the
-// first delete error. Applications are never touched. next.Server is trimmed
-// first (TrimServer), as ArgoCD stores it.
-func Push(ctx context.Context, c *argocd.Client, next api.Cluster) (stale []string, err error) {
-	return push(ctx, c, next, nil, nil)
+// first delete error. Applications are never touched. server is trimmed first
+// (TrimServer), as ArgoCD stores it.
+func Push(ctx context.Context, c *argocd.Client, cl store.Cluster, server string, cfg api.ClusterConfig) (stale []string, err error) {
+	if err := CheckOwner(cl); err != nil {
+		return nil, err
+	}
+	return push(ctx, c, api.Cluster{Name: cl.Name, Server: server, Config: cfg}, nil, nil)
 }
 
 // ErrSave means Mine.Save failed. The database is the problem, not ArgoCD.
@@ -143,16 +150,16 @@ func PushNew(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine
 		return err
 	}
 	known := mine.has(next.Server)
-	sent := false
+	sent, plain := false, false
 	// push asks which records are ours as they were before the create.
 	before := &Mine{Servers: mine.Servers}
-	stale, err := push(ctx, c, next, before.has, func() error {
+	stale, err := push(ctx, c, next, before.has, func(upsert bool) error {
 		if !known {
 			if err := mine.set(append(slices.Clone(mine.Servers), next.Server)); err != nil {
 				return err
 			}
 		}
-		sent = true
+		sent, plain = true, !upsert
 		return nil
 	})
 	after := mine.Servers
@@ -164,7 +171,9 @@ func PushNew(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine
 		after = append([]string{next.Server}, stale...)
 	case errors.Is(err, ErrCleanup):
 		// The records could not be listed: all may be there.
-	case !known && errors.As(err, &ae) && ae.Refused():
+	case plain && errors.As(err, &ae) && ae.Refused():
+		// There was no record right before, and ArgoCD made none. One that is
+		// there now is someone else's, also at a server that was in mine.
 		after = mine.without(next.Server)
 	case noRecord(ctx, c, next):
 		after = mine.without(next.Server)
@@ -185,8 +194,8 @@ func noRecord(ctx context.Context, c *argocd.Client, next api.Cluster) bool {
 
 // push is Push. ours, when set, limits the upsert of step 2 and the deletes of
 // step 3 to the servers it accepts. before, when set, runs right before the
-// create is sent; its error stops the push.
-func push(ctx context.Context, c *argocd.Client, next api.Cluster, ours func(server string) bool, before func() error) (stale []string, err error) {
+// create is sent, and gets whether it is an upsert; its error stops the push.
+func push(ctx context.Context, c *argocd.Client, next api.Cluster, ours func(server string) bool, before func(upsert bool) error) (stale []string, err error) {
 	next.Server = TrimServer(next.Server)
 	at, err := c.ListClusters(ctx, "", next.Server)
 	if err != nil {
@@ -203,7 +212,7 @@ func push(ctx context.Context, c *argocd.Client, next api.Cluster, ours func(ser
 		upsert = true
 	}
 	if before != nil {
-		if err := before(); err != nil {
+		if err := before(upsert); err != nil {
 			return nil, err
 		}
 	}

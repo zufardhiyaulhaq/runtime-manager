@@ -266,7 +266,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		case err != nil:
 			return err
 		case cur.Origin == store.OriginAdopted && cur.State == store.ClusterOnboarding:
-			return fail(http.StatusConflict, "the adopt of cluster %s from ArgoCD instance %s is not finished: send POST /v1/clusters/%s:adopt again with that instance", req.Name, cur.ArgoCDInstance, req.Name)
+			return fail(http.StatusConflict, "the adopt of cluster %s from ArgoCD instance %s is not finished: send POST /v1/clusters/%s:adopt again with that instance, or release the cluster with DELETE /v1/clusters/%s", req.Name, cur.ArgoCDInstance, req.Name, req.Name)
 		case cur.State == store.ClusterOffboarding:
 			return fail(http.StatusConflict, "cluster %s (%s) is OFFBOARDING; onboard it again when it is OFFBOARDED", req.Name, cur.Origin)
 		case cur.Origin == store.OriginAdopted && cur.State != store.ClusterOffboarded:
@@ -441,6 +441,16 @@ func (s *Service) checkRecords(ctx context.Context, want store.Cluster, inst sto
 	return nil
 }
 
+// LabelManagedBy with the value ManagedBy is on every ArgoCD object that
+// runtime-manager makes, except the cluster record.
+const (
+	LabelManagedBy = "runtime-manager.io/managed-by"
+	ManagedBy      = "runtime-manager"
+)
+
+// ManagedByUs reports whether an ArgoCD object carries runtime-manager's label.
+func ManagedByUs(o api.ObjectMeta) bool { return o.Labels[LabelManagedBy] == ManagedBy }
+
 // Project is the AppProject of a cluster: this cluster is the only
 // destination and the catalog repos are the only sources.
 func Project(cluster string, repos []string) api.AppProject {
@@ -448,7 +458,7 @@ func Project(cluster string, repos []string) api.AppProject {
 		repos = []string{}
 	}
 	return api.AppProject{
-		Metadata: api.ObjectMeta{Name: ProjectName(cluster), Labels: map[string]string{"runtime-manager.io/managed-by": "runtime-manager"}},
+		Metadata: api.ObjectMeta{Name: ProjectName(cluster), Labels: map[string]string{LabelManagedBy: ManagedBy}},
 		Spec: api.AppProjectSpec{
 			Description:              "Addons of cluster " + cluster + ", managed by runtime-manager",
 			SourceRepos:              repos,

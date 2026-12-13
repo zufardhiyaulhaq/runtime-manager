@@ -31,6 +31,12 @@ import (
 //  5. in one transaction: instances DISABLED, cluster OFFBOARDED, its orphan
 //     rows removed, Operation SUCCEEDED, audit row.
 //
+// An adopted cluster is released. Its ArgoCD record and login belong to
+// someone else, so the records are not even read and step 4 is left out. An
+// AppProject without runtime-manager's label is someone else's too (an adopt
+// that did not finish may leave one): it stays, with every Application in it
+// that has no such label.
+//
 // Timeouts follow progress: the Operation fails and the cluster stays
 // OFFBOARDING.
 func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster) error {
@@ -40,6 +46,16 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	}
 	uninstall := clusterops.OffboardMode(op.Params) == clusterops.ModeUninstall
 	project := onboard.ProjectName(cl.Name)
+	adopted := cl.Origin == store.OriginAdopted
+	foreign := false // the project is someone else's
+	if adopted {
+		p, found, err := c.FindProject(ctx, project)
+		if err != nil {
+			_ = m.progress(ctx, op, "reading the AppProject", err.Error())
+			return err
+		}
+		foreign = found && !onboard.ManagedByUs(p.Metadata)
+	}
 
 	// Step 1.
 	apps, err := c.ListApplications(ctx, project)
@@ -52,7 +68,10 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	// get no second delete.
 	deleting := map[string]bool{}
 	for _, a := range apps {
-		if a.Spec.Project == project { // in case a proxy dropped the filter
+		if a.Spec.Project != project { // in case a proxy dropped the filter
+			continue
+		}
+		if !foreign || onboard.ManagedByUs(a.Metadata) {
 			live[a.Metadata.Name] = true
 			if beingDeleted(a) {
 				deleting[a.Metadata.Name] = true
@@ -92,7 +111,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 			msg = "waiting for ArgoCD to finish deleting " + strings.Join(wait, ", ")
 		case sent == 0 && err == nil:
 			// uninstall mode, and each one waits for another: a cycle.
-			msg = fmt.Sprintf("waiting: %d Applications each wait for a dependent to go; check depends_on for a cycle, or offboard with mode=orphan", len(present))
+			msg = fmt.Sprintf("waiting: %d Applications each wait for a dependent to go; check depends_on for a cycle, or %s with mode=orphan", len(present), clusterops.Removal(cl))
 		}
 		cause := ""
 		if err != nil {
@@ -135,19 +154,29 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	}
 
 	// Step 3.
-	if err := c.DeleteProject(ctx, project); err != nil && !errors.Is(err, argocd.ErrNotFound) {
-		_ = m.progress(ctx, op, "deleting the AppProject", err.Error())
-		return err
+	if !foreign {
+		if err := c.DeleteProject(ctx, project); err != nil && !errors.Is(err, argocd.ErrNotFound) {
+			_ = m.progress(ctx, op, "deleting the AppProject", err.Error())
+			return err
+		}
 	}
-	if err := m.deleteRecords(ctx, c, cl.Name); err != nil {
-		_ = m.progress(ctx, op, "deleting the ArgoCD cluster record", err.Error())
-		return err
-	}
+	var final string
+	if adopted {
+		final = "released; the ArgoCD cluster record and its login were left as they were"
+		if foreign {
+			final += "; the AppProject " + project + " was kept: runtime-manager did not make it"
+		}
+	} else {
+		if err := m.deleteRecords(ctx, c, cl.Name); err != nil {
+			_ = m.progress(ctx, op, "deleting the ArgoCD cluster record", err.Error())
+			return err
+		}
 
-	// Step 4.
-	final := "offboarded"
-	if kept := m.cleanup(ctx, cl); kept != "" {
-		final += "; ServiceAccount kept: " + kept
+		// Step 4.
+		final = "offboarded"
+		if kept := m.cleanup(ctx, cl); kept != "" {
+			final += "; ServiceAccount kept: " + kept
+		}
 	}
 
 	// Step 5.
@@ -177,7 +206,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		}
 		// The audit row holds the cluster as the API shows it: no auth
 		// config, no access config, no login material.
-		return tx.Audit(store.AuditEntry{Actor: op.Actor, Action: "offboard", ObjectKind: "cluster", ObjectKey: cl.Name, Before: cur, After: out})
+		return tx.Audit(store.AuditEntry{Actor: op.Actor, Action: clusterops.Removal(cur), ObjectKind: "cluster", ObjectKey: cl.Name, Before: cur, After: out})
 	})
 }
 
@@ -251,10 +280,18 @@ func dependentPresent(i store.Instance, present []store.Instance, addons map[str
 	return false
 }
 
-// deleteRecords deletes every ArgoCD cluster record named name, by server.
+// deleteRecords deletes every ArgoCD cluster record named name, by server. It
+// reads the cluster again and refuses an adopted one: its records are not ours.
 // clusterlogin.DeleteRecord decides "gone" by listing the server again, never
 // from the delete's status. An empty list means done.
 func (m *Manager) deleteRecords(ctx context.Context, c *argocd.Client, name string) error {
+	cl, err := m.d.Store.GetCluster(ctx, name)
+	if err != nil {
+		return err
+	}
+	if err := clusterlogin.CheckOwner(cl); err != nil {
+		return err
+	}
 	recs, err := named(ctx, c, name)
 	if err != nil {
 		return err

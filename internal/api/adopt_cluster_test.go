@@ -596,32 +596,6 @@ func TestOnboardFailedAttemptIsNoProof(t *testing.T) {
 	}
 }
 
-// Every path that builds a login says that the cluster is adopted.
-func TestAdoptedClusterLoginErrors(t *testing.T) {
-	h := newHarness(t)
-	h.seedArgoCD("a1")
-	h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod"}))
-	if r := h.adopt("c1", map[string]any{"argocd_instance": "a1"}); r.Code != 201 {
-		t.Fatalf("adopt: %d %s", r.Code, r.Body)
-	}
-	for _, c := range []struct {
-		method, path string
-		body         any
-	}{
-		{"POST", "/v1/clusters/c1:rotate-token", map[string]any{}},
-		{"PUT", "/v1/clusters/c1/argocd-auth", map[string]any{}},
-		{"PUT", "/v1/clusters/c1/argocd-auth", map[string]any{"config": map[string]any{"a": "b"}}},
-		{"PATCH", "/v1/clusters/c1/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{}}},
-	} {
-		r := h.do(c.method, c.path, c.body, "If-Match", etag(h.do("GET", "/v1/clusters/c1", nil)))
-		if r.Code != 409 || !strings.Contains(r.Body.String(), "adopted") {
-			t.Errorf("%s %s: %d %s, want 409 that says adopted", c.method, c.path, r.Code, r.Body)
-		}
-	}
-	h.noClusterWrite()
-	h.recordKept("c1", ownerServer)
-}
-
 func TestListClustersOriginQuery(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")

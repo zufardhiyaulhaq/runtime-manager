@@ -10,6 +10,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
@@ -28,6 +29,11 @@ func argo(t *testing.T) (*argocd.Client, *argocdfake.Server) {
 
 func rec(name, server, token string) api.Cluster {
 	return api.Cluster{Name: name, Server: server, Config: api.ClusterConfig{BearerToken: token}}
+}
+
+// push is clusterlogin.Push for an onboarded cluster with record r.
+func push(c *argocd.Client, r api.Cluster) ([]string, error) {
+	return clusterlogin.Push(ctx, c, store.Cluster{Name: r.Name, Origin: store.OriginOnboarded}, r.Server, r.Config)
 }
 
 func count(calls []string, prefix string) int {
@@ -52,7 +58,7 @@ func index(calls []string, prefix string) int {
 func TestPushSameServerUpserts(t *testing.T) {
 	c, f := argo(t)
 	f.PutCluster(rec("c1", oldServer, "old"))
-	stale, err := clusterlogin.Push(ctx, c, rec("c1", oldServer, "new"))
+	stale, err := push(c, rec("c1", oldServer, "new"))
 	if err != nil || len(stale) != 0 {
 		t.Fatalf("stale %v err %v", stale, err)
 	}
@@ -68,7 +74,7 @@ func TestPushSameServerUpserts(t *testing.T) {
 func TestPushNewServerCreatesThenDeletes(t *testing.T) {
 	c, f := argo(t)
 	f.PutCluster(rec("c1", oldServer, "old"))
-	stale, err := clusterlogin.Push(ctx, c, rec("c1", newServer, "new"))
+	stale, err := push(c, rec("c1", newServer, "new"))
 	if err != nil || len(stale) != 0 {
 		t.Fatalf("stale %v err %v", stale, err)
 	}
@@ -87,7 +93,7 @@ func TestPushServerTaken(t *testing.T) {
 	c, f := argo(t)
 	f.PutCluster(rec("c2", newServer, "c2-token"))
 	before := f.Clusters()
-	_, err := clusterlogin.Push(ctx, c, rec("c1", newServer, "c1-token"))
+	_, err := push(c, rec("c1", newServer, "c1-token"))
 	if !errors.Is(err, clusterlogin.ErrServerTaken) || !strings.Contains(err.Error(), "c2") {
 		t.Fatalf("err = %v", err)
 	}
@@ -104,7 +110,7 @@ func TestPushRejectedServerChangesNothing(t *testing.T) {
 	f.PutCluster(rec("c1", oldServer, "old"))
 	f.RejectServer(newServer)
 	before := f.Clusters()
-	stale, err := clusterlogin.Push(ctx, c, rec("c1", newServer, "new"))
+	stale, err := push(c, rec("c1", newServer, "new"))
 	if err == nil || !strings.Contains(err.Error(), "failed to get server version") || len(stale) != 0 {
 		t.Fatalf("stale %v err %v", stale, err)
 	}
@@ -120,14 +126,14 @@ func TestPushReportsStale(t *testing.T) {
 	c, f := argo(t)
 	f.PutCluster(rec("c1", oldServer, "old"))
 	f.FailClusterDelete(oldServer)
-	stale, err := clusterlogin.Push(ctx, c, rec("c1", newServer, "new"))
+	stale, err := push(c, rec("c1", newServer, "new"))
 	if err == nil || !reflect.DeepEqual(stale, []string{oldServer}) {
 		t.Fatalf("stale %v err %v", stale, err)
 	}
 	if got := f.ClustersNamed("c1"); len(got) != 2 {
 		t.Fatalf("records after failed delete = %+v", got)
 	}
-	stale, err = clusterlogin.Push(ctx, c, rec("c1", newServer, "new"))
+	stale, err = push(c, rec("c1", newServer, "new"))
 	if err != nil || len(stale) != 0 {
 		t.Fatalf("second push: stale %v err %v", stale, err)
 	}
@@ -144,7 +150,7 @@ func TestPushDeletesOnlyOwnName(t *testing.T) {
 	f.PutCluster(rec("c1", oldServer, "old"))
 	f.PutCluster(rec("c2", otherServer, "c2-token"))
 	f.IgnoreNameFilter()
-	stale, err := clusterlogin.Push(ctx, c, rec("c1", newServer, "new"))
+	stale, err := push(c, rec("c1", newServer, "new"))
 	if err != nil || len(stale) != 0 {
 		t.Fatalf("stale %v err %v", stale, err)
 	}
@@ -167,7 +173,7 @@ func TestPushDeletesEveryOldRecord(t *testing.T) {
 	c, f := argo(t)
 	f.PutCluster(rec("c1", oldServer, "old"))
 	f.PutCluster(rec("c1", old2, "old-2"))
-	stale, err := clusterlogin.Push(ctx, c, rec("c1", newServer, "new"))
+	stale, err := push(c, rec("c1", newServer, "new"))
 	if err != nil || len(stale) != 0 {
 		t.Fatalf("stale %v err %v", stale, err)
 	}
@@ -182,7 +188,7 @@ func TestPushDelete404KeepsStale(t *testing.T) {
 	c, f := argo(t)
 	f.PutCluster(rec("c1", oldServer, "old"))
 	f.FailClusterDeleteWith(oldServer, http.StatusNotFound)
-	stale, err := clusterlogin.Push(ctx, c, rec("c1", newServer, "new"))
+	stale, err := push(c, rec("c1", newServer, "new"))
 	if !errors.Is(err, clusterlogin.ErrCleanup) || !reflect.DeepEqual(stale, []string{oldServer}) {
 		t.Fatalf("stale %v err %v, want the old server as stale", stale, err)
 	}
@@ -195,7 +201,7 @@ func TestPushDeleteMissingIsGone(t *testing.T) {
 	f.PutCluster(rec("c1", oldServer, "old"))
 	f.ForbidMissingClusterDelete()
 	f.RemoveBeforeDelete(oldServer)
-	stale, err := clusterlogin.Push(ctx, c, rec("c1", newServer, "new"))
+	stale, err := push(c, rec("c1", newServer, "new"))
 	if err != nil || len(stale) != 0 {
 		t.Fatalf("stale %v err %v", stale, err)
 	}
@@ -239,7 +245,7 @@ func TestPushNewDeletesOnlyEarlierAttempt(t *testing.T) {
 
 func TestPushTrimsServer(t *testing.T) {
 	c, f := argo(t)
-	stale, err := clusterlogin.Push(ctx, c, rec("c1", newServer+"/", "new"))
+	stale, err := push(c, rec("c1", newServer+"/", "new"))
 	if err != nil || len(stale) != 0 {
 		t.Fatalf("stale %v err %v", stale, err)
 	}
@@ -248,6 +254,22 @@ func TestPushTrimsServer(t *testing.T) {
 	}
 	if n := count(f.ClusterCalls(), "DELETE "); n != 0 {
 		t.Errorf("calls = %v", f.ClusterCalls())
+	}
+}
+
+// Push is the last guard: it sends nothing for an adopted cluster.
+func TestPushAdoptedSendsNothing(t *testing.T) {
+	c, f := argo(t)
+	f.PutCluster(rec("c1", oldServer, "owner"))
+	for _, server := range []string{oldServer, newServer} {
+		_, err := clusterlogin.Push(ctx, c, store.Cluster{Name: "c1", Origin: store.OriginAdopted}, server, api.ClusterConfig{BearerToken: "new"})
+		var le *clusterlogin.Error
+		if !errors.As(err, &le) || le.Status != 409 || le.Msg != "cluster c1 is adopted: its ArgoCD login belongs to the record's owner" {
+			t.Errorf("%s: err = %v, want the 409 for an adopted cluster", server, err)
+		}
+	}
+	if calls := f.ClusterCalls(); len(calls) != 0 {
+		t.Errorf("calls = %v, want none", calls)
 	}
 }
 
@@ -316,6 +338,29 @@ func TestPushNewSavesBeforeCreate(t *testing.T) {
 	m.Save = func([]string) error { return errors.New("database is down") }
 	if err := clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), m); !errors.Is(err, clusterlogin.ErrSave) || len(f.Clusters()) != 0 {
 		t.Errorf("err = %v, %d records, want ErrSave and no create", err, len(f.Clusters()))
+	}
+}
+
+// A server in mine proves nothing once ArgoCD refused a plain create there:
+// someone else made the record between our list and our create.
+func TestPushNewRefusedPlainCreateForgetsServer(t *testing.T) {
+	c, f := argo(t)
+	entered, release := f.HoldNextClusterCreate()
+	defer release()
+	m := mine(newServer)
+	done := make(chan error, 1)
+	go func() { done <- clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), m) }()
+	<-entered
+	f.PutCluster(rec("c1", newServer, "foreign"))
+	release()
+	if err := <-done; err == nil {
+		t.Fatal("want an error")
+	}
+	if len(m.Servers) != 0 {
+		t.Errorf("mine = %v, want none", m.Servers)
+	}
+	if got := f.ClustersNamed("c1"); len(got) != 1 || got[0].Config.BearerToken != "foreign" {
+		t.Error("the foreign record changed")
 	}
 }
 

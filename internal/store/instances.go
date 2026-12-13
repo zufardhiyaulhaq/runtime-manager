@@ -160,8 +160,8 @@ func (s *Store) SetInstancesUnknown(ctx context.Context, clusters []string) erro
 // every desired instance gets desired=false and a new generation. Every
 // unfinished Operation of an instance of the cluster ends SUPERSEDED, so no
 // install, update or uninstall keeps running while the cluster goes away.
-// It returns the instances it disabled.
-func (t *Tx) DisableClusterInstances(cluster string) ([]Instance, error) {
+// msg tells why. It returns the instances it disabled.
+func (t *Tx) DisableClusterInstances(cluster, msg string) ([]Instance, error) {
 	rows, err := t.tx.Query(t.ctx, `UPDATE instances SET desired = false, generation = generation + 1, rv = rv + 1, updated_at = now()
 		WHERE cluster = $1 AND desired RETURNING `+instanceCols, cluster)
 	if err != nil {
@@ -171,8 +171,8 @@ func (t *Tx) DisableClusterInstances(cluster string) ([]Instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = t.Exec(`UPDATE operations SET state = 'SUPERSEDED', message = 'the cluster is being offboarded', finished_at = now(), updated_at = now()
-		WHERE cluster = $1 AND instance <> '' AND state IN ('RUNNING', 'WAITING_APPROVAL')`, cluster)
+	err = t.Exec(`UPDATE operations SET state = 'SUPERSEDED', message = $2, finished_at = now(), updated_at = now()
+		WHERE cluster = $1 AND instance <> '' AND state IN ('RUNNING', 'WAITING_APPROVAL')`, cluster, msg)
 	return out, err
 }
 

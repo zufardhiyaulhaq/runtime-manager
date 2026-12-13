@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -90,7 +91,7 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, r
 	rec, err := s.Find(ctx, inst.Name, name)
 	var ae *Error
 	if errors.As(err, &ae) && ae.Status == http.StatusNotFound && halfAdopted(cur, inst.Name) {
-		return cl, nil, false, fail(ae.Status, "%s; its adopt is not finished: register it in ArgoCD again, then send this call again", ae.Msg)
+		return cl, nil, false, fail(ae.Status, "%s; its adopt is not finished: release the cluster with DELETE /v1/clusters/%s, or register it in ArgoCD again and send this call again", ae.Msg, name)
 	}
 	if err != nil {
 		return cl, nil, false, err
@@ -133,7 +134,7 @@ func refuseLive(cur store.Cluster, req Request) error {
 	case cur.Origin == store.OriginOnboarded:
 		return fail(http.StatusConflict, "cluster %s is onboarded: runtime-manager made its ArgoCD record, so there is nothing to adopt", cur.Name)
 	case cur.ArgoCDInstance != req.ArgoCDInstance && cur.State == store.ClusterOnboarding:
-		return fail(http.StatusConflict, "the adopt of cluster %s from ArgoCD instance %s is not finished: send it again with that instance", cur.Name, cur.ArgoCDInstance)
+		return fail(http.StatusConflict, "the adopt of cluster %s from ArgoCD instance %s is not finished: send it again with that instance, or release the cluster with DELETE /v1/clusters/%s", cur.Name, cur.ArgoCDInstance, cur.Name)
 	case cur.ArgoCDInstance != req.ArgoCDInstance:
 		return fail(http.StatusConflict, "cluster %s is adopted from ArgoCD instance %s", cur.Name, cur.ArgoCDInstance)
 	case cur.State == store.ClusterOnboarding:
@@ -194,18 +195,16 @@ func row(rec Record, instance string, req Request) (store.Cluster, error) {
 // checkProject reports whether the cluster's AppProject exists. One without
 // runtime-manager's label is someone else's: 409.
 func checkProject(ctx context.Context, ac *argocd.Client, cluster string) (bool, error) {
-	ours := onboard.Project(cluster, nil)
-	got, found, err := ac.FindProject(ctx, ours.Metadata.Name)
+	name := onboard.ProjectName(cluster)
+	got, found, err := ac.FindProject(ctx, name)
 	if err != nil {
 		return false, fail(http.StatusBadGateway, "ArgoCD project: %v", err)
 	}
 	if !found {
 		return false, nil
 	}
-	for k, v := range ours.Metadata.Labels {
-		if got.Metadata.Labels[k] != v {
-			return true, fail(http.StatusConflict, "ArgoCD already has a project %s that runtime-manager did not make (no label %s=%s); rename or delete it first", ours.Metadata.Name, k, v)
-		}
+	if !onboard.ManagedByUs(got.Metadata) {
+		return true, fail(http.StatusConflict, "ArgoCD already has a project %s that runtime-manager did not make (no label %s=%s); rename or delete it first", name, onboard.LabelManagedBy, onboard.ManagedBy)
 	}
 	return true, nil
 }
@@ -232,12 +231,14 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 	var out store.Cluster
 	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
 		// UpsertCluster replaces any row, so check that it is still the
-		// row the checks ran on. The cluster lock makes a change rare.
+		// row the checks ran on. The cluster lock makes a change rare. A
+		// change of record_servers does not move rv, and it may say that an
+		// ArgoCD record of this name is ours.
 		now, err := tx.GetClusterForUpdate(want.Name)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		if now.RV != cur.RV {
+		if now.RV != cur.RV || !slices.Equal(now.RecordServers, cur.RecordServers) {
 			return fail(http.StatusConflict, "cluster %s changed during this call; retry", want.Name)
 		}
 		if out, err = tx.UpsertCluster(want); err != nil {
