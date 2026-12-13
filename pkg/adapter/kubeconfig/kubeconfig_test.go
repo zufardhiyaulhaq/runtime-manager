@@ -14,6 +14,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/kubeconfig"
 )
@@ -116,6 +117,25 @@ func TestClientsetFollowsNoRedirect(t *testing.T) {
 	}
 	if http.DefaultClient.CheckRedirect != nil {
 		t.Error("the default client changed")
+	}
+}
+
+// The audit log of the cluster shows who called: the same name as without our
+// own HTTP client.
+func TestClientsetSendsUserAgent(t *testing.T) {
+	var agent atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		agent.Store(r.UserAgent())
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	cs, err := kubeconfig.Clientset([]byte(config(`{server: "`+srv.URL+`"}`, `{token: t}`)), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = cs.CoreV1().Secrets("x").Get(t.Context(), "y", metav1.GetOptions{})
+	if got := agent.Load(); got != rest.DefaultKubernetesUserAgent() {
+		t.Errorf("User-Agent = %v, want %q", got, rest.DefaultKubernetesUserAgent())
 	}
 }
 

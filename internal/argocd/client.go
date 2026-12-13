@@ -126,7 +126,9 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
-		return err
+		// Only the url of the instance can be wrong here. An older build did not
+		// check it, and it may hold a password.
+		return fmt.Errorf("argocd: the url of ArgoCD instance %s is not valid", c.inst.Name)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.inst.Token)
 	// ArgoCD 3.x refuses a state-changing request without a JSON content
@@ -137,12 +139,12 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		// A url.Error has the whole URL, and the server of a cluster can be a
-		// part of it: an older build may have stored one with a password.
+		// part of it: callName leaves that out.
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return fmt.Errorf("%w: %s to %s: %v", ErrUnavailable, method, validate.ShownURL(c.inst.URL), err)
+		return fmt.Errorf("%w: %s: %v", ErrUnavailable, c.callName(method, path, q), err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerMiB<<20+1))
@@ -183,6 +185,18 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 		return fmt.Errorf("%w: the answer (%d) is empty or not JSON: %v", ErrUnavailable, resp.StatusCode, err)
 	}
 	return err
+}
+
+const clustersPath = "/api/v1/clusters"
+
+// callName names a call for an error. The server of a cluster can be in the path
+// or in the query, and an older build may have stored one with a password, so
+// those calls get a fixed text. No other query is shown.
+func (c *Client) callName(method, path string, q url.Values) string {
+	if q.Has("server") || strings.HasPrefix(path, clustersPath+"/") {
+		path = clustersPath + " (the record of one server)"
+	}
+	return method + " " + validate.ShownURL(c.inst.URL) + path
 }
 
 // message reads ArgoCD's JSON error. ok is false when the body is not one.
@@ -236,7 +250,7 @@ func (c *Client) ListClusters(ctx context.Context, name, server string) ([]api.C
 	var out struct {
 		Items []api.Cluster `json:"items"`
 	}
-	if err := c.do(ctx, http.MethodGet, "/api/v1/clusters", q, nil, &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, clustersPath, q, nil, &out); err != nil {
 		return nil, err
 	}
 	if name == "" {
@@ -261,7 +275,7 @@ func (c *Client) CreateCluster(ctx context.Context, cl api.Cluster, upsert bool)
 		q = url.Values{"upsert": {"true"}}
 	}
 	var out api.Cluster
-	err := c.do(ctx, http.MethodPost, "/api/v1/clusters", q, cl, &out)
+	err := c.do(ctx, http.MethodPost, clustersPath, q, cl, &out)
 	// ArgoCD answers 504 with its own error body when the target's version
 	// call times out. That is this cluster's problem, not ArgoCD's.
 	var ae *Error
@@ -278,7 +292,7 @@ func (c *Client) CreateCluster(ctx context.Context, cl api.Cluster, upsert bool)
 // the server again, never from the delete's status.
 func (c *Client) DeleteClusterByServer(ctx context.Context, server string) error {
 	id := strings.ReplaceAll(url.PathEscape(server), ":", "%3A")
-	return c.do(ctx, http.MethodDelete, "/api/v1/clusters/"+id, nil, nil, &struct{}{})
+	return c.do(ctx, http.MethodDelete, clustersPath+"/"+id, nil, nil, &struct{}{})
 }
 
 // UpsertProject creates or replaces an AppProject.

@@ -81,6 +81,8 @@ func Clientset(b []byte, timeout time.Duration) (kubernetes.Interface, error) {
 		return nil, err
 	}
 	rc.Timeout = timeout
+	// NewForConfigAndClient does not add it to a client that exists already.
+	rc.UserAgent = rest.DefaultKubernetesUserAgent()
 	shared, err := rest.HTTPClientFor(rc)
 	if err != nil {
 		return nil, err

@@ -481,3 +481,40 @@ func TestConnectionErrorHidesServer(t *testing.T) {
 		}
 	}
 }
+
+// A connection error names the call, so the reader knows what failed. The 2 calls
+// with the server of a cluster in their URL have a fixed text in its place.
+func TestConnectionErrorNamesCall(t *testing.T) {
+	c := argocd.New(adapter.ArgoCDInstance{URL: "http://svc:CANARY@127.0.0.1:1/argo"}, nil)
+	const base, server = " http://127.0.0.1:1/argo/api/v1/", "https://svc:CANARY@10.0.0.10:6443"
+	_, named := c.ListClusters(t.Context(), "c1", "")
+	_, at := c.ListClusters(t.Context(), "", server)
+	_, create := c.CreateCluster(t.Context(), api.Cluster{Name: "c1", Server: server}, true)
+	_, project := c.GetProject(t.Context(), "addons-c1")
+	_, apps := c.ListApplications(t.Context(), "addons-c1")
+	_, objects := c.ManagedResources(t.Context(), "c1-x", "argocd", "addons-c1")
+	for call, err := range map[string]error{
+		"GET" + base + "clusters: ":                               named,
+		"GET" + base + "clusters (the record of one server): ":    at,
+		"DELETE" + base + "clusters (the record of one server): ": c.DeleteClusterByServer(t.Context(), server),
+		"POST" + base + "clusters: ":                              create,
+		"GET" + base + "projects/addons-c1: ":                     project,
+		"GET" + base + "applications: ":                           apps,
+		"GET" + base + "applications/c1-x/managed-resources: ":    objects,
+	} {
+		if !errors.Is(err, argocd.ErrUnavailable) || !strings.Contains(err.Error(), ": "+call) || strings.Contains(err.Error(), "CANARY") {
+			t.Errorf("err = %v, want %q", err, call)
+		}
+	}
+}
+
+// An instance from before the url was checked can have one that does not parse.
+// Its error names the instance and not the url, which can hold a password.
+func TestBrokenInstanceURL(t *testing.T) {
+	for _, u := range []string{"http://svc:CANARY@argocd.example.com:port", "http://svc:CAN ARY@argocd.example.com", "http://argocd.example.com/%zz?x=CANARY"} {
+		_, err := argocd.New(adapter.ArgoCDInstance{Name: "a1", URL: u}, nil).Version(t.Context())
+		if err == nil || errors.Is(err, argocd.ErrUnavailable) || err.Error() != "argocd: the url of ArgoCD instance a1 is not valid" {
+			t.Errorf("err = %v", err)
+		}
+	}
+}
