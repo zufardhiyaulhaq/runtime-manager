@@ -33,7 +33,7 @@ Both listeners close a connection that is too slow: 10 seconds for the headers o
 | `reconcile.credential_refresh` | duration | `1h` | How often it checks if the refs of a cluster login changed, and if ArgoCD has a record of someone else with the cluster's name. |
 | `reconcile.max_cascade_deletes_per_minute` | integer | `10` | The delete breaker: the max number of Applications it may delete in one minute because a cluster or instance went. |
 | `reconcile.orphan_scan_interval` | duration | `1h` | How often it looks for Applications that no instance owns. |
-| `reconcile.cluster_concurrency` | integer | `10` | How many clusters of one ArgoCD instance it works on at the same time. At least 1. All instances together use at most half of the [database connections](../setup/install.md#database-connections), so a small pool or many instances lower it. |
+| `reconcile.cluster_concurrency` | integer | `10` | How many clusters of one ArgoCD instance it works on at the same time. At least 1. The instances share half of the [database connections](../setup/install.md#database-connections), so a small pool or many instances lower it, but never below 1. |
 
 ## Credential stores
 

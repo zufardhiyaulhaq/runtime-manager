@@ -14,7 +14,7 @@ import (
 // only an approved one is RUNNING here. When the cluster lock is busy, the
 // next pass tries again; once the lock was busy past the operation timeout
 // (counted from the approval), the change ends FAILED.
-func (m *Manager) endpoint(ctx context.Context, cl store.Cluster) error {
+func (m *Manager) endpoint(ctx context.Context, cl store.Cluster, slots pushSlots) error {
 	if m.d.ClusterOps == nil {
 		return nil
 	}
@@ -22,7 +22,7 @@ func (m *Manager) endpoint(ctx context.Context, cl store.Cluster) error {
 	if err != nil || op == nil {
 		return err
 	}
-	release, err := m.pushSlot(ctx)
+	release, err := slots.take(ctx)
 	if err != nil {
 		return err
 	}

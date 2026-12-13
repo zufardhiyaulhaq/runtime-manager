@@ -50,7 +50,12 @@ type env struct {
 
 func newEnv(t *testing.T, cfg config.Reconcile) *env {
 	t.Helper()
-	st := storetest.New(t)
+	return newEnvIn(t, storetest.New(t), cfg)
+}
+
+// newEnvIn is newEnv in a store that is migrated and empty.
+func newEnvIn(t *testing.T, st *store.Store, cfg config.Reconcile) *env {
+	t.Helper()
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	creds, err := db.New(st.Pool(), key)

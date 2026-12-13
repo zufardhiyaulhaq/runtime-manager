@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -126,6 +128,17 @@ func TestClusterLimit(t *testing.T) {
 	e.pass(reconcile.New(e.deps))
 	if _, most := e.argo.Total(); most != 3 {
 		t.Errorf("%d calls at the same time, want 3", most)
+	}
+}
+
+// The cluster locks of the workers are shared out too: each ArgoCD has its own
+// slots, at least 1.
+func TestPushSlots(t *testing.T) {
+	m := reconcile.New(newEnv(t, config.Reconcile{}).deps)
+	for workers, want := range map[int]int{0: 4, 1: 4, 2: 2, 4: 1, 9: 1} {
+		if got := m.PushSlots(workers); got != want {
+			t.Errorf("%d workers: %d slots, want %d", workers, got, want)
+		}
 	}
 }
 
@@ -526,5 +539,42 @@ func TestDependsOnInAPool(t *testing.T) {
 	e.pass(m)
 	if n := len(e.argo.Apps()); n != 24 {
 		t.Errorf("%d Applications, want 24", n)
+	}
+}
+
+// panicDriver panics for one cluster.
+type panicDriver struct{ adapter.Driver }
+
+func (panicDriver) Application(adapter.DriverInput) (api.Application, error) {
+	panic("a broken driver")
+}
+
+// A panic in the work of one cluster ends the process, so that it is seen and
+// another replica takes over. The test runs itself again in a subprocess.
+func TestPanicInAClusterEndsTheProcess(t *testing.T) {
+	const child = "RUNTIME_MANAGER_TEST_PANIC"
+	if os.Getenv(child) != "" {
+		st, err := store.Open(bg, storetest.URL(t)+"&search_path="+os.Getenv(child))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := newEnvIn(t, st, config.Reconcile{})
+		e.fleet(3, 1)
+		e.svc.Drivers["argocd-helm"] = panicDriver{argocdhelm.New()}
+		err = reconcile.New(e.deps).Pass(bg, "a1")
+		t.Logf("the pass went on: %v", err)
+		return
+	}
+	// The schema belongs to the parent, so it is removed after the panic.
+	st := storetest.New(t)
+	var schema string
+	if err := st.Pool().QueryRow(bg, `SELECT current_schema()`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPanicInAClusterEndsTheProcess$", "-test.v")
+	cmd.Env = append(os.Environ(), child+"="+schema)
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "panic: a broken driver") || strings.Contains(string(out), "the pass went on") {
+		t.Errorf("err = %v, want a process that ended with the panic:\n%s", err, out)
 	}
 }

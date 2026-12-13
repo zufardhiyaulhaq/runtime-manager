@@ -35,16 +35,16 @@ const maxAdoptDiffs = 5
 // imported handles an IMPORTED row. Unless an adopt Operation runs for its
 // current generation, the reconciler only keeps its Application (when there
 // is one) from auto-syncing.
-func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, apps map[string]api.Application) error {
+func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, w *clusterWork) error {
 	op, err := m.d.Store.RunningOperation(ctx, cl.Name, i.Instance)
 	if err != nil {
 		return err
 	}
 	if op == nil || op.Kind != approval.KindAdopt || op.TargetGeneration != i.Generation {
-		return m.keepManual(ctx, c, inst, cl, i, apps)
+		return m.keepManual(ctx, c, inst, cl, i, w)
 	}
 	spanOperation(ctx, op)
-	err = m.adopt(ctx, c, inst, cl, i, op)
+	err = m.adopt(ctx, c, inst, cl, i, op, w)
 	if err == nil || workerWide(err) {
 		return err
 	}
@@ -74,14 +74,14 @@ func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.A
 //  5. Clean: turn auto-sync on and make the row MANAGED. Any difference: the
 //     Operation FAILED, the row stays IMPORTED, the Application stays as it
 //     is with auto-sync off.
-func (m *Manager) adopt(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation) error {
+func (m *Manager) adopt(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation, w *clusterWork) error {
 	desired, _, _, err := m.d.Instances.Desired(ctx, cl, i, inst.Namespace)
 	if err != nil {
 		return m.progress(ctx, op, err.Error(), "")
 	}
 	manual := withoutAutoSync(desired)
 	// No list here: auto-sync goes on because of this status, so it is read now.
-	live, wrote, ok, err := m.writeApp(ctx, c, inst, cl, manual, nil)
+	live, wrote, ok, err := m.writeApp(ctx, c, inst, cl, manual, w, nil)
 	if serr := m.showForeignApp(ctx, cl, i, err); serr != nil {
 		return serr
 	}
@@ -105,7 +105,11 @@ func (m *Manager) adopt(ctx context.Context, c *argocd.Client, inst adapter.Argo
 	var items []api.ResourceDiff
 	listObjects := func() (bool, error) {
 		var err error
-		if items, err = c.ManagedResources(ctx, desired.Metadata.Name, inst.Namespace, onboard.ProjectName(cl.Name)); err != nil {
+		err = m.targetCall(ctx, c, w, func() (err error) {
+			items, err = c.ManagedResources(ctx, desired.Metadata.Name, inst.Namespace, w.project)
+			return err
+		})
+		if err != nil {
 			return false, err
 		}
 		if len(items) == 0 {
@@ -158,7 +162,7 @@ func (m *Manager) adopt(ctx context.Context, c *argocd.Client, inst adapter.Argo
 			return m.d.Store.FinishOperation(ctx, op.ID, store.OpFailed, msg)
 		}
 	}
-	return m.adopted(ctx, c, cl, i, op, desired, st)
+	return m.targetCall(ctx, c, w, func() error { return m.adopted(ctx, c, cl, i, op, desired, st) })
 }
 
 // adopted turns auto-sync on and makes the row MANAGED. One transaction
@@ -328,9 +332,9 @@ func currentComparison(sync api.SyncStatus, spec api.ApplicationSpec) bool {
 // no adopt is working on. It is on only when an adopt's last write reached
 // ArgoCD but not the database. It writes nothing when there is no
 // Application or when the Application is not ours, and never deletes.
-func (m *Manager) keepManual(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, apps map[string]api.Application) error {
+func (m *Manager) keepManual(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, w *clusterWork) error {
 	name := cl.Name + "-" + i.Instance
-	live, found := apps[name]
+	live, found := w.apps[name]
 	var err error
 	if !found || autoSyncs(live) {
 		live, err = c.GetApplication(ctx, name, inst.Namespace, onboard.ProjectName(cl.Name))
@@ -356,11 +360,13 @@ func (m *Manager) keepManual(ctx context.Context, c *argocd.Client, inst adapter
 		manual = desired
 	}
 	manual = withoutAutoSync(manual)
-	_, err = m.d.Store.IfClusterReady(ctx, cl.Name, func() error {
-		_, err := c.UpsertApplication(ctx, manual)
+	return m.targetCall(ctx, c, w, func() error {
+		_, err := m.d.Store.IfClusterReady(ctx, cl.Name, func() error {
+			_, err := c.UpsertApplication(ctx, manual)
+			return err
+		})
 		return err
 	})
-	return err
 }
 
 func autoSyncs(app api.Application) bool {

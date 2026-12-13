@@ -125,7 +125,8 @@ func (m *Manager) deleteApp(ctx context.Context, c *argocd.Client, argocdName, n
 	}
 	err = c.DeleteApplication(ctx, name, appNS, project, true)
 	if errors.Is(err, argocd.ErrNotFound) && !again {
-		// Nothing was deleted: give the slot back.
+		// Nothing was deleted: give the slot back. Until now it counted, so
+		// with clusters in parallel it can trip the breaker one delete early.
 		b.mu.Lock()
 		if at, ok := b.recent[key]; ok && at.Equal(now) {
 			delete(b.recent, key)

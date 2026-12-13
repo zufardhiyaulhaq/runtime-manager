@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
@@ -545,6 +546,84 @@ func TestBrokenInstanceURL(t *testing.T) {
 		_, err := argocd.New(adapter.ArgoCDInstance{Name: "a1", URL: u}, nil).Version(t.Context())
 		if err == nil || errors.Is(err, argocd.ErrUnavailable) || err.Error() != "argocd: the url of ArgoCD instance a1 is not valid" {
 			t.Errorf("err = %v", err)
+		}
+	}
+}
+
+// No answer in time is its own kind, because ArgoCD may wait for a cluster. It
+// is not one when the caller stopped, or when nothing took the request.
+func TestTimeoutKind(t *testing.T) {
+	hc := &http.Client{Timeout: 50 * time.Millisecond}
+	get := func(ctx context.Context, url string) error {
+		_, err := argocd.New(adapter.ArgoCDInstance{URL: url}, hc).GetApplication(ctx, "c1-x", "argocd", "addons-c1")
+		return err
+	}
+	serve := func(h http.HandlerFunc) string {
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	silent := serve(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	half := serve(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"metadata":`))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	answer := func(code int, body string) string {
+		return serve(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code); _, _ = w.Write([]byte(body)) })
+	}
+	short, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer cancel()
+	for name, tc := range map[string]struct {
+		err             error
+		timeout, server bool
+	}{
+		"no answer":               {get(ctx, silent), true, false},
+		"half an answer":          {get(ctx, half), true, false},
+		"504 from a proxy":        {get(ctx, answer(504, "<html>upstream timed out</html>")), true, false},
+		"504 JSON without a code": {get(ctx, answer(504, `{"message":"timeout"}`)), true, false},
+		"504 from ArgoCD":         {get(ctx, answer(504, `{"message":"timeout","code":4}`)), false, true},
+		"502 from a proxy":        {get(ctx, answer(502, "bad gateway")), false, false},
+		"the caller stopped":      {get(short, silent), false, false},
+		"refused":                 {get(ctx, "http://127.0.0.1:1"), false, false},
+	} {
+		if !errors.Is(tc.err, argocd.ErrUnavailable) {
+			t.Errorf("%s: err = %v, want ErrUnavailable", name, tc.err)
+		}
+		if got := errors.Is(tc.err, argocd.ErrTimeout); got != tc.timeout {
+			t.Errorf("%s: ErrTimeout = %v, want %v (%v)", name, got, tc.timeout, tc.err)
+		}
+		if got := errors.Is(tc.err, argocd.ErrServer); got != tc.server {
+			t.Errorf("%s: ErrServer = %v, want %v", name, got, tc.server)
+		}
+	}
+}
+
+// Only the calls in which ArgoCD can wait for the cluster get the longer time.
+func TestTargetTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := argocd.New(adapter.ArgoCDInstance{URL: srv.URL}, &http.Client{Timeout: 50 * time.Millisecond}).WithTargetTimeout(5 * time.Second)
+	_, create := c.CreateApplication(ctx, app())
+	_, upsert := c.UpsertApplication(ctx, app())
+	_, managed := c.ManagedResources(ctx, "c1-x", "argocd", "addons-c1")
+	for call, err := range map[string]error{"create": create, "upsert": upsert, "managed resources": managed} {
+		if err != nil {
+			t.Errorf("%s: %v", call, err)
+		}
+	}
+	_, get := c.GetApplication(ctx, "c1-x", "argocd", "addons-c1")
+	_, lists := c.ListApplications(ctx, "addons-c1")
+	_, records := c.ListClusters(ctx, "", "")
+	_, project := c.GetProject(ctx, "addons-c1")
+	_, put := c.UpsertProject(ctx, api.AppProject{})
+	for call, err := range map[string]error{"get": get, "list": lists, "records": records, "project": project, "upsert project": put,
+		"delete": c.DeleteApplication(ctx, "c1-x", "argocd", "addons-c1", true)} {
+		if !errors.Is(err, argocd.ErrTimeout) {
+			t.Errorf("%s: err = %v, want ErrTimeout", call, err)
 		}
 	}
 }

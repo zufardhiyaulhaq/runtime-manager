@@ -45,7 +45,7 @@ func foreignApp(name string) error {
 
 // refusal is the Operation message and cause for an error about one object.
 func refusal(err error) (msg, cause string) {
-	if isNotOurs(err) {
+	if isNotOurs(err) || errors.Is(err, errNoAnswer) {
 		return err.Error(), ""
 	}
 	if errors.Is(err, argocd.ErrServer) {

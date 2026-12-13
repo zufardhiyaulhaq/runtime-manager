@@ -57,6 +57,11 @@ type Server struct {
 	lostCreate       *lost
 	// broken holds the objects that ArgoCD itself cannot work on, by name.
 	broken map[string]broken
+	// hang holds the objects on which a request gets no answer, with the
+	// method ("" is every one), and hung counts these requests.
+	hang   map[string]string
+	hung   int
+	onHang func()
 	// hidden holds the applications that a list leaves out.
 	hidden map[string]bool
 	// afterList holds applications that change right after the next list.
@@ -96,7 +101,7 @@ func New(token string) *Server {
 	s := &Server{token: token, apps: map[string]api.Application{}, managed: map[string][]api.ResourceDiff{}, clusters: map[string]api.Cluster{},
 		projects: map[string]api.AppProject{}, afterRead: map[string]api.AppProject{}, fail: map[string]failure{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{},
 		rejectServer: map[string]bool{}, unreachable: map[string]bool{}, failDelete: map[string]int{}, goneBeforeDelete: map[string]bool{},
-		broken: map[string]broken{}, hidden: map[string]bool{}}
+		broken: map[string]broken{}, hang: map[string]string{}, hidden: map[string]bool{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -131,11 +136,35 @@ func (s *Server) Break(method, name string, code, grpc int) {
 	s.broken[name] = broken{method: method, code: code, grpc: grpc}
 }
 
-// Mend undoes Break.
+// Hang makes every request about one object get no answer until the client goes
+// away, as ArgoCD does while it waits for a cluster that drops packets. Nothing
+// is saved. The names are those of Break, and "*" is every request.
+func (s *Server) Hang(method, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hang[name] = method
+}
+
+// OnHang makes every request that Hang holds call f when it arrives.
+func (s *Server) OnHang(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onHang = f
+}
+
+// Hung returns how many requests Hang held.
+func (s *Server) Hung() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hung
+}
+
+// Mend undoes Break and Hang.
 func (s *Server) Mend(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.broken, name)
+	delete(s.hang, name)
 }
 
 // about returns the name that Break uses for a request. It leaves the body as
@@ -650,7 +679,28 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.running++
 	s.most = max(s.most, s.running)
 	delay := s.delay
+	held := false
+	for _, name := range []string{about(r), "*"} {
+		if method, ok := s.hang[name]; ok && (method == "" || method == r.Method) {
+			held = true
+		}
+	}
+	if held {
+		s.hung++
+		s.calls[r.Method+" "+r.URL.Path]++
+	}
+	onHang := s.onHang
 	s.mu.Unlock()
+	if held {
+		if onHang != nil {
+			onHang()
+		}
+		<-r.Context().Done()
+		s.mu.Lock()
+		s.running--
+		s.mu.Unlock()
+		return
+	}
 	time.Sleep(delay)
 	defer func() { // runs after the unlock below
 		s.mu.Lock()

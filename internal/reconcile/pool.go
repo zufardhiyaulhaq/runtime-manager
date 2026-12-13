@@ -8,28 +8,39 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
-// maxPushes is how many cluster locks the workers hold at the same time. The
-// store has few connections for these locks, and the calls of users need them
-// too.
+// maxPushes is how many cluster locks the workers hold at the same time, with up
+// to 4 workers. The store has 8 connections for these locks, and the calls of
+// users need them too.
 const maxPushes = 4
 
 // clusterLimit is how many clusters one pass works on at the same time. Each
 // one uses at most one connection of the database pool, and holds it while it
-// waits for a write to ArgoCD. So all workers together take at most half of the
-// pool, and the API has the rest. Each worker gets an equal part: an ArgoCD that
-// is slow does not hold up another one.
+// waits for a write to ArgoCD. So each worker gets an equal part of half of the
+// pool, and the API has the rest. An ArgoCD that is slow does not hold up another
+// one. The least is 1 cluster for each worker: with more workers than half of
+// the connections, they take more than half.
 func (m *Manager) clusterLimit() int {
 	half := int(m.d.Store.Pool().Config().MaxConns) / 2
 	share := half / max(1, int(m.workers.Load()))
 	return max(1, min(m.d.Config.ClusterConcurrency, share))
 }
 
-// pushSlot waits for one of the maxPushes slots. Take one before a cluster lock,
-// and call release after the lock is free.
-func (m *Manager) pushSlot(ctx context.Context) (release func(), err error) {
+// pushSlots limits the cluster locks that one pass holds at the same time. Each
+// ArgoCD instance has its own, so a slow one does not hold up the pushes to
+// another.
+type pushSlots chan struct{}
+
+// newPushSlots gives the worker its equal part of maxPushes, at least 1.
+func (m *Manager) newPushSlots() pushSlots {
+	return make(pushSlots, max(1, maxPushes/max(1, int(m.workers.Load()))))
+}
+
+// take waits for a slot. Take one before a cluster lock, and call release after
+// the lock is free.
+func (s pushSlots) take(ctx context.Context) (release func(), err error) {
 	select {
-	case m.pushes <- struct{}{}:
-		return func() { <-m.pushes }, nil
+	case s <- struct{}{}:
+		return func() { <-s }, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

@@ -331,6 +331,9 @@ A failure stops as little as it can:
 | ArgoCD does not answer, a proxy answers instead of it, or it refuses the token | Every instance on its `READY` clusters is `UNKNOWN`. runtime-manager waits before the next try, at most `reconcile.max_backoff`. |
 | ArgoCD answers with its own error for one cluster (its project, its list of Applications or its cluster record) | Only the instances of that cluster are `UNKNOWN`, and their Operations wait. The other clusters go on. When this is true for every cluster, it counts as the first row. |
 | ArgoCD answers with its own error for one Application, for example because it cannot reach the cluster | The `last_error` of that instance shows ArgoCD's text, and its Operation fails after `reconcile.operation_timeout`. Everything else goes on. |
+| ArgoCD does not answer in time about one Application, but it answers other calls | The same, with the text `ArgoCD did not answer in time; the cluster may not be reachable from ArgoCD`. |
+
+ArgoCD can wait a long time for a cluster that drops packets. So after the first such wait, or an error of ArgoCD that took more than 10 seconds, runtime-manager sends no more creates or updates to that cluster until the next check. The other instances of the cluster that need one show the same error. The next check starts with the instance after the one that waited.
 
 An instance leaves `UNKNOWN` by itself when ArgoCD works again.
 

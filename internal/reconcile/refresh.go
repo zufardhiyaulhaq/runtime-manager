@@ -35,7 +35,7 @@ func (m *Manager) refreshDue(cl store.Cluster) bool {
 // next pass tries again, and is also returned so the pass can log it. Nothing
 // here ever holds login material: only refs are read, never request input.
 // An adopted cluster is skipped: its login is not ours.
-func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluster) error {
+func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluster, slots pushSlots) error {
 	if clusterlogin.CheckOwner(cl) != nil || !m.refreshDue(cl) {
 		return nil
 	}
@@ -47,7 +47,7 @@ func (m *Manager) refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 		return m.refreshOK(ctx, cl, hash)
 	}
 
-	release, err := m.pushSlot(ctx)
+	release, err := slots.take(ctx)
 	if err != nil {
 		return err
 	}

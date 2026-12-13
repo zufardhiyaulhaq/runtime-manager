@@ -185,8 +185,10 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	}
 
 	reg := registry.NewBuiltin(st, creds)
-	hc := &http.Client{Transport: rmotel.Transport(nil), Timeout: 30 * time.Second}
-	newArgo := func(i adapter.ArgoCDInstance) *argocd.Client { return argocd.New(i, hc) }
+	hc := &http.Client{Transport: rmotel.Transport(nil), Timeout: argoCDTimeout}
+	newArgo := func(i adapter.ArgoCDInstance) *argocd.Client {
+		return argocd.New(i, hc).WithTargetTimeout(argoCDTargetTimeout)
+	}
 	inst := &instances.Service{Store: st, Drivers: drivers, Authorizer: authz,
 		AppNamespace: func(ctx context.Context, name string) (string, error) {
 			i, err := st.GetArgoCDInstance(ctx, name)
@@ -292,6 +294,15 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 // timeouts limit how long a client can hold a connection without a full
 // request.
 type timeouts struct{ header, read, idle time.Duration }
+
+// argoCDTimeout is how long a call to ArgoCD may take. The calls in which ArgoCD
+// can wait for a target cluster get argoCDTargetTimeout: ArgoCD itself stops
+// after about 30 s, and its error tells what is wrong. Only the reconciler makes
+// these calls, so no request of a user waits longer.
+const (
+	argoCDTimeout       = 30 * time.Second
+	argoCDTargetTimeout = 45 * time.Second
+)
 
 var defaultTimeouts = timeouts{header: 10 * time.Second, read: 30 * time.Second, idle: 2 * time.Minute}
 

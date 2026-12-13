@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
@@ -31,6 +33,10 @@ var (
 	// ErrServer means ArgoCD itself answered that it failed or is too busy: a
 	// 5xx or 429 with a gRPC code. It is an ErrUnavailable too.
 	ErrServer = fmt.Errorf("argocd: server error: %w", ErrUnavailable)
+	// ErrTimeout means there was no answer in time: our client stopped waiting
+	// while its caller still did, or a proxy answered 504. ArgoCD can be fine
+	// and wait for a cluster. It is an ErrUnavailable too.
+	ErrTimeout = fmt.Errorf("argocd: no answer in time: %w", ErrUnavailable)
 	// ErrTargetUnreachable means ArgoCD answered, but could not reach the
 	// target cluster's API server (a cluster create or update). It is a
 	// problem of that one cluster, not of ArgoCD.
@@ -94,6 +100,9 @@ func (e *Error) NoAccess() bool { return e.Denied() || e.Status == http.StatusUn
 type Client struct {
 	inst adapter.ArgoCDInstance
 	hc   *http.Client
+	// target is hc for the calls in which ArgoCD can wait for the target
+	// cluster (see WithTargetTimeout).
+	target *http.Client
 }
 
 // New returns a client.
@@ -102,7 +111,35 @@ func New(inst adapter.ArgoCDInstance, hc *http.Client) *Client {
 		hc = http.DefaultClient
 	}
 	inst.URL = strings.TrimRight(inst.URL, "/")
-	return &Client{inst: inst, hc: hc}
+	return &Client{inst: inst, hc: hc, target: hc}
+}
+
+// WithTargetTimeout returns a client that waits up to d for the calls in which
+// ArgoCD can wait for the target cluster: create and upsert of an Application,
+// and ManagedResources. With more time than ArgoCD itself takes, its own error
+// about the cluster arrives. Every other call keeps the time of New.
+func (c *Client) WithTargetTimeout(d time.Duration) *Client {
+	out, hc := *c, *c.hc
+	hc.Timeout = d
+	out.target = &hc
+	return &out
+}
+
+// forTarget returns the client for a call in which ArgoCD can wait for the
+// target cluster.
+func (c *Client) forTarget() *Client {
+	out := *c
+	out.hc = c.target
+	return &out
+}
+
+// timedOut reports an error that only says that no answer came in time. A name
+// that cannot be looked up is not one, and not when ctx ended: the caller did
+// not wait any longer.
+func timedOut(ctx context.Context, err error) bool {
+	var dns *net.DNSError
+	var t net.Error
+	return ctx.Err() == nil && !errors.As(err, &dns) && errors.As(err, &t) && t.Timeout()
 }
 
 // Instance returns the instance this client talks to.
@@ -144,12 +181,20 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return fmt.Errorf("%w: %s: %v", ErrUnavailable, c.callName(method, path, q), err)
+		kind := ErrUnavailable
+		if timedOut(ctx, err) {
+			kind = ErrTimeout
+		}
+		return fmt.Errorf("%w: %s: %v", kind, c.callName(method, path, q), err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerMiB<<20+1))
 	if err != nil {
-		return fmt.Errorf("%w: read the answer: %v", ErrUnavailable, err)
+		kind := ErrUnavailable
+		if timedOut(ctx, err) {
+			kind = ErrTimeout
+		}
+		return fmt.Errorf("%w: read the answer: %v", kind, err)
 	}
 	if len(raw) > maxAnswerMiB<<20 {
 		// Not ErrUnavailable: ArgoCD is there, only this answer is too big.
@@ -170,8 +215,11 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 			e.kind = ErrUnauthorized
 		case resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests:
 			e.kind = ErrUnavailable
-			if code != 0 {
+			switch {
+			case code != 0:
 				e.kind = ErrServer
+			case resp.StatusCode == http.StatusGatewayTimeout:
+				e.kind = ErrTimeout
 			}
 		}
 		return e
@@ -352,7 +400,7 @@ func (c *Client) DeleteProject(ctx context.Context, name string) error {
 func (c *Client) CreateApplication(ctx context.Context, a api.Application) (api.Application, error) {
 	var out api.Application
 	a.Status = api.ApplicationStatus{}
-	err := c.do(ctx, http.MethodPost, "/api/v1/applications", nil, a, &out)
+	err := c.forTarget().do(ctx, http.MethodPost, "/api/v1/applications", nil, a, &out)
 	return out, err
 }
 
@@ -361,7 +409,7 @@ func (c *Client) CreateApplication(ctx context.Context, a api.Application) (api.
 func (c *Client) UpsertApplication(ctx context.Context, a api.Application) (api.Application, error) {
 	var out api.Application
 	a.Status = api.ApplicationStatus{}
-	err := c.do(ctx, http.MethodPost, "/api/v1/applications", url.Values{"upsert": {"true"}}, a, &out)
+	err := c.forTarget().do(ctx, http.MethodPost, "/api/v1/applications", url.Values{"upsert": {"true"}}, a, &out)
 	return out, err
 }
 
@@ -380,7 +428,7 @@ func (c *Client) ManagedResources(ctx context.Context, name, appNamespace, proje
 	var out struct {
 		Items []api.ResourceDiff `json:"items"`
 	}
-	err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+url.PathEscape(name)+"/managed-resources", appQuery(appNamespace, project), nil, &out)
+	err := c.forTarget().do(ctx, http.MethodGet, "/api/v1/applications/"+url.PathEscape(name)+"/managed-resources", appQuery(appNamespace, project), nil, &out)
 	return out.Items, err
 }
 

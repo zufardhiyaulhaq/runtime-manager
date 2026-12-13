@@ -2,8 +2,10 @@ package reconcile
 
 import (
 	"context"
+	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
@@ -11,7 +13,7 @@ import (
 
 // Refresh runs one refresh with the given row snapshot.
 func (m *Manager) Refresh(ctx context.Context, c *argocd.Client, cl store.Cluster) error {
-	return m.refresh(ctx, c, cl)
+	return m.refresh(ctx, c, cl, m.newPushSlots())
 }
 
 // DeleteRecords deletes the ArgoCD cluster records of a cluster.
@@ -19,13 +21,22 @@ func (m *Manager) DeleteRecords(ctx context.Context, c *argocd.Client, name stri
 	return m.deleteRecords(ctx, c, name)
 }
 
+// work is the work of a cluster with no Application list.
+func work(cl store.Cluster) *clusterWork {
+	return &clusterWork{cluster: cl.Name, project: onboard.ProjectName(cl.Name)}
+}
+
+// SetLateAnswer changes how late an error of ArgoCD must be to stop the calls
+// of its cluster.
+func (m *Manager) SetLateAnswer(d time.Duration) { m.lateAnswer = d }
+
 // Namespaces runs the namespaces step once.
 func (m *Manager) Namespaces(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster) error {
 	rows, err := m.d.Store.ClusterNamespaces(ctx, cl.Name)
 	if err != nil {
 		return err
 	}
-	return m.namespaces(ctx, c, inst, cl, rows, nil)
+	return m.namespaces(ctx, c, inst, cl, rows, work(cl))
 }
 
 // DeleteApp sends one Application delete through the breaker.
@@ -38,7 +49,7 @@ var ResourceDiffs = resourceDiffs
 
 // AdoptStep runs one adopt step with the given row and Operation snapshots.
 func (m *Manager) AdoptStep(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation) error {
-	return m.adopt(ctx, c, inst, cl, i, op)
+	return m.adopt(ctx, c, inst, cl, i, op, work(cl))
 }
 
 // SharedAccounted reports whether the previous Applications account for a
@@ -64,6 +75,13 @@ func (m *Manager) CheckRecords(ctx context.Context, list func() ([]api.Cluster, 
 func (m *Manager) ClusterLimit(workers int) int {
 	m.workers.Store(int32(workers))
 	return m.clusterLimit()
+}
+
+// PushSlots is how many cluster locks a pass holds at the same time when workers
+// ArgoCD instances have a worker.
+func (m *Manager) PushSlots(workers int) int {
+	m.workers.Store(int32(workers))
+	return cap(m.newPushSlots())
 }
 
 // Listed picks the Applications of a list that can be used without a GET.

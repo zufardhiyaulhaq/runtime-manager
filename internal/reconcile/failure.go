@@ -10,7 +10,9 @@ import (
 // A call to ArgoCD can fail in 3 ways, and each one stops as little as it can:
 //
 //   - The whole ArgoCD (workerWide): there is no answer from ArgoCD, or it
-//     refuses the token. The pass ends, every instance is UNKNOWN, and the
+//     refuses the token. No answer in time on a call in which ArgoCD can wait
+//     for a cluster is only this when ArgoCD also does not answer the next read
+//     (see targetCall). The pass ends, every instance is UNKNOWN, and the
 //     worker backs off.
 //   - One cluster (clusterError): ArgoCD itself failed (argocd.ErrServer) on a
 //     call about a cluster as a whole. Only the instances of that cluster are
@@ -67,7 +69,7 @@ func workerWide(err error) bool {
 // per interval. Else one such cluster would make passes run without a pause. key
 // names the row.
 func (m *Manager) steadyError(key, old string, err error, text string) string {
-	if text == old || !errors.Is(err, argocd.ErrServer) {
+	if text == old || !(errors.Is(err, argocd.ErrServer) || errors.Is(err, errNoAnswer)) {
 		return text
 	}
 	now := m.d.Now()
