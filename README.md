@@ -45,6 +45,7 @@ Managed Kubernetes services give you an add-on list: pick an addon, pick a versi
 - 🚀 **[Onboard in one call](docs/concepts/clusters.md#onboard):** registers the cluster in ArgoCD, creates its project and installs its default addons. Safe to repeat.
 - 🔑 **[Login strategies](docs/concepts/clusters.md#how-argocd-logs-in):** ServiceAccount token, provided token, client certificate or exec plugin. Secrets are refs, never stored in plain text.
 - 🗂️ **[Inventories](docs/concepts/inventories.md) and [access providers](docs/concepts/access-providers.md):** take cluster data from your inventory or CMDB, and one-time access from your cloud.
+- 🔗 **[Adopt clusters ArgoCD already has](docs/concepts/clusters.md#adopt-a-cluster-argocd-already-has):** manage addons on a cluster that is in ArgoCD already, without a change to its record or login. Release it later with no change to ArgoCD.
 - 🔄 **[Day 2](docs/concepts/clusters.md#day-2):** rotate tokens, move the API server address, and renew certificates without a call.
 - 🧹 **[Offboard](docs/concepts/clusters.md#offboard):** leave every workload running, or uninstall the addons first.
 - 🏢 **[Many ArgoCD instances](docs/concepts/clusters.md#argocd-instances):** one service for many ArgoCD instances, with draining to retire one.

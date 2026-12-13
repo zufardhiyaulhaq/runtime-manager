@@ -12,14 +12,18 @@ runtime-manager registers a Kubernetes cluster in ArgoCD, keeps that registratio
   "argocd_instance": "main",
   "inventory": "cmdb",
   "auth": {"strategy": "serviceaccount-token"},
-  "access": {"kubeconfig_ref": "k8s-secret://runtime-manager/prod-eu-1/kubeconfig"}
+  "access": {"kubeconfig_ref": "k8s-secret://runtime-manager-kubeconfigs/prod-eu-1-kubeconfig/kubeconfig"}
 }
 ```
 
 - **From an [inventory](inventories.md):** the inventory gives the env, provider, labels and ArgoCD endpoint.
 - **By hand:** the request gives `env`, `provider`, `labels` and `argocd_endpoint` (`server`, CA, server name, proxy URL, client certificate).
 
+The kubeconfig Secrets live in a namespace of their own, not in the release namespace. See [Your first addon](../tutorials/first-addon.md#before-you-start).
+
 runtime-manager then sets up how ArgoCD logs in to the cluster, writes the ArgoCD cluster record, creates the AppProject `addons-<cluster>`, and installs the addons whose `install_selector` matches the cluster's labels.
+
+Onboarding never takes over an ArgoCD record it did not make. When ArgoCD already has a record with the same name, or one with the same server that an earlier try of this onboarding did not make, the call answers `409` and names `:adopt`. Nothing is stored. To use runtime-manager on such a cluster, [adopt it](#adopt-a-cluster-argocd-already-has).
 
 ## How ArgoCD logs in
 
@@ -50,9 +54,164 @@ The `exec` strategy stores `exec_provider_config` as it is, `env` included. So `
 
 The Kubernetes version of each cluster is read from ArgoCD, and addon versions that do not support it are refused.
 
+Rotating the token, moving the address and changing the login answer `409` on an adopted cluster, because the record and its login belong to someone else. The hourly refresh skips such a cluster.
+
+## Adopt a cluster ArgoCD already has
+
+A team that runs ArgoCD has its clusters in it already. runtime-manager does not onboard such a cluster, because it would have to replace the login in the record. It **adopts** the cluster instead: it uses the record as it is, and manages addons on it.
+
+Every cluster has an `origin`. It shows in `GET /v1/clusters` and `GET /v1/clusters/<c>`, and `GET /v1/clusters?origin=adopted` filters by it.
+
+| | `onboarded` | `adopted` |
+|---|---|---|
+| ArgoCD cluster record | runtime-manager creates it | was there already. runtime-manager never writes, changes or deletes it. |
+| Login | made by the auth strategy | belongs to the owner of the record. runtime-manager never reads or changes it. |
+| Rotate token, change login or endpoint | allowed | `409` |
+| Hourly credential refresh | yes | no |
+| Labels | from the onboard request or inventory | copied once from the record, with the request's labels on top |
+| AppProject `addons-<cluster>` | created | created |
+| Addons by `install_selector` | installed at onboarding | not installed |
+| `DELETE /v1/clusters/<c>` | offboard | release |
+| Events | `cluster.onboarded`, `cluster.offboarded` | `cluster.adopted`, `cluster.released` |
+
+runtime-manager writes one thing in ArgoCD: the AppProject `addons-<cluster>`. Then it writes its own Applications there, one for each addon instance. It does not write a label or a note in the record. That a cluster is adopted is stored in runtime-manager's own database.
+
+### Find the records
+
+```console
+curl -H "Authorization: Bearer $TOKEN" $RM/v1/argocd-instances/main/unmanaged-clusters
+```
+
+```json
+{"items": [
+  {"name": "prod-eu-1", "server": "https://10.0.0.11:6443", "server_version": "v1.31.2", "connection_state": "Successful", "adoptable": true},
+  {"name": "Old_Cluster", "server": "https://10.0.0.12:6443", "adoptable": false, "reason": "the name \"Old_Cluster\" is not a DNS label (a-z, 0-9, -; at most 63 characters)"}
+]}
+```
+
+A record is listed when no live runtime-manager cluster of this ArgoCD instance has its name. A cluster that was released is listed again. The list never shows the login or the labels of a record. It is one call to ArgoCD each time.
+
+A record is **not adoptable** (`adoptable` is `false`, and `reason` says why) when:
+
+- its name is not a DNS label (cluster names are, as for onboarding);
+- ArgoCD has more than one record with this name;
+- a cluster of another ArgoCD instance in runtime-manager has this name, because cluster names are unique in one runtime-manager;
+- another runtime-manager cluster already uses its server.
+
+### Adopt one record
+
+`POST /v1/clusters/<c>:adopt` needs the admin role and has no approval gate. `<c>` is the name of the record. The cluster gets the same name, and its server comes from the record.
+
+```console
+curl -X POST "$RM/v1/clusters/prod-eu-1:adopt" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"argocd_instance": "main", "env": "prod", "labels": {"team": "payments"}}'
+```
+
+Only `argocd_instance` is required. Labels and env come from the record and are copied **once**. runtime-manager does not follow later changes of the record.
+
+- The cluster labels are the labels of the record, with the labels of the request on top. The request wins when a key is in both.
+- `env` is the request's `env`, or else the record's label `env`. `provider` works the same way, with the label `provider`. When no `env` is found, the call answers `422`.
+- The name, env and labels follow the same rules as in onboarding.
+
+The call answers `201` with the cluster when it made the cluster `READY`. It installs no addon, also not by `install_selector`. Install them after, one by one. The Kubernetes version is read from the record.
+
+The audit log has the rows `adopt-start` (the cluster row is written) and `adopt` (the cluster is `READY`).
+
+The call is safe to repeat. On a `READY` adopted cluster, a call with the same values answers `200` with the cluster and does not call ArgoCD. A call with other values answers `409`: adopt does not change an adopted cluster.
+
+**Dry run.** `POST /v1/clusters/<c>:adopt?dry_run=true` makes every check and writes nothing. It answers `200` with the plan: the record, the `env`, `provider` and `labels` the cluster would get, the `project` name, `project_exists`, and `apps_in_project`, which are the Applications that are in the project now. Adopt does not change those Applications.
+
+**What stops an adopt:**
+
+| Status | When |
+|---|---|
+| `404` | The ArgoCD instance has no record with this name. |
+| `409` | More than one record has the name. The record is not adoptable (see above). The instance is not active. The cluster is onboarded, or OFFBOARDING. A project `addons-<cluster>` exists that runtime-manager did not make (it has no runtime-manager label). Another call for this cluster runs. |
+| `422` | The name or a label is not valid, the instance is unknown, or no `env` is found. |
+| `502` | ArgoCD fails. |
+
+**An adopt that did not finish.** When ArgoCD fails in the middle, the cluster stays `ONBOARDING`. Send the same call again to finish it. If that cannot work any more (for example, the record is gone), [release](#release-a-cluster) the cluster.
+
+A cluster whose onboarding failed, and for which runtime-manager made no ArgoCD record, can also be adopted, from any ArgoCD instance. This is the way out when you register the cluster in ArgoCD yourself after a failed onboarding. When runtime-manager may have made a record, adopt answers `409` and tells you to send the onboard call again.
+
+### ArgoCD's `in-cluster`
+
+The record `in-cluster` is the cluster that runs ArgoCD. It is listed and adopted like any record. It has no labels, so the request must give `env`. A runtime-manager can hold only one cluster named `in-cluster`. When you use many ArgoCD instances, only one of them can have its `in-cluster` adopted.
+
+### Adopt many records
+
+There is no batch call. Use a loop over the list. This script uses `curl` and `jq`. It adopts every adoptable record of one ArgoCD instance. It reads names as lines, and it quotes each name, so a name with an odd character cannot break the command. With `DRY_RUN=true`, the default, it only shows the result or the error of each record.
+
+```bash
+#!/usr/bin/env bash
+set -u
+: "${RM:?}" "${TOKEN:?}" "${INSTANCE:?}"
+DRY_RUN=${DRY_RUN:-true}
+FALLBACK_ENV=${FALLBACK_ENV:-}   # env for records that have no label env
+out=$(mktemp)
+trap 'rm -f "$out"' EXIT
+
+call() {   # call <name> <body>: sets $code; the answer is in $out
+  code=$(curl -sS -o "$out" -w '%{http_code}' -X POST \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "$2" "$RM/v1/clusters/$1:adopt?dry_run=$DRY_RUN")
+}
+
+inst=$(jq -rn --arg v "$INSTANCE" '$v | @uri')
+list=$(curl -sSf -H "Authorization: Bearer $TOKEN" \
+  "$RM/v1/argocd-instances/$inst/unmanaged-clusters") || exit 1
+
+failed=0
+while IFS= read -r name; do
+  body=$(jq -nc --arg i "$INSTANCE" '{argocd_instance: $i}')
+  call "$name" "$body" || { echo "$name: curl failed"; failed=$((failed + 1)); continue; }
+  if [ "$code" = 422 ] && [ -n "$FALLBACK_ENV" ] && jq -e '.detail | startswith("env is required")' "$out" >/dev/null; then
+    body=$(jq -nc --arg i "$INSTANCE" --arg e "$FALLBACK_ENV" '{argocd_instance: $i, env: $e}')
+    call "$name" "$body" || { echo "$name: curl failed"; failed=$((failed + 1)); continue; }
+  fi
+  case $code in
+    200|201) jq -r --arg n "$name" '"\($n): ok, " + (if has("project") then "env=\(.env) project_exists=\(.project_exists) apps_in_project=\(.apps_in_project | length)" else "state=\(.state) origin=\(.origin)" end)' "$out" ;;
+    *)       jq -r --arg n "$name" --arg c "$code" '"\($n): failed \($c), \(.detail // "no detail")"' "$out"; failed=$((failed + 1)) ;;
+  esac
+done < <(jq -r '.items[] | select(.adoptable) | .name' <<<"$list")
+
+echo "failed: $failed"
+[ "$failed" -eq 0 ]
+```
+
+Run it in 2 steps. First the dry run, and read every line. Then the real run, with the same settings:
+
+```console
+# 1. Env from the label env of each record. A record without that label fails with 422.
+INSTANCE=main bash adopt-all.sh
+INSTANCE=main DRY_RUN=false bash adopt-all.sh
+
+# 2. The same, and env=dev for the records that have no label env.
+INSTANCE=main FALLBACK_ENV=dev bash adopt-all.sh
+INSTANCE=main FALLBACK_ENV=dev DRY_RUN=false bash adopt-all.sh
+```
+
+The script sends `FALLBACK_ENV` only for a record that has no `env` label, so a record with the label keeps its own value. A cluster whose adopt did not finish is no longer in the list, so the script does not see it. Send the adopt call for it by name.
+
+## Release a cluster
+
+`DELETE /v1/clusters/<c>` on an adopted cluster is a **release**. It is the same call as an offboard, and it is an Operation of kind `offboard`, but it leaves the ArgoCD side as it is. The `mode` works as in [Offboard](#offboard): `orphan` (the default) keeps every workload running, and `uninstall` uninstalls each addon first.
+
+A release:
+
+- deletes the Applications of the instances, and `<cluster>-namespaces`;
+- deletes the AppProject `addons-<cluster>`, but only when it has runtime-manager's label. A project without it belongs to someone else. It stays, with every Application in it that has no runtime-manager label, and the final message says so.
+- waits while Applications that no instance owns are in the project, as an offboard does.
+
+What stays: the ArgoCD cluster record, its login, the namespaces, and, in `orphan` mode, everything that runs on the cluster. The release does not read the record, so it also works when the owner deleted or changed the record. The last message of the Operation says that the record and its login were left as they were. Then the cluster is `OFFBOARDED`, the record is in the list of unmanaged clusters again, and the name can be adopted or onboarded again.
+
+An approval rule for `offboard` also holds the release of a `READY` cluster. The audit rows are `release-requested` (a gate holds it), `release-start` and `release`. An onboarded cluster has `offboard-start` and `offboard`.
+
+A release also works while the cluster is `ONBOARDING`. Use it for an adopt that cannot finish. It needs no approval. The event `cluster.released` then comes with no `cluster.adopted` before it. An onboarded cluster that is `ONBOARDING` still answers `409` to `DELETE`.
+
 ## Offboard
 
-`DELETE /v1/clusters/<c>` offboards a cluster as an Operation:
+`DELETE /v1/clusters/<c>` offboards an onboarded cluster as an Operation:
 
 - `mode=orphan` (the default) deletes the Applications without cascade, so everything keeps running on the cluster.
 - `mode=uninstall` uninstalls each addon with its own `uninstall_policy`, dependents first.

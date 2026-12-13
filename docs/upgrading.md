@@ -32,6 +32,15 @@ Known limits:
 - Roles are global (`viewer`, `operator`, `admin`). There is no scope per team or per cluster.
 - Traces are the only OpenTelemetry signal.
 
+## Changes of milestone M7 (adopt clusters)
+
+No version has this yet. Read it if you run a build from `main` before 0.1.0.
+
+- **Migration `0006_cluster_origin.sql`** runs at start. It adds `origin` to every cluster (`onboarded` for the ones you have) and a list of servers for onboardings that are not finished. It also replaces the function that writes the cluster events. It only moves forward.
+- **Onboarding never takes over a record it did not make.** Before, an onboard call replaced the login in an ArgoCD record with the same name and server. Now it answers `409` and names `:adopt`, and nothing is stored. To use runtime-manager on such a cluster, [adopt it](concepts/clusters.md#adopt-a-cluster-argocd-already-has). A script that relied on the old behavior must change.
+- **Event data has `origin`.** Every `cluster.` event now has `origin` in `data` (`onboarded` or `adopted`). A sink that reads `data` with a strict schema must allow the new field. Two new types are added: `cluster.adopted` and `cluster.released` (see [Events](concepts/events.md)).
+- `GET /v1/clusters` has an `origin` filter, and a cluster has an `origin` field.
+
 ## Releasing (for maintainers)
 
 The release PR adds chart `X.Y.Z` to `charts/releases` on `main`, and GitHub Pages serves it. Then a `vX.Y.Z` tag starts the release workflow. Its `image` job builds and signs the image. Its `acceptance` job installs the published chart with that image in kind. The workflow does not make the GitHub Release. Make it by hand after both jobs pass.

@@ -106,6 +106,6 @@ Migration `0006_cluster_origin.sql`:
 | Risk | Answer |
 |---|---|
 | Release deletes something the team owns | It never deletes the record. The AppProject `addons-<c>` is runtime-manager's. Instance Applications are deleted only by the chosen mode. |
-| An Application the team made in `addons-<c>` | The dry run lists it. The orphan scan reports it. Release refuses while it is there (the existing stray check). |
+| An Application the team made in `addons-<c>` | The dry run lists it. The orphan scan reports it. Release refuses while it is there (the existing stray check). The exception is section 6: when the project has no runtime-manager label, the project is the team's, and release leaves it and every Application in it that has no label, and does not count them. |
 | The team edits or deletes the record later | ArgoCD stops reaching the cluster, and instances show it, as with any cluster. runtime-manager does not repair a record it does not own. |
 | Two runtime-manager clusters on one server | Adopt refuses a record whose server another cluster uses. |
