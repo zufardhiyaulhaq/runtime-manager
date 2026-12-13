@@ -38,14 +38,19 @@ import (
 //
 // For both origins, an Application without runtime-manager's label is never
 // deleted. In our own AppProject it holds up the offboard, and the message
-// names it. An AppProject without the label is someone else's: it stays, with
-// every Application in it that has no label.
+// names it. With the name of an instance it also holds back, in uninstall mode,
+// the addons that the instance's addon depends on. An AppProject without the
+// label is someone else's: it stays, with every Application in it that has no
+// label.
 //
 // Timeouts follow progress: the Operation fails and the cluster stays
 // OFFBOARDING.
 func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster) error {
 	op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, "offboard")
 	if err != nil || op == nil {
+		return err
+	}
+	if err := m.clearProjectError(ctx, cl); err != nil {
 		return err
 	}
 	uninstall := clusterops.OffboardMode(op.Params) == clusterops.ModeUninstall
@@ -87,17 +92,37 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	if err != nil {
 		return err
 	}
-	var present []store.Instance
+	// present have an Application of ours. unlabelledInst have one without our
+	// label: never deleted, but what they depend on stays as long as they do.
+	var present, unlabelledInst []store.Instance
 	owned := map[string]bool{}
 	for _, i := range list {
 		name := cl.Name + "-" + i.Instance
 		owned[name] = true
-		if live[name] {
+		switch {
+		case live[name]:
 			present = append(present, i)
+		case slices.Contains(unlabelled, name):
+			unlabelledInst = append(unlabelledInst, i)
 		}
 	}
+	nsApp := cl.Name + "-namespaces"
+	// The Applications that are not ours to delete (spec §13). ArgoCD refuses
+	// to delete a project that they still use.
+	stray := slices.Clone(unlabelled)
+	for name := range live {
+		if !owned[name] && name != nsApp {
+			stray = append(stray, name)
+		}
+	}
+	sort.Strings(stray)
+	strayMsg := fmt.Sprintf("waiting: Applications in %s that no instance owns: %s; delete them or move them to another project", project, strings.Join(stray, ", "))
+	if len(unlabelledInst) > 0 || slices.Contains(unlabelled, nsApp) {
+		// One with a name of ours may be ours, with its label removed.
+		strayMsg += ", or add the label " + ourLabel + " to those that runtime-manager made"
+	}
 	if len(present) > 0 {
-		sent, tripped, err := m.deleteApps(ctx, c, inst, cl, present, deleting, uninstall)
+		sent, tripped, err := m.deleteApps(ctx, c, inst, cl, present, unlabelledInst, deleting, uninstall)
 		if err != nil && workerWide(err) {
 			return err
 		}
@@ -114,6 +139,8 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		case sent == 0 && len(wait) > 0:
 			sort.Strings(wait)
 			msg = "waiting for ArgoCD to finish deleting " + strings.Join(wait, ", ")
+		case sent == 0 && err == nil && len(unlabelledInst) > 0:
+			msg = strayMsg
 		case sent == 0 && err == nil:
 			// uninstall mode, and each one waits for another: a cycle.
 			msg = fmt.Sprintf("waiting: %d Applications each wait for a dependent to go; check depends_on for a cycle, or %s with mode=orphan", len(present), clusterops.Removal(cl))
@@ -127,23 +154,8 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		}
 		return err
 	}
-	nsApp := cl.Name + "-namespaces"
-	stray := slices.Clone(unlabelled)
-	for name := range live {
-		if !owned[name] && name != nsApp {
-			stray = append(stray, name)
-		}
-	}
 	if len(stray) > 0 {
-		// Never ours to delete (spec §13), and ArgoCD refuses to delete a
-		// project that Applications still use.
-		sort.Strings(stray)
-		msg := fmt.Sprintf("waiting: Applications in %s that no instance owns: %s; delete them or move them to another project", project, strings.Join(stray, ", "))
-		// One with a name of ours may be ours, with its label removed.
-		if slices.ContainsFunc(unlabelled, func(name string) bool { return owned[name] || name == nsApp }) {
-			msg += ", or add the label " + ourLabel + " to those that runtime-manager made"
-		}
-		return m.progress(ctx, op, msg, "")
+		return m.progress(ctx, op, strayMsg, "")
 	}
 
 	// Step 2. The namespace objects carry Delete=false, so they stay either way.
@@ -224,16 +236,19 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 // mode an Application waits while an Application of an addon that depends on
 // its addon is still present; cascade follows the addon's uninstall_policy,
 // but an IMPORTED instance never cascades: another tool still owns its objects.
+// An instance in unlabelled counts as such a dependent, and gets no delete: its
+// Application has no label of ours.
 // In orphan mode every Application goes at once, without cascade. An
 // Application in deleting (ArgoCD is still deleting it) gets no delete. It
 // tries every other delete and returns how many it sent, whether the delete
 // breaker held back a cascade delete, and the first other error. Non-cascade
 // deletes still go while the breaker is tripped.
-func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, present []store.Instance, deleting map[string]bool, uninstall bool) (sent int, tripped bool, err error) {
+func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, present, unlabelled []store.Instance, deleting map[string]bool, uninstall bool) (sent int, tripped bool, err error) {
 	project := onboard.ProjectName(cl.Name)
 	addons := map[string]store.Addon{}
+	dependents := slices.Concat(present, unlabelled)
 	if uninstall {
-		for _, i := range present {
+		for _, i := range dependents {
 			if _, ok := addons[i.Addon]; ok {
 				continue
 			}
@@ -251,7 +266,7 @@ func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter
 		}
 		cascade := false
 		if uninstall {
-			if dependentPresent(i, present, addons) {
+			if dependentPresent(i, dependents, addons) {
 				continue
 			}
 			cascade = addons[i.Addon].UninstallPolicy == "cascade" && i.ManagementMode == "MANAGED"

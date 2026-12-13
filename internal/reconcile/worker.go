@@ -143,10 +143,8 @@ func (m *Manager) cluster(ctx context.Context, c *argocd.Client, inst adapter.Ar
 	if found && !onboard.ManagedByUs(got.Metadata) {
 		return m.foreignProject(ctx, cl)
 	}
-	if strings.HasPrefix(cl.LastError, projectErrPrefix) {
-		if err := m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, projectErrPrefix, ""); err != nil {
-			return err
-		}
+	if err := m.clearProjectError(ctx, cl); err != nil {
+		return err
 	}
 	if !found || !sameJSON(got.Spec, want.Spec) {
 		// Only while the cluster is still READY: an offboard may have

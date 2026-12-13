@@ -18,7 +18,7 @@ import (
 	argoapi "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
-const foreignProject409 = "ArgoCD already has a project addons-c1 that runtime-manager did not make (no label runtime-manager.io/managed-by=runtime-manager); rename or delete it first"
+const foreignProject409 = "ArgoCD already has a project addons-c1 that runtime-manager did not make (no label runtime-manager.io/managed-by=runtime-manager); rename or delete it first, or add the label if it is runtime-manager's"
 
 // teamProject is a project addons-c1 that a team made.
 func teamProject() argoapi.AppProject {
@@ -109,6 +109,30 @@ func TestOnboardForeignProjectDuringTheCall(t *testing.T) {
 	h.ours(argoServer)
 }
 
+// The same for an adopt: a project made after its first check is not changed.
+func TestAdoptForeignProjectDuringTheCall(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod"}))
+	h.argo.PutProjectAfterRead(teamProject())
+	for range 2 {
+		wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1"}), 409, foreignProject409)
+		h.projectKept(teamProject())
+	}
+	if c := h.cluster("c1"); c.State != store.ClusterOnboarding || c.Origin != store.OriginAdopted {
+		t.Errorf("cluster = %s %s", c.State, c.Origin)
+	}
+	h.argo.RemoveProject("addons-c1")
+	if r := h.adopt("c1", map[string]any{"argocd_instance": "a1"}); r.Code != 201 || r.json(t)["state"] != "READY" {
+		t.Fatalf("retry: %d %s", r.Code, r.Body)
+	}
+	if p := h.argo.Projects()["addons-c1"]; !onboard.ManagedByUs(p.Metadata) {
+		t.Errorf("project = %+v", p)
+	}
+	h.noClusterWrite()
+	h.recordKept("c1", ownerServer)
+}
+
 // A retry of an onboarding that stopped after it made the project goes on
 // with that project.
 func TestOnboardResumesWithOwnProject(t *testing.T) {
@@ -151,6 +175,7 @@ func TestOffboardKeepsForeignProject(t *testing.T) {
 			h.putProject(teamProject())
 			h.argo.PutApp(teamApp("c1-b")) // the team's own, with the name of an instance
 			h.argo.PutApp(teamApp("other"))
+			eventually(t, 10*time.Second, "the project error", func() bool { return strings.HasPrefix(h.cluster("c1").LastError, "project: ") })
 			op := h.waitOp(h.offboardOp(h.offboard("c1", mode)), store.OpSucceeded)
 			if !strings.HasPrefix(op.Message, "offboarded; the AppProject addons-c1 was kept: it has no runtime-manager label; ServiceAccount kept: ") {
 				t.Errorf("message = %q", op.Message)
@@ -164,6 +189,8 @@ func TestOffboardKeepsForeignProject(t *testing.T) {
 			}
 			if c := h.cluster("c1"); c.State != store.ClusterOffboarded || len(h.argo.ClustersNamed("c1")) != 0 {
 				t.Errorf("cluster %s, records %v", c.State, h.argo.ClustersNamed("c1"))
+			} else if c.LastError != "" {
+				t.Errorf("last_error of the OFFBOARDED cluster = %q", c.LastError)
 			}
 		})
 	}
@@ -180,34 +207,55 @@ func onboardedAndAdopted(t *testing.T, f func(t *testing.T, h *harness)) {
 }
 
 // In a project of ours, an Application without our label holds up the offboard
-// and is never deleted, also one with the name of an instance. The message
-// names it and says how to go on.
+// and is never deleted, also one with the name of an instance. In uninstall
+// mode the addon it depends on stays too: b depends on a. The message names it
+// and says how to go on. After that the offboard finishes in the right order.
 func TestOffboardWaitsForUnlabelledApplication(t *testing.T) {
-	onboardedAndAdopted(t, func(t *testing.T, h *harness) {
-		h.startReconciler(config.Reconcile{})
-		h.install("a", true)
-		h.install("b", false)
-		h.setAppLabel("c1-b", false)
-		h.argo.PutApp(teamApp("c1-namespaces"))
-		id := h.offboardOp(h.offboard("c1", "uninstall"))
-		eventually(t, 10*time.Second, "the offboard waits", func() bool { return strings.Contains(h.op(id).Message, "c1-b, c1-namespaces") })
-		if msg := h.op(id).Message; !strings.Contains(msg, "runtime-manager.io/managed-by=runtime-manager") {
-			t.Errorf("message = %q, want the label", msg)
-		}
-		h.passes(2)
-		if d := h.argo.Deletes(); !reflect.DeepEqual(d, []argocdfake.Delete{{Name: "c1-a", Cascade: true}}) {
-			t.Errorf("deletes = %v, want only c1-a", d)
-		}
-		if _, ok := h.argo.Projects()["addons-c1"]; !ok || h.op(id).State != store.OpRunning {
-			t.Errorf("project exists %v, operation %s", ok, h.op(id).State)
-		}
-		h.setAppLabel("c1-b", true)
-		h.argo.RemoveApp("c1-namespaces")
-		h.waitOp(id, store.OpSucceeded)
-		if _, ok := h.argo.Projects()["addons-c1"]; ok || len(h.argo.Apps()) != 0 {
-			t.Errorf("project exists %v, applications %v", ok, h.argo.Apps())
-		}
-	})
+	del := func(name string, cascade bool) argocdfake.Delete {
+		return argocdfake.Delete{Name: name, Cascade: cascade}
+	}
+	for _, tc := range []struct {
+		name, mode     string
+		solve          func(h *harness)
+		waiting, after []argocdfake.Delete
+	}{
+		{"uninstall, labelled again", "uninstall", func(h *harness) { h.setAppLabel("c1-b", true) },
+			nil, []argocdfake.Delete{del("c1-b", true), del("c1-a", true)}},
+		{"uninstall, gone", "uninstall", func(h *harness) { h.argo.RemoveApp("c1-b") },
+			nil, []argocdfake.Delete{del("c1-a", true)}},
+		{"orphan, labelled again", "orphan", func(h *harness) { h.setAppLabel("c1-b", true) },
+			[]argocdfake.Delete{del("c1-a", false)}, []argocdfake.Delete{del("c1-a", false), del("c1-b", false)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			onboardedAndAdopted(t, func(t *testing.T, h *harness) {
+				h.startReconciler(config.Reconcile{})
+				h.install("a", true)
+				h.install("b", false)
+				h.setAppLabel("c1-b", false)
+				h.argo.PutApp(teamApp("c1-namespaces"))
+				id := h.offboardOp(h.offboard("c1", tc.mode))
+				h.passes(3)
+				if msg := h.op(id).Message; !strings.Contains(msg, "c1-b, c1-namespaces") || !strings.Contains(msg, "runtime-manager.io/managed-by=runtime-manager") {
+					t.Errorf("message = %q, want the 2 Applications and the label", msg)
+				}
+				if d := h.argo.Deletes(); !reflect.DeepEqual(d, tc.waiting) {
+					t.Errorf("deletes while waiting = %v, want %v", d, tc.waiting)
+				}
+				if _, ok := h.argo.Projects()["addons-c1"]; !ok || h.op(id).State != store.OpRunning {
+					t.Errorf("project exists %v, operation %s", ok, h.op(id).State)
+				}
+				tc.solve(h)
+				h.argo.RemoveApp("c1-namespaces")
+				h.waitOp(id, store.OpSucceeded)
+				if d := h.argo.Deletes(); !reflect.DeepEqual(d, tc.after) {
+					t.Errorf("deletes = %v, want %v", d, tc.after)
+				}
+				if _, ok := h.argo.Projects()["addons-c1"]; ok || len(h.argo.Apps()) != 0 {
+					t.Errorf("project exists %v, applications %v", ok, h.argo.Apps())
+				}
+			})
+		})
+	}
 }
 
 // mode=uninstall never removes the objects of an IMPORTED addon: another tool

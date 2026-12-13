@@ -108,11 +108,7 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, r
 		return cl, nil, false, fail(http.StatusUnprocessableEntity, "%v", err)
 	}
 	ac := s.NewArgoCD(resolved)
-	exists, err := onboard.CheckProject(ctx, ac, name)
-	var oe *onboard.Error
-	if errors.As(err, &oe) {
-		return cl, nil, false, fail(oe.Status, "%s", oe.Msg)
-	}
+	exists, err := checkProject(ctx, ac, name)
 	if err != nil {
 		return cl, nil, false, err
 	}
@@ -196,6 +192,16 @@ func row(rec Record, instance string, req Request) (store.Cluster, error) {
 	}, nil
 }
 
+// checkProject is onboard.CheckProject with an error of this package.
+func checkProject(ctx context.Context, ac *argocd.Client, cluster string) (bool, error) {
+	exists, err := onboard.CheckProject(ctx, ac, cluster)
+	var oe *onboard.Error
+	if errors.As(err, &oe) {
+		return exists, fail(oe.Status, "%s", oe.Msg)
+	}
+	return exists, err
+}
+
 func newPlan(ctx context.Context, ac *argocd.Client, rec Record, want store.Cluster, exists bool) (*Plan, error) {
 	plan := &Plan{Record: rec.Candidate, Env: want.Env, Provider: want.Provider, Labels: want.Labels,
 		Project: onboard.ProjectName(want.Name), ProjectExists: exists, AppsInProject: []string{}}
@@ -241,6 +247,10 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 	defer cancel()
 	repos, err := s.Store.CatalogRepoURLs(ctx)
 	if err != nil {
+		return out, err
+	}
+	// Again, for a project made since the first check.
+	if _, err := checkProject(ctx, ac, want.Name); err != nil {
 		return out, err
 	}
 	if _, err := ac.UpsertProject(ctx, onboard.Project(want.Name, repos)); err != nil {

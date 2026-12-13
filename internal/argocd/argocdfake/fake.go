@@ -35,12 +35,14 @@ type Server struct {
 	managed  map[string][]api.ResourceDiff
 	clusters map[string]api.Cluster // by server, as in ArgoCD
 	projects map[string]api.AppProject
-	deletes  []Delete
-	fail     map[string]failure
-	proxy    []string // prefixes a proxy answers with its own 404
-	reject   map[string]int
-	queries  map[string]url.Values
-	calls    map[string]int
+	// afterRead holds projects that appear after the next read of their name.
+	afterRead map[string]api.AppProject
+	deletes   []Delete
+	fail      map[string]failure
+	proxy     []string // prefixes a proxy answers with its own 404
+	reject    map[string]int
+	queries   map[string]url.Values
+	calls     map[string]int
 	// Cluster record behaviour.
 	rejectServer     map[string]bool
 	unreachable      map[string]bool
@@ -74,7 +76,7 @@ type failure struct{ code, grpc int }
 // New starts a fake that accepts only token.
 func New(token string) *Server {
 	s := &Server{token: token, apps: map[string]api.Application{}, managed: map[string][]api.ResourceDiff{}, clusters: map[string]api.Cluster{},
-		projects: map[string]api.AppProject{}, fail: map[string]failure{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{},
+		projects: map[string]api.AppProject{}, afterRead: map[string]api.AppProject{}, fail: map[string]failure{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{},
 		rejectServer: map[string]bool{}, unreachable: map[string]bool{}, failDelete: map[string]int{}, goneBeforeDelete: map[string]bool{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
@@ -308,6 +310,14 @@ func (s *Server) PutProject(p api.AppProject) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.projects[p.Metadata.Name] = p
+}
+
+// PutProjectAfterRead stores p right after the next read of a project with its
+// name, as if someone else made it between 2 calls of the client.
+func (s *Server) PutProjectAfterRead(p api.AppProject) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.afterRead[p.Metadata.Name] = p
 }
 
 // RemoveProject removes a project as if someone else deleted it.
@@ -611,6 +621,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/api/v1/projects/"):
 		name := strings.TrimPrefix(path, "/api/v1/projects/")
 		p, ok := s.projects[name]
+		if later, found := s.afterRead[name]; found && r.Method == http.MethodGet {
+			delete(s.afterRead, name)
+			s.projects[name] = later
+		}
 		if !ok {
 			notFound(w, "project")
 			return

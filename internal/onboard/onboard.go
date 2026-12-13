@@ -468,7 +468,7 @@ func CheckProject(ctx context.Context, ac *argocd.Client, cluster string) (exist
 		return false, fail(http.StatusBadGateway, "ArgoCD project: %v", err)
 	}
 	if found && !ManagedByUs(got.Metadata) {
-		return true, fail(http.StatusConflict, "ArgoCD already has a project %s that runtime-manager did not make (no label %s=%s); rename or delete it first", name, LabelManagedBy, ManagedBy)
+		return true, fail(http.StatusConflict, "ArgoCD already has a project %s that runtime-manager did not make (no label %s=%s); rename or delete it first, or add the label if it is runtime-manager's", name, LabelManagedBy, ManagedBy)
 	}
 	return found, nil
 }

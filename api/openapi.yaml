@@ -335,8 +335,8 @@ paths:
         the AppProject and every ArgoCD cluster record of the cluster, removes the ServiceAccount when the access
         provider still gives a kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default)
         deletes every Application without cascade, so all objects stay on the cluster. mode=uninstall removes
-        each instance with its addon's uninstall_policy, dependents first; the objects of an IMPORTED instance
-        stay in both modes. Namespaces always stay. The AppProject is deleted only when it has runtime-manager's
+        each instance with its addon's uninstall_policy, dependents first; the Application of an IMPORTED
+        instance goes without cascade in both modes. Namespaces always stay. The AppProject is deleted only when it has runtime-manager's
         label; a project without it stays, and the final message says so. On an
         OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts
         a new one when the last one failed. Other states return 409. Applications that no instance owns, or that

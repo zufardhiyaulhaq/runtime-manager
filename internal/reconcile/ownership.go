@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -80,6 +81,15 @@ func (m *Manager) foreignProject(ctx context.Context, cl store.Cluster) error {
 		}
 	}
 	return reason
+}
+
+// clearProjectError removes the last_error that foreignProject set, if any: the
+// project is ours again, or the cluster is being offboarded.
+func (m *Manager) clearProjectError(ctx context.Context, cl store.Cluster) error {
+	if !strings.HasPrefix(cl.LastError, projectErrPrefix) {
+		return nil
+	}
+	return m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, projectErrPrefix, "")
 }
 
 // showForeignApp keeps the last_error of an IMPORTED row in step with err, the
