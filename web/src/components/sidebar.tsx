@@ -2,6 +2,7 @@ import {
   Boxes,
   Database,
   GitBranch,
+  Import,
   LayoutDashboard,
   ListChecks,
   Package,
@@ -22,6 +23,7 @@ const MAIN: Item[] = [
 const ADMIN: Item[] = [
   { to: '/admin/addons', label: 'Catalog', icon: Package },
   { to: '/admin/argocd', label: 'ArgoCD', icon: GitBranch },
+  { to: '/admin/adopt', label: 'Adopt clusters', icon: Import },
   { to: '/admin/sources', label: 'Sources', icon: Database },
 ]
 

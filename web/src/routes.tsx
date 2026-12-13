@@ -17,6 +17,7 @@ const Operation = lazyPage(() => import('@/pages/operation'))
 const Addons = lazyPage(() => import('@/pages/admin/addons'))
 const Addon = lazyPage(() => import('@/pages/admin/addon'))
 const ArgoCD = lazyPage(() => import('@/pages/admin/argocd'))
+const Adopt = lazyPage(() => import('@/pages/admin/adopt'))
 const Sources = lazyPage(() => import('@/pages/admin/sources'))
 
 function Loading() {
@@ -60,6 +61,7 @@ export function AppRoutes() {
           <Route path="admin/addons" element={<Addons />} />
           <Route path="admin/addons/:a" element={<Addon />} />
           <Route path="admin/argocd" element={<ArgoCD />} />
+          <Route path="admin/adopt" element={<Adopt />} />
           <Route path="admin/sources" element={<Sources />} />
           <Route path="*" element={<NotFound />} />
         </Route>

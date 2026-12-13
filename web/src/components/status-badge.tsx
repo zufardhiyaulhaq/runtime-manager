@@ -9,6 +9,8 @@ const TONES: Record<string, Tone> = {
   onboarding: 'blue',
   succeeded: 'green',
   ready: 'green',
+  // The state of a connection, as ArgoCD names it.
+  successful: 'green',
   healthy: 'green',
   waiting_approval: 'amber',
   degraded: 'amber',

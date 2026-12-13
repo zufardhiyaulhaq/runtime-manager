@@ -28,6 +28,15 @@ describe('routes', () => {
     ).toBeInTheDocument()
   })
 
+  it('viewer deep links: the adopt page opens read-only', async () => {
+    useUser(['viewer'])
+    server.use(http.get('/v1/argocd-instances', empty))
+    renderWithProviders(<AppRoutes />, '/admin/adopt')
+    expect(
+      await screen.findByText('Read only. Only an admin can adopt clusters.'),
+    ).toBeInTheDocument()
+  })
+
   it('an operator can open install', async () => {
     useUser(['operator'])
     renderWithProviders(<AppRoutes />, '/clusters/c/install')

@@ -7,6 +7,7 @@ const cases: [string, string, string][] = [
   ['ONBOARDING', 'blue', 'Onboarding'],
   ['SUCCEEDED', 'green', 'Succeeded'],
   ['READY', 'green', 'Ready'],
+  ['Successful', 'green', 'Successful'],
   ['healthy', 'green', 'Healthy'],
   ['WAITING_APPROVAL', 'amber', 'Waiting approval'],
   ['degraded', 'amber', 'Degraded'],

@@ -1,6 +1,6 @@
 import { Server } from 'lucide-react'
-import { useState } from 'react'
-import { Link } from 'react-router'
+import { useId, useState } from 'react'
+import { Link, useSearchParams } from 'react-router'
 import { useCursorList } from '@/api/cursor-list'
 import type { components } from '@/api/schema'
 import { useMe } from '@/api/session'
@@ -8,6 +8,7 @@ import { DataTable, type Column } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { FilterBox, matches } from '@/components/filter-box'
 import { LoadMore } from '@/components/load-more'
+import { NativeSelect } from '@/components/native-select'
 import { PageHeader } from '@/components/page-header'
 import { Problem } from '@/components/problem'
 import { StatusBadge } from '@/components/status-badge'
@@ -27,12 +28,15 @@ const columns: Column<Cluster>[] = [
     id: 'name',
     header: 'Name',
     cell: (c) => (
-      <Link
-        to={`/clusters/${encodeURIComponent(c.name ?? '')}`}
-        className="font-mono font-medium underline-offset-4 hover:underline"
-      >
-        {c.name}
-      </Link>
+      <span className="flex items-center gap-2">
+        <Link
+          to={`/clusters/${encodeURIComponent(c.name ?? '')}`}
+          className="font-mono font-medium underline-offset-4 hover:underline"
+        >
+          {c.name}
+        </Link>
+        {c.origin === 'adopted' && <StatusBadge value="adopted" />}
+      </span>
     ),
   },
   {
@@ -74,9 +78,18 @@ const columns: Column<Cluster>[] = [
   },
 ]
 
+const ORIGINS = [
+  ['onboarded', 'Onboarded'],
+  ['adopted', 'Adopted'],
+] as const
+
 export default function Clusters() {
   const { data: me } = useMe()
-  const list = useCursorList<Cluster>('/v1/clusters', { limit: 50 })
+  const [params, setParams] = useSearchParams()
+  const rawOrigin = params.get('origin') ?? ''
+  const origin = ORIGINS.some(([v]) => v === rawOrigin) ? rawOrigin : ''
+  const originId = useId()
+  const list = useCursorList<Cluster>('/v1/clusters', { limit: 50, origin: origin || undefined })
   const argocd = useCursorList<ArgoCDInstance>('/v1/argocd-instances', { limit: 50 })
   const [filter, setFilter] = useState('')
   const [open, setOpen] = useState(false)
@@ -93,9 +106,14 @@ export default function Clusters() {
       actions={
         can(me, 'admin') &&
         !noArgo && (
-          <Button onClick={() => setOpen(true)} disabled={argocd.isLoading}>
-            Onboard cluster
-          </Button>
+          <>
+            <Button asChild variant="outline">
+              <Link to="/admin/adopt">Adopt clusters</Link>
+            </Button>
+            <Button onClick={() => setOpen(true)} disabled={argocd.isLoading}>
+              Onboard cluster
+            </Button>
+          </>
         )
       }
     />
@@ -127,7 +145,28 @@ export default function Clusters() {
     <>
       {header}
       <div className="flex flex-col gap-4">
-        <FilterBox value={filter} onChange={setFilter} label="Filter clusters" />
+        <div className="flex flex-wrap items-start gap-4">
+          <FilterBox value={filter} onChange={setFilter} label="Filter clusters" />
+          <div className="flex items-center gap-2">
+            <label htmlFor={originId} className="text-sm font-medium">
+              Origin
+            </label>
+            <NativeSelect
+              id={originId}
+              value={origin}
+              onChange={(e) =>
+                setParams(e.target.value ? { origin: e.target.value } : {}, { replace: true })
+              }
+            >
+              <option value="">All origins</option>
+              {ORIGINS.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
+        </div>
         {list.error ? (
           <Problem error={list.error} onRetry={list.refetch} />
         ) : list.isLoading ? (
@@ -142,7 +181,13 @@ export default function Clusters() {
               empty={
                 <EmptyState
                   icon={Server}
-                  title={filter ? 'No loaded cluster matches' : 'No clusters yet'}
+                  title={
+                    filter
+                      ? 'No loaded cluster matches'
+                      : origin
+                        ? 'No clusters match'
+                        : 'No clusters yet'
+                  }
                 />
               }
             />

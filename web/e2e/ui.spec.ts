@@ -103,8 +103,21 @@ test('log in, install, uninstall and sign out', async ({ page, baseURL }) => {
     await checkA11y(page, 'Admin addons')
   })
 
+  // Only the list: the run has no ArgoCD record that the UI could adopt.
+  await test.step('the adopt page opens from an ArgoCD instance', async () => {
+    await nav.getByRole('link', { name: 'ArgoCD' }).click()
+    await page
+      .getByRole('link', { name: /^Adopt clusters of / })
+      .first()
+      .click()
+    await expect(page.getByRole('heading', { level: 1, name: 'Adopt clusters' })).toBeVisible()
+    await expect(page.getByLabel('ArgoCD instance', { exact: true })).not.toHaveValue('')
+    await expect(page.getByRole('searchbox', { name: 'Filter records' })).toBeVisible()
+    await checkA11y(page, 'Adopt clusters')
+  })
+
   await test.step('open the cluster', async () => {
-    await nav.getByRole('link', { name: 'Clusters' }).click()
+    await nav.getByRole('link', { name: 'Clusters', exact: true }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Clusters' })).toBeVisible()
     const link = page.getByRole('link', { name: cluster, exact: true })
     await expect(link).toBeVisible()

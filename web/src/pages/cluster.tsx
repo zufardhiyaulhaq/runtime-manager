@@ -78,6 +78,10 @@ export default function Cluster() {
   const canWrite = can(me, 'write')
   const isAdmin = can(me, 'admin')
   const offboarded = cluster.state === 'OFFBOARDED'
+  // runtime-manager does not own the ArgoCD record and login of an adopted
+  // cluster, so it cannot change them, and the delete is a release.
+  const adopted = cluster.origin === 'adopted'
+  const onboarding = cluster.state === 'ONBOARDING'
   const labels = Object.entries(cluster.labels ?? {}).map(([k, v]) => `${k}=${v}`)
 
   return (
@@ -88,6 +92,7 @@ export default function Cluster() {
         subtitle={
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <StatusBadge value={cluster.state ?? ''} kind="cluster" />
+            {adopted && <StatusBadge value="adopted" />}
             {cluster.env && <span>{cluster.env}</span>}
             {cluster.provider && <span>{cluster.provider}</span>}
             {cluster.k8s_version && <span className="font-mono">{cluster.k8s_version}</span>}
@@ -100,7 +105,7 @@ export default function Cluster() {
                 <Link to={`/clusters/${encodeURIComponent(c)}/install`}>Install</Link>
               </Button>
             )}
-            {isAdmin && cluster.state === 'READY' && (
+            {isAdmin && !adopted && cluster.state === 'READY' && (
               <Button
                 variant="outline"
                 disabled={noRv}
@@ -112,7 +117,7 @@ export default function Cluster() {
                 Rotate token
               </Button>
             )}
-            {isAdmin && !offboarded && (
+            {isAdmin && !offboarded && (adopted || !onboarding) && (
               <Button
                 variant="destructive"
                 disabled={noRv}
@@ -121,7 +126,7 @@ export default function Cluster() {
                   setOffboard(true)
                 }}
               >
-                Offboard
+                {adopted ? 'Release' : 'Offboard'}
               </Button>
             )}
           </>
@@ -150,6 +155,12 @@ export default function Cluster() {
         )}
         {cluster.inventory_note && (
           <p className="text-muted-foreground">{cluster.inventory_note}</p>
+        )}
+        {adopted && onboarding && (
+          <p>
+            The adopt of this cluster is not finished. If it stays like this, send the same adopt
+            call again, or release the cluster and adopt it again.
+          </p>
         )}
         {cluster.last_error && <Problem error={new Error(cluster.last_error)} />}
         {isAdmin && noRv && <p role="alert">{RELOAD}</p>}
@@ -194,7 +205,13 @@ export default function Cluster() {
       )}
       {isAdmin && (
         <>
-          <OffboardDialog cluster={c} etag={pinned} open={offboard} onOpenChange={setOffboard} />
+          <OffboardDialog
+            cluster={c}
+            adopted={adopted}
+            etag={pinned}
+            open={offboard}
+            onOpenChange={setOffboard}
+          />
           <RotateDialog
             cluster={c}
             etag={pinned}

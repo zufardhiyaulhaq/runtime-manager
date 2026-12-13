@@ -28,7 +28,15 @@ const clusters = [
     inventory_missing: true,
     inventory_note: 'endpoint differs',
   },
-  { name: 'c3', state: 'READY', env: 'dev', provider: 'cloud-b', labels: {}, inventory: 'builtin' },
+  {
+    name: 'c3',
+    state: 'READY',
+    env: 'dev',
+    provider: 'cloud-b',
+    labels: {},
+    inventory: 'builtin',
+    origin: 'adopted',
+  },
 ]
 
 type Opts = {
@@ -41,7 +49,13 @@ type Opts = {
 function mock(o: Opts = {}) {
   server.use(
     http.get('/v1/clusters', ({ request }) => {
-      const cursor = new URL(request.url).searchParams.get('cursor')
+      const query = new URL(request.url).searchParams
+      const origin = query.get('origin')
+      if (origin) {
+        const all = (o.clusters ?? clusters) as { origin?: string }[]
+        return HttpResponse.json({ items: all.filter((c) => (c.origin ?? 'onboarded') === origin) })
+      }
+      const cursor = query.get('cursor')
       if (cursor === 'p2') {
         return HttpResponse.json({ items: [{ name: 'c-late', state: 'READY' }], next_cursor: '' })
       }
@@ -107,6 +121,47 @@ describe('Clusters list', () => {
     await user.type(screen.getByRole('searchbox'), 'cloud-b')
     expect(screen.queryByRole('link', { name: 'c1' })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'c2' })).toBeInTheDocument()
+  })
+
+  it('marks adopted clusters only', async () => {
+    show(['viewer'])
+    const c1 = (await screen.findByRole('link', { name: 'c1' })).closest('tr') as HTMLElement
+    const c3 = screen.getByRole('link', { name: 'c3' }).closest('tr') as HTMLElement
+    expect(within(c3).getByText('Adopted')).toBeInTheDocument()
+    expect(within(c1).queryByText('Adopted')).not.toBeInTheDocument()
+  })
+
+  it('asks the server for one origin', async () => {
+    show(['viewer'])
+    const user = userEvent.setup()
+    await screen.findByRole('link', { name: 'c1' })
+    await user.selectOptions(screen.getByLabelText('Origin'), 'Adopted')
+    expect(await screen.findByRole('link', { name: 'c3' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'c1' })).not.toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Origin'), 'All origins')
+    expect(await screen.findByRole('link', { name: 'c1' })).toBeInTheDocument()
+  })
+
+  it('does not say there are no clusters when no cluster has the origin', async () => {
+    show(['viewer'], { clusters: [clusters[0]] })
+    const user = userEvent.setup()
+    await screen.findByRole('link', { name: 'c1' })
+    await user.selectOptions(screen.getByLabelText('Origin'), 'Adopted')
+    expect(await screen.findByText('No clusters match')).toBeInTheDocument()
+  })
+
+  it('links admins to the adopt page', async () => {
+    show(['admin'])
+    expect(await screen.findByRole('link', { name: 'Adopt clusters' })).toHaveAttribute(
+      'href',
+      '/admin/adopt',
+    )
+  })
+
+  it('hides the adopt link from operators', async () => {
+    show(['operator'])
+    await screen.findByRole('link', { name: 'c1' })
+    expect(screen.queryByRole('link', { name: 'Adopt clusters' })).not.toBeInTheDocument()
   })
 
   it('loads more with the cursor', async () => {
