@@ -1,12 +1,16 @@
+/// <reference lib="dom" />
 import AxeBuilder from '@axe-core/playwright'
 import { expect, request, test, type Page } from '@playwright/test'
 
 // One flow through the real server, Dex and ArgoCD (see test/e2e, TestE2EUI):
-// log in, look around, install an addon from the form, wait for it, uninstall
-// it, sign out. axe checks each main page on the way.
+// log in, look around, adopt a cluster and release it, install an addon from
+// the form, wait for it, uninstall it, sign out. axe checks each main page on
+// the way.
 
 const cluster = process.env.RM_E2E_CLUSTER ?? ''
 const addon = process.env.RM_E2E_ADDON ?? 'podinfo-ui'
+// An ArgoCD cluster record that someone else made, with the label env=test.
+const adopt = process.env.RM_E2E_ADOPT ?? ''
 const field = process.env.RM_E2E_FIELD ?? 'replicaCount'
 const fieldValue = '2'
 
@@ -14,9 +18,17 @@ const OPERATION_TIMEOUT = 5 * 60 * 1000
 const HEALTH_TIMEOUT = 5 * 60 * 1000
 const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']
 
-// settled waits until no part of the page still loads.
+// settled waits until no part of the page still loads, and until the fades and
+// transitions that run now have ended. A dialog that fades in, or a button that
+// was enabled just now, has a low contrast only until then.
 async function settled(page: Page) {
   await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
+  await page.evaluate(async () => {
+    const ending = document
+      .getAnimations()
+      .filter((a) => a.effect?.getComputedTiming().endTime !== Infinity)
+    await Promise.allSettled(ending.map((a) => a.finished))
+  })
 }
 
 // checkA11y runs axe on the page as it is now. A serious or critical finding
@@ -68,8 +80,9 @@ async function waitForOperation(page: Page, kind: string) {
   }
 }
 
-test('log in, install, uninstall and sign out', async ({ page, baseURL }) => {
+test('log in, adopt, release, install, uninstall and sign out', async ({ page, baseURL }) => {
   expect(cluster, 'RM_E2E_CLUSTER names the target cluster').not.toBe('')
+  expect(adopt, 'RM_E2E_ADOPT names the record to adopt').not.toBe('')
 
   await test.step('log in through the provider', async () => {
     const dex = page.waitForRequest((r) => new URL(r.url()).pathname.startsWith('/dex/auth'))
@@ -103,7 +116,6 @@ test('log in, install, uninstall and sign out', async ({ page, baseURL }) => {
     await checkA11y(page, 'Admin addons')
   })
 
-  // Only the list: the run has no ArgoCD record that the UI could adopt.
   await test.step('the adopt page opens from an ArgoCD instance', async () => {
     await nav.getByRole('link', { name: 'ArgoCD' }).click()
     await page
@@ -116,6 +128,46 @@ test('log in, install, uninstall and sign out', async ({ page, baseURL }) => {
     await checkA11y(page, 'Adopt clusters')
   })
 
+  await test.step('adopt a record, with a preview', async () => {
+    const records = page.getByRole('table', { name: 'Clusters to adopt' })
+    const open = records.getByRole('button', { name: `Adopt ${adopt}`, exact: true })
+    await open.click()
+    const dialog = page.getByRole('dialog', { name: `Adopt ${adopt}` })
+    await expect(dialog).toBeVisible()
+    const confirm = dialog.getByRole('button', { name: 'Adopt', exact: true })
+    await expect(confirm).toBeDisabled()
+    // The environment is left empty: it comes from the label on the record.
+    await dialog.getByLabel('Provider', { exact: true }).fill('kind')
+    await dialog.getByRole('button', { name: 'Preview', exact: true }).click()
+    const preview = dialog.getByRole('region', { name: 'Preview', exact: true })
+    await expect(preview).toContainText('env=test')
+    await expect(preview).toContainText(`addons-${adopt}`)
+    await expect(preview).toContainText('Adopt creates it.')
+    await expect(confirm).toBeEnabled()
+    await checkA11y(page, 'Adopt form')
+    await confirm.click()
+    const link = page.getByRole('status').getByRole('link', { name: `Open ${adopt}`, exact: true })
+    await expect(link).toBeVisible()
+    await expect(open).toHaveCount(0)
+    await link.click()
+  })
+
+  await test.step('release the adopted cluster', async () => {
+    await expect(page.getByRole('heading', { level: 1, name: adopt })).toBeVisible()
+    const head = header(page)
+    await expect(head.getByText('Ready', { exact: true })).toBeVisible()
+    await expect(head.getByText('Adopted', { exact: true })).toBeVisible()
+    await expect(head.getByRole('button', { name: 'Rotate token' })).toHaveCount(0)
+    await expect(head.getByRole('button', { name: 'Offboard' })).toHaveCount(0)
+    await checkA11y(page, 'Adopted cluster')
+    await head.getByRole('button', { name: 'Release', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Release cluster' })
+    await dialog.getByLabel(`Type ${adopt} to confirm`).fill(adopt)
+    await checkA11y(page, 'Release dialog')
+    await dialog.getByRole('button', { name: 'Release cluster', exact: true }).click()
+    await waitForOperation(page, 'offboard')
+  })
+
   await test.step('open the cluster', async () => {
     await nav.getByRole('link', { name: 'Clusters', exact: true }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Clusters' })).toBeVisible()
@@ -125,6 +177,7 @@ test('log in, install, uninstall and sign out', async ({ page, baseURL }) => {
     await link.click()
     await expect(page.getByRole('heading', { level: 1, name: cluster })).toBeVisible()
     await expect(header(page).getByText('Ready', { exact: true })).toBeVisible()
+    await expect(header(page).getByRole('button', { name: 'Rotate token' })).toBeVisible()
     await checkA11y(page, 'Cluster')
   })
 

@@ -41,6 +41,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -51,8 +52,14 @@ import (
 )
 
 const (
-	t1 = "rm-target-1"
-	t2 = "rm-target-2"
+	// The names of every ArgoCD cluster record the tests make. setup.sh
+	// (TEST_RECORDS) deletes the records with these names, so a run on kept
+	// kind clusters starts without the ones an earlier run left.
+	t1         = "rm-target-1"
+	t2         = "rm-target-2"
+	tNew       = "rm-target-new"
+	brownfield = "rm-e2e-brownfield"
+	brownUI    = "rm-e2e-brownfield-ui"
 	// secretNS holds the Secrets the k8s-secret store may read (setup.sh).
 	secretNS = "rm-e2e"
 	// badServer is an address nothing answers on.
@@ -924,6 +931,203 @@ func (l *lineLog) flush() {
 
 func clusterPath(name string) string { return "/v1/clusters/" + name }
 
+// deleteRecord deletes the cluster record at server. The id is escaped as
+// runtime-manager sends it (':' too; a raw ':' never reaches the handler).
+func (a *argo) deleteRecord(server string) (int, []byte) {
+	a.t.Helper()
+	return a.do("DELETE", "/api/v1/clusters/"+strings.ReplaceAll(url.PathEscape(server), ":", "%3A"))
+}
+
+// hasProject reports whether ArgoCD has an AppProject.
+func (a *argo) hasProject(name string) bool {
+	a.t.Helper()
+	code, raw := a.do("GET", "/api/v1/projects/"+name)
+	if code != 200 && code != 404 {
+		a.t.Fatalf("ArgoCD GET project %s = %d: %s", name, code, raw)
+	}
+	return code == 200
+}
+
+// owner is someone else who registered target 2 in ArgoCD before
+// runtime-manager: a ServiceAccount with its own token on the target, and a
+// record made with the ArgoCD admin session.
+type owner struct {
+	ad          *argo
+	kube, kArgo kubernetes.Interface
+	name        string // of the record, the ServiceAccount and its binding
+	server      string
+	token       []byte
+}
+
+// newOwner makes the ServiceAccount, its token and the record. The test's
+// cleanup removes them, also when the test failed.
+func newOwner(t *testing.T, ad *argo, kube, kArgo kubernetes.Interface, name, server string, labels map[string]string) *owner {
+	t.Helper()
+	o := &owner{ad: ad, kube: kube, kArgo: kArgo, name: name, server: server}
+	t.Cleanup(func() { o.remove(t) })
+	made := func(what string, err error) {
+		t.Helper()
+		if err != nil && !apierrors.IsAlreadyExists(err) {
+			t.Fatalf("%s %s: %v", what, name, err)
+		}
+	}
+	sas, secrets := kube.CoreV1().ServiceAccounts("kube-system"), kube.CoreV1().Secrets("kube-system")
+	_, err := sas.Create(bg, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name}}, metav1.CreateOptions{})
+	made("ServiceAccount", err)
+	_, err = kube.RbacV1().ClusterRoleBindings().Create(bg, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+		Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: name, Namespace: "kube-system"}}}, metav1.CreateOptions{})
+	made("ClusterRoleBinding", err)
+	_, err = secrets.Create(bg, &corev1.Secret{Type: corev1.SecretTypeServiceAccountToken, ObjectMeta: metav1.ObjectMeta{Name: name,
+		Annotations: map[string]string{corev1.ServiceAccountNameKey: name}}}, metav1.CreateOptions{})
+	made("token Secret", err)
+	var ca []byte
+	waitFor(t, time.Minute, "the token of ServiceAccount "+name, func() bool {
+		s, err := secrets.Get(bg, name, metav1.GetOptions{})
+		if err != nil {
+			return false
+		}
+		o.token, ca = s.Data[corev1.ServiceAccountTokenKey], s.Data[corev1.ServiceAccountRootCAKey]
+		return len(o.token) > 0 && len(ca) > 0
+	})
+	code, _ := ad.send("POST", "/api/v1/clusters", map[string]any{"name": name, "server": server, "labels": labels,
+		"config": map[string]any{"bearerToken": string(o.token), "tlsClientConfig": map[string]any{"caData": ca}}})
+	if code != 200 {
+		t.Fatalf("register %s in ArgoCD = %d", name, code)
+	}
+	return o
+}
+
+// remove deletes what newOwner made, by the owner's name only.
+func (o *owner) remove(t *testing.T) {
+	t.Helper()
+	o.ad.t = t
+	for _, s := range o.ad.servers(o.name) {
+		if code, _ := o.ad.deleteRecord(s); code != 200 {
+			t.Errorf("delete the record %s = %d", o.name, code)
+		}
+	}
+	for what, err := range map[string]error{
+		"token Secret":       o.kube.CoreV1().Secrets("kube-system").Delete(bg, o.name, metav1.DeleteOptions{}),
+		"ClusterRoleBinding": o.kube.RbacV1().ClusterRoleBindings().Delete(bg, o.name, metav1.DeleteOptions{}),
+		"ServiceAccount":     o.kube.CoreV1().ServiceAccounts("kube-system").Delete(bg, o.name, metav1.DeleteOptions{}),
+	} {
+		if err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("delete the %s %s: %v", what, o.name, err)
+		}
+	}
+}
+
+// login is what belongs to the owner, as one hash per part: the Secret of the
+// record in ArgoCD (its identity, labels and every data key, so also the
+// config that ArgoCD's API redacts) and the token Secret on the target. Never
+// the values: a failure prints only the names of the parts. Annotations and
+// the resourceVersion are left out, because ArgoCD may change them itself.
+func (o *owner) login(t *testing.T) map[string]string {
+	t.Helper()
+	recs, err := o.kArgo.CoreV1().Secrets("argocd").List(bg, metav1.ListOptions{LabelSelector: "argocd.argoproj.io/secret-type=cluster"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	add := func(prefix string, s corev1.Secret) {
+		labels, _ := json.Marshal(s.Labels) // json sorts the keys
+		out[prefix+" identity"] = hash([]byte(s.Name + "/" + string(s.UID)))
+		out[prefix+" labels"] = hash(labels)
+		for k, v := range s.Data {
+			out[prefix+" data."+k] = hash(v)
+		}
+	}
+	n := 0
+	for _, s := range recs.Items {
+		if string(s.Data["name"]) == o.name {
+			n++
+			add("record", s)
+		}
+	}
+	if n != 1 {
+		t.Fatalf("ArgoCD has %d cluster Secrets for %s, want 1", n, o.name)
+	}
+	for _, k := range []string{"name", "server", "config"} {
+		if out["record data."+k] == "" {
+			t.Fatalf("the cluster Secret of %s has no data key %s", o.name, k)
+		}
+	}
+	s, err := o.kube.CoreV1().Secrets("kube-system").Get(bg, o.name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("the owner's token Secret: %v", err)
+	}
+	add("token", *s)
+	return out
+}
+
+func hash(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:8])
+}
+
+// unchanged fails when a part of the owner's login is not as it was in before.
+func (o *owner) unchanged(t *testing.T, before map[string]string, when string) {
+	t.Helper()
+	now := o.login(t)
+	var diff []string
+	for k, v := range before {
+		if now[k] != v {
+			diff = append(diff, k)
+		}
+	}
+	for k := range now {
+		if _, ok := before[k]; !ok {
+			diff = append(diff, k+" (new)")
+		}
+	}
+	if len(diff) > 0 {
+		slices.Sort(diff)
+		t.Fatalf("%s: the owner's login changed: %v", when, diff)
+	}
+	t.Logf("%s: the owner's login is unchanged (record config %s, %d parts)", when, now["record data.config"], len(now))
+}
+
+// unmanaged returns the entry named name of the records that runtime-manager
+// does not manage in a1, or nil.
+func (c *client) unmanaged(name string) map[string]any {
+	c.t.Helper()
+	m, _ := c.must(200, "GET", "/v1/argocd-instances/a1/unmanaged-clusters", nil)
+	items, _ := m["items"].([]any)
+	for _, it := range items {
+		if r, _ := it.(map[string]any); r["name"] == name {
+			return r
+		}
+	}
+	return nil
+}
+
+// release deletes an adopted cluster and checks that the Operation succeeded
+// as a release.
+func (c *client) release(name, mode string) {
+	c.t.Helper()
+	m, _ := c.must(202, "DELETE", clusterPath(name)+"?mode="+mode, nil, "If-Match", c.etag(clusterPath(name)))
+	op := c.succeeds(opID(m), 10*time.Minute, "release "+mode)
+	if msg := fmt.Sprint(op["message"]); msg != "released; the ArgoCD cluster record and its login were left as they were" {
+		c.t.Fatalf("release message = %q", msg)
+	}
+	if cl, _ := c.must(200, "GET", clusterPath(name), nil); cl["state"] != "OFFBOARDED" || cl["origin"] != "adopted" {
+		c.t.Fatalf("released cluster = %v", cl)
+	}
+}
+
+// releaseIfLive releases an adopted cluster that a failed test left behind,
+// best effort, so the next run finds no project and no Application of it.
+func (c *client) releaseIfLive(t *testing.T, name string) {
+	c.t = t
+	if code, cl, _ := c.call("GET", clusterPath(name), nil); code != 200 || cl["state"] == "OFFBOARDED" {
+		return
+	}
+	if code, m, _ := c.call("DELETE", clusterPath(name)+"?mode=uninstall", nil, "If-Match", c.etag(clusterPath(name))); code == http.StatusAccepted {
+		c.waitOp(opID(m), 5*time.Minute)
+	}
+}
+
 // podinfoGone reports whether the podinfo Deployment is gone from a cluster.
 func podinfoGone(kube kubernetes.Interface) func() bool {
 	return func() bool {
@@ -1774,12 +1978,12 @@ func TestE2E(t *testing.T) {
 		if m["status"] != "draining" {
 			t.Fatalf("a1 = %v", m)
 		}
-		code, body, _ := c.call("POST", "/v1/clusters", t2Spec("rm-target-new"))
+		code, body, _ := c.call("POST", "/v1/clusters", t2Spec(tNew))
 		if code != http.StatusConflict {
 			t.Fatalf("onboard on a draining instance = %d %v, want 409", code, body)
 		}
-		c.must(404, "GET", clusterPath("rm-target-new"), nil)
-		ad.wantServers("rm-target-new")
+		c.must(404, "GET", clusterPath(tNew), nil)
+		ad.wantServers(tNew)
 		code, body, _ = c.call("DELETE", "/v1/argocd-instances/a1", nil, "If-Match", c.etag("/v1/argocd-instances/a1"))
 		if code != http.StatusConflict {
 			t.Fatalf("delete a1 while it has clusters = %d %v, want 409", code, body)
@@ -1814,11 +2018,9 @@ func TestE2E(t *testing.T) {
 			}
 		}
 		// Ruling 13 relies on this: real ArgoCD answers 403, not 404, to a
-		// delete of a record that is gone. The id is escaped as the client
-		// sends it (':' too; a raw ':' never reaches the handler).
+		// delete of a record that is gone.
 		rm := &argo{t: t, url: env["E2E_ARGOCD_URL"], token: env["E2E_ARGOCD_TOKEN"]}
-		id := strings.ReplaceAll(url.PathEscape(ipServer), ":", "%3A")
-		if code, raw := rm.do("DELETE", "/api/v1/clusters/"+id); code != http.StatusForbidden {
+		if code, raw := rm.deleteRecord(ipServer); code != http.StatusForbidden {
 			t.Fatalf("delete of a missing record = %d %s, want 403", code, raw)
 		}
 	})
@@ -1975,6 +2177,256 @@ func TestE2E(t *testing.T) {
 		ad.wantServers(t1)
 		if _, err := k1.CoreV1().ServiceAccounts("kube-system").Get(bg, "argocd-manager", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 			t.Fatalf("ServiceAccount argocd-manager after the offboard: err %v, want not found", err)
+		}
+	})
+	// M7: adopt clusters that ArgoCD already has. The owner's record is at the
+	// server of target 2, which no cluster uses now: both targets are
+	// OFFBOARDED, and the UI subtest below onboards target 1 only.
+	ok = ok && t.Run("TestE2EAdoptCluster", func(t *testing.T) {
+		use(t)
+		const project, addon, ownApp = "addons-" + brownfield, "podinfo-brown", "rm-e2e-brownfield-own"
+		path := clusterPath(brownfield)
+		// env=test matches the install_selector of podinfo: an adopt installs
+		// nothing, an onboard with these labels would.
+		labels := map[string]string{"env": "test", "provider": "kind", "team": "owner"}
+		o := newOwner(t, ad, k2, kArgo, brownfield, ep2, labels)
+		t.Cleanup(func() { c.releaseIfLive(t, brownfield) })
+		before := o.login(t)
+
+		// The owner runs an Application of its own there, in project default.
+		// It is never synced: only its record must stay as it is.
+		t.Cleanup(func() { ad.t = t; ad.do("DELETE", "/api/v1/applications/"+ownApp+"?cascade=false") })
+		if code, raw := ad.send("POST", "/api/v1/applications?upsert=true", map[string]any{
+			"metadata": map[string]any{"name": ownApp, "namespace": "argocd"},
+			"spec": map[string]any{"project": "default", "destination": map[string]any{"name": brownfield, "namespace": "rm-e2e-own"},
+				"source": map[string]any{"repoURL": env["E2E_CHART_REPO"], "chart": env["E2E_CHART_NAME"], "targetRevision": env["E2E_CHART_OLD"]}},
+		}); code != 200 {
+			t.Fatalf("create %s = %d: %s", ownApp, code, raw)
+		}
+		ownState := func() string {
+			a := ad.app(ownApp)
+			if a == nil {
+				t.Fatalf("the owner's Application %s is gone", ownApp)
+			}
+			md, _ := a["metadata"].(map[string]any)
+			return fmt.Sprint(md["uid"], md["labels"], a["spec"])
+		}
+		ownBefore := ownState()
+		same := func(when string) {
+			t.Helper()
+			o.unchanged(t, before, when)
+			if ownState() != ownBefore {
+				t.Fatalf("%s: the owner's Application changed", when)
+			}
+		}
+
+		// What runtime-manager relies on: ArgoCD answers 404 with gRPC code 5
+		// for a project that does not exist, also to runtime-manager's own
+		// token, which may read addons-* only.
+		rm := &argo{t: t, url: env["E2E_ARGOCD_URL"], token: env["E2E_ARGOCD_TOKEN"]}
+		for who, a := range map[string]*argo{"the admin": ad, "runtime-manager": rm} {
+			code, raw := a.do("GET", "/api/v1/projects/"+project)
+			var e struct {
+				Code int `json:"code"`
+			}
+			if err := json.Unmarshal(raw, &e); err != nil || code != 404 || e.Code != 5 {
+				t.Fatalf("missing project, read by %s = %d %s, want 404 with code 5", who, code, raw)
+			}
+		}
+
+		u := c.unmanaged(brownfield)
+		if u == nil || u["adoptable"] != true || u["server"] != ep2 {
+			t.Fatalf("unmanaged record = %v, want it adoptable at %s", u, ep2)
+		}
+		t.Logf("unmanaged record: %v", u)
+
+		// An onboard that would work otherwise (the login of target 2) does
+		// not replace the record.
+		refused := func(when string) {
+			t.Helper()
+			code, m, _ := c.call("POST", "/v1/clusters", t2Spec(brownfield))
+			if code != http.StatusConflict || !strings.Contains(fmt.Sprint(m["detail"]), path+":adopt") {
+				t.Fatalf("onboard %s = %d %v, want 409 that names :adopt", when, code, m)
+			}
+			same("onboard " + when)
+		}
+		refused("before the adopt")
+		c.must(404, "GET", path, nil)
+
+		req := map[string]any{"argocd_instance": "a1"}
+		plan, _ := c.must(200, "POST", path+":adopt?dry_run=true", req)
+		apps, _ := plan["apps_in_project"].([]any)
+		if plan["env"] != "test" || plan["provider"] != "kind" || plan["project"] != project || plan["project_exists"] != false || len(apps) != 0 {
+			t.Fatalf("plan = %v", plan)
+		}
+		if ad.hasProject(project) {
+			t.Fatal("the dry run made the AppProject")
+		}
+		c.must(404, "GET", path, nil)
+		same("after the dry run")
+
+		adopt := func(when string) map[string]any {
+			t.Helper()
+			m, _ := c.must(201, "POST", path+":adopt", req)
+			ep, _ := m["argocd_endpoint"].(map[string]any)
+			if m["state"] != "READY" || m["origin"] != "adopted" || m["env"] != "test" || m["provider"] != "kind" || ep["server"] != ep2 {
+				t.Fatalf("%s = %v", when, m)
+			}
+			// Exactly the owner's labels: none that ArgoCD adds to its Secret.
+			if fmt.Sprint(m["labels"]) != fmt.Sprint(labels) {
+				t.Fatalf("%s: labels = %v, want %v", when, m["labels"], labels)
+			}
+			if !ad.hasProject(project) {
+				t.Fatalf("%s: no AppProject %s", when, project)
+			}
+			if c.unmanaged(brownfield) != nil {
+				t.Fatalf("%s: the record is still listed as unmanaged", when)
+			}
+			same(when)
+			return m
+		}
+		adopt("the adopt")
+		c.must(200, "POST", path+":adopt", req) // the same call again changes nothing
+
+		c.must(201, "POST", "/v1/addons", map[string]any{"name": addon, "category": "demo", "target_namespace": addon})
+		c.must(201, "POST", "/v1/addons/"+addon+"/versions", map[string]any{"version": env["E2E_CHART_OLD"], "artifact": art(env["E2E_CHART_OLD"]), "status": "default", "values_schema": schema})
+		inst := path + "/instances/" + addon
+		m, _ := c.must(201, "PUT", inst, map[string]any{"addon": addon, "version": env["E2E_CHART_OLD"]})
+		c.succeeds(opID(m), 6*time.Minute, "install on the adopted cluster")
+		waitFor(t, 3*time.Minute, addon+" Healthy", func() bool {
+			i, _ := c.must(200, "GET", inst, nil)
+			return i["health"] == "Healthy"
+		})
+		deployments := func() int {
+			l, err := k2.AppsV1().Deployments(addon).List(bg, metav1.ListOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(l.Items)
+		}
+		if deployments() != 1 {
+			t.Fatalf("%d Deployments in %s on %s, want 1", deployments(), addon, t2)
+		}
+		l, _ := c.must(200, "GET", path+"/instances", nil)
+		if items, _ := l["items"].([]any); len(items) != 1 || ad.app(brownfield+"-podinfo") != nil {
+			t.Fatalf("instances = %v, want only %s: an adopt installs nothing", l["items"], addon)
+		}
+		same("after the install")
+
+		for _, w := range [][2]string{{"POST", path + ":rotate-token"}, {"PUT", path + "/argocd-auth"}, {"PATCH", path + "/argocd-endpoint"}} {
+			body := map[string]any{}
+			if w[0] == "PATCH" {
+				body["argocd_endpoint"] = map[string]any{"server": badServer}
+			}
+			code, m, _ := c.call(w[0], w[1], body, "If-Match", c.etag(path))
+			if code != http.StatusConflict || !strings.Contains(fmt.Sprint(m["detail"]), "is adopted") {
+				t.Fatalf("%s %s = %d %v, want 409", w[0], w[1], code, m)
+			}
+		}
+		same("after the refused login changes")
+		// The login refresh runs every 3s in this test. It skips the cluster.
+		time.Sleep(10 * time.Second)
+		same("after some login refreshes")
+		if c.hasAudit(brownfield, "refresh-login") {
+			t.Fatal("the login refresh wrote an adopted cluster")
+		}
+
+		released := func(when string) {
+			t.Helper()
+			if ad.hasProject(project) {
+				t.Fatalf("%s: the AppProject %s is still there", when, project)
+			}
+			ad.wantServers(brownfield, ep2)
+			if u := c.unmanaged(brownfield); u == nil || u["adoptable"] != true {
+				t.Fatalf("%s: unmanaged record = %v, want it adoptable again", when, u)
+			}
+			same(when)
+		}
+		c.release(brownfield, "uninstall")
+		waitFor(t, 3*time.Minute, addon+" gone from "+t2, func() bool { return deployments() == 0 })
+		if ad.app(brownfield+"-"+addon) != nil {
+			t.Fatalf("Application %s-%s is still in ArgoCD", brownfield, addon)
+		}
+		released("after the release")
+		refused("after the release")
+
+		adopt("the second adopt")
+		c.release(brownfield, "orphan")
+		released("after the second release")
+
+		// runtime-manager never holds the owner's token.
+		for _, where := range kubeconfigLeaks(t, env["E2E_DATABASE_URL"], [][]byte{o.token}) {
+			t.Errorf("the owner's token is in %s", where)
+		}
+		waitFor(t, time.Minute, "the adopted and released events", func() bool {
+			return hk.has("cluster.adopted", brownfield) && hk.has("cluster.released", brownfield)
+		})
+		if hk.has("cluster.onboarded", brownfield) || hk.has("cluster.offboarded", brownfield) {
+			t.Fatal("an adopted cluster sent an event of an onboarded one")
+		}
+	})
+	// ArgoCD lists the cluster it runs in without a Secret for it.
+	ok = ok && t.Run("TestE2EAdoptInCluster", func(t *testing.T) {
+		use(t)
+		const name, server, ns = "in-cluster", "https://kubernetes.default.svc", "rm-e2e-in-cluster"
+		path := clusterPath(name)
+		secrets := func() int {
+			l, err := kArgo.CoreV1().Secrets("argocd").List(bg, metav1.ListOptions{LabelSelector: "argocd.argoproj.io/secret-type=cluster"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for _, s := range l.Items {
+				if string(s.Data["server"]) == server {
+					n++
+				}
+			}
+			return n
+		}
+		if n := secrets(); n != 0 {
+			t.Fatalf("%d cluster Secrets at %s, want none", n, server)
+		}
+		u := c.unmanaged(name)
+		if u == nil || u["adoptable"] != true || u["server"] != server {
+			t.Fatalf("unmanaged %s = %v, want it adoptable at %s", name, u, server)
+		}
+		t.Logf("unmanaged record: %v", u)
+		// The record has no labels, so the request must give env.
+		if code, m, _ := c.call("POST", path+":adopt", map[string]any{"argocd_instance": "a1"}); code != http.StatusUnprocessableEntity || !strings.Contains(fmt.Sprint(m["detail"]), "env is required") {
+			t.Fatalf("adopt without env = %d %v, want 422", code, m)
+		}
+		t.Cleanup(func() {
+			c.releaseIfLive(t, name)
+			if err := kArgo.CoreV1().Namespaces().Delete(bg, ns, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+				t.Error(err)
+			}
+		})
+		m, _ := c.must(201, "POST", path+":adopt", map[string]any{"argocd_instance": "a1", "env": "mgmt"})
+		if m["state"] != "READY" || m["origin"] != "adopted" || m["env"] != "mgmt" {
+			t.Fatalf("adopt = %v", m)
+		}
+		if !ad.hasProject("addons-" + name) {
+			t.Fatalf("no AppProject addons-%s", name)
+		}
+		// The system-namespaces addon is small: it pulls no image.
+		c.must(201, "PUT", path+"/namespaces/"+ns, map[string]any{"labels": map[string]string{"team": "e2e"}})
+		waitFor(t, 3*time.Minute, "namespace "+ns+" on the ArgoCD cluster", func() bool {
+			n, err := kArgo.CoreV1().Namespaces().Get(bg, ns, metav1.GetOptions{})
+			return err == nil && n.Labels["team"] == "e2e"
+		})
+		c.release(name, "uninstall")
+		if ad.hasProject("addons-"+name) || ad.app(name+"-namespaces") != nil {
+			t.Fatal("the AppProject or the namespaces Application is still in ArgoCD")
+		}
+		if n, err := kArgo.CoreV1().Namespaces().Get(bg, ns, metav1.GetOptions{}); err != nil || n.DeletionTimestamp != nil {
+			t.Fatalf("namespace %s after the release: %v err %v", ns, n, err)
+		}
+		ad.wantServers(name, server)
+		if n := secrets(); n != 0 {
+			t.Fatalf("%d cluster Secrets at %s after the release, want none", n, server)
+		}
+		if u := c.unmanaged(name); u == nil || u["adoptable"] != true {
+			t.Fatalf("unmanaged %s after the release = %v", name, u)
 		}
 	})
 	ok = ok && t.Run("TestE2EWebhookEvents", func(t *testing.T) {
@@ -2138,7 +2590,8 @@ func TestE2E(t *testing.T) {
 	// instance, podinfo-ui, in its own namespace, so it does not depend on the
 	// state the earlier subtests left in podinfo. It offboards the
 	// cluster at the end, so TestE2EDeleteArgoCD still finds every cluster
-	// OFFBOARDED. RM_E2E_SKIP_UI=1 skips it (setup.sh then installs no
+	// OFFBOARDED. The browser also adopts and releases a record that an owner
+	// made at target 2. RM_E2E_SKIP_UI=1 skips it (setup.sh then installs no
 	// browser); a skip is not a pass.
 	ok = ok && t.Run("TestE2EUI", func(t *testing.T) {
 		use(t)
@@ -2179,6 +2632,10 @@ func TestE2E(t *testing.T) {
 			}
 		})
 
+		o := newOwner(t, ad, k2, kArgo, brownUI, ep2, map[string]string{"env": "test"})
+		t.Cleanup(func() { c.releaseIfLive(t, brownUI) })
+		before := o.login(t)
+
 		web, err := filepath.Abs(filepath.Join("..", "..", "web"))
 		if err != nil {
 			t.Fatal(err)
@@ -2187,7 +2644,7 @@ func TestE2E(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "npx", "--no-install", "playwright", "test")
 		cmd.Dir = web
-		cmd.Env = append(os.Environ(), "RM_BASE_URL="+c.url, "RM_E2E_CLUSTER="+t1, "RM_E2E_ADDON="+uiAddon, "RM_E2E_FIELD=replicaCount")
+		cmd.Env = append(os.Environ(), "RM_BASE_URL="+c.url, "RM_E2E_CLUSTER="+t1, "RM_E2E_ADDON="+uiAddon, "RM_E2E_FIELD=replicaCount", "RM_E2E_ADOPT="+brownUI)
 		out := &lineLog{t: t}
 		cmd.Stdout, cmd.Stderr = out, out
 		cmd.WaitDelay = 10 * time.Second
@@ -2224,6 +2681,11 @@ func TestE2E(t *testing.T) {
 			t.Fatalf("succeeded %s Operations by %s = %v, want install and uninstall", uiAddon, subject, byUser)
 		}
 		waitFor(t, 3*time.Minute, uiAddon+" gone from "+t1, uiGone)
+		cl, _ := c.must(200, "GET", clusterPath(brownUI), nil)
+		if cl["state"] != "OFFBOARDED" || cl["origin"] != "adopted" || cl["provider"] != "kind" {
+			t.Fatalf("the cluster the browser adopted and released = %v", cl)
+		}
+		o.unchanged(t, before, "after the browser's adopt and release")
 
 		m, _ = c.must(202, "DELETE", clusterPath(t1)+"?mode=uninstall", nil, "If-Match", c.etag(clusterPath(t1)))
 		c.succeeds(opID(m), 10*time.Minute, "offboard uninstall of the UI cluster")
