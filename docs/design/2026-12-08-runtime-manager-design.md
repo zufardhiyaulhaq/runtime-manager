@@ -164,7 +164,7 @@ Write rules: `If-Match` (ETag) on every write; the version must be `available` o
 Steps, each idempotent (a retry continues from the first step not done):
 
 1. With `inventory: <name>`, read env, provider, labels and endpoint from that inventory. Giving any of these 4 fields as well is `400`. With `inventory` empty or `builtin`, the request carries them. A later `POST` may change a cluster's inventory (audited). Every inventory interval (default 1 h) the leader lists each inventory: changed env, provider or labels are written (audit actor `inventory:<name>`); a different endpoint is not applied but noted in `inventory_note`; a cluster missing from the list gets `inventory_missing`. A failed list changes nothing. A re-read never onboards or offboards.
-2. Only for `serviceaccount-token`: get an admin kubeconfig from the access provider (memory only), create the ServiceAccount, ClusterRoleBinding and long-lived token Secret, and read the token.
+2. Only for `serviceaccount-token`: get an admin kubeconfig from the access provider (memory only; inline data only, one that names a file or a command is `422`), create the ServiceAccount, ClusterRoleBinding and long-lived token Secret, and read the token.
 3. `POST /api/v1/clusters?upsert=true` on the ArgoCD instance with `argocd_endpoint` and the login material. The service never stores the material; ArgoCD keeps it in its cluster secret.
 4. Create AppProject `addons-<cluster>`: this cluster as the only destination, catalog repos as the only sources. A project with this name and without the label `runtime-manager.io/managed-by=runtime-manager` belongs to someone else: `409`. This is checked before the row is written, and again right before this step.
 5. Set `READY`; queue installs for addons whose `install_selector` matches the cluster labels (onboarding only).
@@ -283,7 +283,7 @@ There is no CLI. Scripts call the REST API with a bearer token.
 
 Delete guards: an Application is deleted only by an explicit uninstall or offboard Operation; an unknown Application in `addons-*` is reported as `orphan` and left alone; above 10 deletes per minute per instance the reconciler stops and alerts, and an admin resets the breaker.
 
-Kubeconfigs stay in memory; stored credentials are never returned; logs mask tokens.
+Kubeconfigs stay in memory; stored credentials are never returned; logs mask tokens. The `server` and `proxy_url` of a cluster and the `url` of an ArgoCD instance are shown to viewers, so a new or changed one with a user, a password, a query or a fragment is `422`. An approval rule with an unknown kind stops the start.
 
 ## 14. Running, testing, release
 

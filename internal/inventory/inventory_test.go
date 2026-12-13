@@ -516,3 +516,42 @@ func TestStatuses(t *testing.T) {
 		t.Errorf("statuses = %+v", list)
 	}
 }
+
+// An entry with a password in a URL is refused and reported without the value,
+// and the other clusters of the inventory go on.
+func TestResyncRefusesBadURLs(t *testing.T) {
+	const badProxy, badServer = "http://svc:CANARY@proxy.example.com:3128", "https://svc:CANARY@10.0.0.11:6443"
+	e := newEnv(t)
+	for _, name := range []string{"c1", "c2", "c3", "c4"} {
+		seed(t, e.st, name, "inv1", store.ClusterReady)
+		c := listed(name)
+		c.Labels = map[string]string{"team": "y"}
+		switch name {
+		case "c1":
+			c.Endpoint.ProxyURL = badProxy
+		case "c2":
+			c.Endpoint.Server = badServer
+		case "c3":
+			// An older build stored it: the endpoint does not change, so the
+			// other fields still follow the inventory.
+			c.Endpoint.ProxyURL = badProxy
+			storetest.Exec(t, e.st, `UPDATE clusters SET argocd_endpoint = argocd_endpoint || jsonb_build_object('proxy_url', $1::text) WHERE name = 'c3'`, badProxy)
+		}
+		e.inv.set(c)
+	}
+	if err := e.resync("inv1"); err != nil {
+		t.Fatal(err)
+	}
+	for name, team := range map[string]string{"c1": "x", "c2": "x", "c3": "y", "c4": "y"} {
+		c := e.cluster(name)
+		if c.Labels["team"] != team || c.InventoryNote != "" {
+			t.Errorf("%s: labels = %v, note = %q, want team %s and no note", name, c.Labels, c.InventoryNote, team)
+		}
+	}
+	st := e.status("inv1")
+	if st.Error != "" || st.LastSuccessAt == nil || len(st.Errors) != 2 ||
+		!strings.HasPrefix(st.Errors["c1"], "endpoint.proxy_url must not") || !strings.HasPrefix(st.Errors["c2"], "endpoint.server must not") ||
+		strings.Contains(st.Errors["c1"]+st.Errors["c2"], "CANARY") {
+		t.Errorf("status = %+v", st)
+	}
+}

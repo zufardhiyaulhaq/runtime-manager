@@ -94,7 +94,7 @@ func (s *Service) Offboard(ctx context.Context, p adapter.Principal, cluster str
 	default:
 		return op, fail(http.StatusConflict, "cluster %s is %s; offboarding needs a READY cluster", cluster, cl.State)
 	}
-	if gate := s.gateFor("offboard", cl); gate != "" && cl.State == store.ClusterReady {
+	if gate := s.gateFor(approval.KindOffboard, cl); gate != "" && cl.State == store.ClusterReady {
 		// As in MoveEndpoint: once the lock is held, the caller going away
 		// does not stop the request or the gate call.
 		dctx, cancel := s.detach(ctx)

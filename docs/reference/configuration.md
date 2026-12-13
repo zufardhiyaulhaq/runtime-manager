@@ -83,9 +83,9 @@ See [Approval](../concepts/approval.md).
 | `approval.gates[].secret_env` | string | none | Env var with the secret that signs the callback. Required. |
 | `approval.gates[].token_env` | string | empty | Env var with a bearer token for the gate. |
 | `approval.rules` | list | none | Which changes go to which gate. The first match wins. |
-| `approval.rules[].kinds` | list of strings | all | Kinds of change to match. |
-| `approval.rules[].env` | list of strings | all | Cluster envs to match. |
-| `approval.rules[].cluster_selector` | map | all | Cluster labels to match. |
+| `approval.rules[].kinds` | list of strings | all | Kinds of change to match: `install`, `update`, `uninstall`, `adopt`, `offboard`, `update-endpoint`, `namespace-delete`. Any other value stops the start. |
+| `approval.rules[].env` | list of strings | all | Cluster envs to match. Not checked at start: see [the note](../concepts/approval.md#the-kinds-of-change). |
+| `approval.rules[].cluster_selector` | map | all | Cluster labels to match. Not checked at start either. |
 | `approval.rules[].addons` | list of strings | all | Addons to match. |
 | `approval.rules[].categories` | list of strings | all | Addon categories to match. |
 | `approval.rules[].gate` | string | none | The gate to use. `none` means not gated. |

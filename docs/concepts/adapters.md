@@ -23,6 +23,10 @@ server.Run(ctx, configPath,
 
 [`pkg/adapter/conformance`](../../pkg/adapter/conformance) has test suites that check an adapter behaves as the core expects. Run them against your own adapter.
 
+## A login strategy that reads a kubeconfig
+
+`LoginInput.Kubeconfig` comes from outside: from a request, a credential store or an access provider. It can name files of the runtime-manager pod, or commands to run there. Read it only with `RESTConfig` of [`pkg/adapter/kubeconfig`](../../pkg/adapter/kubeconfig), never with `clientcmd`. It accepts [inline data only](access-providers.md#what-a-kubeconfig-may-hold). Return its error wrapped (`%w`), and the API answers `422`.
+
 ## A login strategy that makes tokens
 
 A `ClusterAuthStrategy` can also implement `TokenRotator` (it makes a new token and deletes the old ones) and `Cleaner` (it removes what it made when a cluster is offboarded). Both delete things on a cluster that other tools and other clusters use too. So they follow these rules:

@@ -19,7 +19,9 @@ runtime-manager registers a Kubernetes cluster in ArgoCD, keeps that registratio
 - **From an [inventory](inventories.md):** the inventory gives the env, provider, labels and ArgoCD endpoint.
 - **By hand:** the request gives `env`, `provider`, `labels` and `argocd_endpoint` (`server`, CA, server name, proxy URL, client certificate).
 
-The kubeconfig Secrets live in a namespace of their own, not in the release namespace. See [Your first addon](../tutorials/first-addon.md#before-you-start).
+`server` is an `http` or `https` URL and may have a path. `proxy_url` is an `http`, `https` or `socks5` URL. Both need a host, and a user, a password, a query or a fragment in them is `422`: runtime-manager stores the endpoint, and every viewer can read it. So use a proxy that needs no password from ArgoCD, for example one that allows ArgoCD by its network address.
+
+The kubeconfig Secrets live in a namespace of their own, not in the release namespace. See [Your first addon](../tutorials/first-addon.md#before-you-start). A kubeconfig must hold its login inline: see [what a kubeconfig may hold](access-providers.md#what-a-kubeconfig-may-hold).
 
 runtime-manager then sets up how ArgoCD logs in to the cluster, writes the ArgoCD cluster record, creates the AppProject `addons-<cluster>`, and installs the addons whose `install_selector` matches the cluster's labels.
 
@@ -120,7 +122,7 @@ The `exec` strategy stores `exec_provider_config` as it is, `env` included. So `
 | Action | Call |
 |---|---|
 | Rotate the ServiceAccount token | `POST /v1/clusters/<c>:rotate-token` |
-| Move the API server address, or change its certificate | `PATCH /v1/clusters/<c>/argocd-endpoint`. ArgoCD tests the new address before anything changes. An address that another cluster uses is `409`, and so is one where ArgoCD has a record of someone else. |
+| Move the API server address, or change its certificate | `PATCH /v1/clusters/<c>/argocd-endpoint`. ArgoCD tests the new address before anything changes. An address that another cluster uses is `409`, and so is one where ArgoCD has a record of someone else. When anything changes, the URLs of the whole new endpoint are checked as in an onboarding (`422`). |
 | Renew a CA or client certificate | Nothing: when they are credential refs, runtime-manager reads them again every hour and pushes a new value. |
 | Change the login | `PUT /v1/clusters/<c>/argocd-auth` |
 | See what runs | `GET /v1/clusters/<c>/instances`, `.../capabilities`, `.../namespaces` |
@@ -315,6 +317,6 @@ runtime-manager counts an object as deleted only when ArgoCD itself says so. Whe
 
 ## ArgoCD instances
 
-Register each ArgoCD instance once, with a token that has the [permissions it needs](../setup/argocd.md). A `draining` instance takes no new clusters and keeps the ones it has.
+Register each ArgoCD instance once, with a token that has the [permissions it needs](../setup/argocd.md). Its `url` is an `http` or `https` URL with no user, password, query or fragment (`422`). A `draining` instance takes no new clusters and keeps the ones it has.
 
 Each instance has a **delete breaker**. When too many cascade deletes happen in a short time (`reconcile.max_cascade_deletes_per_minute`, default 10), runtime-manager stops sending them until an admin resets the breaker. This keeps one bad change from removing addons from many clusters at once.

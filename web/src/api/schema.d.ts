@@ -775,7 +775,10 @@ export interface components {
         };
         ArgoCDInstance: components["schemas"]["Timestamps"] & {
             name: string;
-            /** Format: uri */
+            /**
+             * Format: uri
+             * @description http or https URL; a path is allowed. A user, a password, a query or a fragment is 422.
+             */
             url: string;
             /**
              * @description Where its Applications live
@@ -844,13 +847,17 @@ export interface components {
             readonly source?: string;
         };
         Endpoint: {
-            /** Format: uri */
+            /**
+             * Format: uri
+             * @description http or https URL; a path is allowed. A user, a password, a query or a fragment is 422.
+             */
             server: string;
             /** @description Base64 PEM. Set ca_data or ca_ref, not both. */
             ca_data?: string;
             /** @description Credential ref to the CA PEM, for example k8s-secret://ns/name/ca.crt. Set ca_data or ca_ref, not both. */
             ca_ref?: string;
             server_name?: string;
+            /** @description http, https or socks5 URL. A user, a password, a query or a fragment is 422. */
             proxy_url?: string;
             client_cert_ref?: string;
         };
@@ -881,7 +888,7 @@ export interface components {
             access?: {
                 /** @default inline */
                 provider: string;
-                /** @description Base64 kubeconfig; used in memory only, never stored */
+                /** @description Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422. */
                 kubeconfig?: string;
                 kubeconfig_ref?: string;
             };
@@ -917,7 +924,7 @@ export interface components {
             /** @description Login material for this request only. It is never stored, logged or returned. */
             material?: Record<string, never>;
             access?: {
-                /** @description Base64 kubeconfig; used in memory only, never stored */
+                /** @description Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422. */
                 kubeconfig?: string;
             };
         };
@@ -2023,13 +2030,17 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    /** @description The fields to replace. The other fields keep their value. */
+                    /** @description The fields to replace. The other fields keep their value. When anything changes, the URLs of the whole result are checked (422). */
                     argocd_endpoint: {
-                        /** Format: uri */
+                        /**
+                         * Format: uri
+                         * @description http or https URL; a path is allowed. A user, a password, a query or a fragment is 422.
+                         */
                         server?: string;
                         ca_data?: string;
                         ca_ref?: string;
                         server_name?: string;
+                        /** @description http, https or socks5 URL. A user, a password, a query or a fragment is 422. */
                         proxy_url?: string;
                         client_cert_ref?: string;
                     };
@@ -2038,7 +2049,7 @@ export interface operations {
                         [key: string]: unknown;
                     };
                     access?: {
-                        /** @description Base64 kubeconfig; used in memory only, never stored */
+                        /** @description Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422. */
                         kubeconfig?: string;
                     };
                 };
@@ -2067,7 +2078,7 @@ export interface operations {
             content: {
                 "application/json": {
                     access?: {
-                        /** @description Base64 kubeconfig; used in memory only, never stored */
+                        /** @description Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422. */
                         kubeconfig?: string;
                     };
                 };

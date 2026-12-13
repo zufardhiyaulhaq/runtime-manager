@@ -22,6 +22,7 @@ runtime-manager asks the inventory for the cluster before it writes anything.
 - Any of the 4 fields sent as well: `400`. The inventory owns them.
 - An inventory that is not in the config, or that does not know the cluster: `422`.
 - An inventory that is down, or that gives a bad answer (another name, labels that are not valid Kubernetes labels, no `endpoint.server`): `502`, and no cluster row is written.
+- A `server` or `proxy_url` that is not a valid URL, or that has a user, a password, a query or a fragment: `422`, and no cluster row is written. The rules are the same as for an [endpoint in the request](clusters.md#onboard).
 - `inventory` empty or `builtin`: the request gives the 4 fields, as before. Labels must be valid Kubernetes labels on this path too (`422`).
 
 The cluster shows its inventory in `inventory` (`builtin` when the request gave the fields). A later `POST` may move a `READY` cluster to another inventory, or bring newer env, provider and labels from its inventory, when its endpoint and login stay the same. That `POST` answers `200` and writes an audit row (`set-inventory`). A different endpoint is `409`: change it with `PATCH /v1/clusters/{c}/argocd-endpoint`. Cluster names stay unique across all inventories.
@@ -33,7 +34,7 @@ Every `interval`, and once when a replica starts to lead, the leader lists each 
 - **Changed env, provider or labels** are written. The cluster's ETag changes, the workers render its Applications again, and an audit row is written with actor `inventory:<name>` and action `inventory-update`.
 - **A different endpoint** is not applied, because a move needs a new login. The cluster gets `inventory_note`: `inventory reports endpoint <server>; move it with PATCH /v1/clusters/<name>/argocd-endpoint`. The note goes away when the endpoints match again.
 - **A cluster that is not in the list** gets `inventory_missing: true` and one `cluster.inventory_missing` event. Nothing else changes: it is not offboarded. The flag goes away when the cluster is back.
-- **An entry that fails the checks** (for example a bad label) is skipped. The cluster stays as it is, and the reason is in `errors` of the inventory status.
+- **An entry that fails the checks** (for example a bad label, or a new endpoint with a password in a URL) is skipped. The cluster stays as it is, and the reason is in `errors` of the inventory status. The other clusters go on.
 
 A re-read never onboards or offboards a cluster, and never touches clusters of other inventories or clusters that are `OFFBOARDING` or `OFFBOARDED`. A failed list changes no cluster. A list with a cluster without a name, or with one name twice, counts as a failed list.
 
@@ -51,5 +52,5 @@ Your system answers 2 GET calls. When `token_env` is set, each call carries `Aut
  "endpoint": {"server": "https://10.0.0.10:6443", "ca_data": "<base64 PEM>", "server_name": "api.c1.example.com", "proxy_url": "http://proxy.example.com:3128"}}
 ```
 
-`name` and `endpoint.server` are required; `ca_data`, `server_name` and `proxy_url` are optional. There is no `insecure` flag: runtime-manager always checks TLS. Other fields are ignored. Any answer other than `2xx` is a failure, and the error names the URL and the status code, never the body. The same protocol is in `api/openapi.yaml` under `x-inventory-http-protocol`.
+`name` and `endpoint.server` are required; `ca_data`, `server_name` and `proxy_url` are optional. The 2 URLs must not hold a user or a password. There is no `insecure` flag: runtime-manager always checks TLS. Other fields are ignored. Any answer other than `2xx` is a failure, and the error names the URL and the status code, never the body. The same protocol is in `api/openapi.yaml` under `x-inventory-http-protocol`.
 

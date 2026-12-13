@@ -130,7 +130,7 @@ func (s *Service) gateFor(ctx context.Context, cur store.Namespace) (string, err
 	if err != nil {
 		return "", err
 	}
-	return s.Approval.GateFor(approval.Subject{Kind: "namespace-delete", Cluster: cl}), nil
+	return s.Approval.GateFor(approval.Subject{Kind: approval.KindNamespaceDelete, Cluster: cl}), nil
 }
 
 // requestDelete stores a delete that waits for approval. One transaction

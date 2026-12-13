@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
@@ -25,6 +24,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/kubeconfig"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -249,9 +249,9 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	}
 	defer unlock()
 
-	// Before the row is written: a record or a project in ArgoCD that is not
-	// ours is 409 and leaves nothing behind.
-	if err := s.checkRecords(ctx, want, inst); err != nil {
+	// Before the row is written: a bad URL is 422, a record or a project in
+	// ArgoCD that is not ours is 409, and both leave nothing behind.
+	if err := s.checkStart(ctx, want, inst); err != nil {
 		return store.Cluster{}, false, err
 	}
 
@@ -352,7 +352,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		return row, false, fail(http.StatusUnprocessableEntity, "%v", err)
 	}
 	ac := s.NewArgoCD(resolved)
-	// The push checks the records again, for one made since checkRecords.
+	// The push checks the records again, for one made since checkStart.
 	if err := clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, clusterlogin.MineOf(ctx, s.Store, row)); err != nil {
 		return row, false, recordErr(err)
 	}
@@ -360,7 +360,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	if err != nil {
 		return row, false, err
 	}
-	// Again, for a project made since checkRecords: the login above can take
+	// Again, for a project made since checkStart: the login above can take
 	// minutes.
 	if _, err := CheckProject(ctx, ac, req.Name); err != nil {
 		return row, false, err
@@ -430,12 +430,13 @@ func checkServer(tx *store.Tx, cur, want store.Cluster) error {
 	return err
 }
 
-// checkRecords refuses, with 409, an onboarding that would touch an ArgoCD
-// record or an AppProject that runtime-manager did not make, or whose server
-// another live cluster uses. It looks only when step 0 is about to start an
-// attempt; step 0 decides every other case by itself. The caller holds the
-// cluster lock.
-func (s *Service) checkRecords(ctx context.Context, want store.Cluster, inst store.ArgoCDInstance) error {
+// checkStart refuses, with 422, an onboarding to an endpoint with a URL that is
+// not valid, and with 409 one that would touch an ArgoCD record or an AppProject
+// that runtime-manager did not make, or whose server another live cluster uses.
+// It looks only when step 0 is about to start an attempt; step 0 decides every
+// other case by itself, and none of them stores another endpoint. The caller
+// holds the cluster lock.
+func (s *Service) checkStart(ctx context.Context, want store.Cluster, inst store.ArgoCDInstance) error {
 	cur, err := s.Store.GetCluster(ctx, want.Name)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -444,6 +445,13 @@ func (s *Service) checkRecords(ctx context.Context, want store.Cluster, inst sto
 		(cur.State == store.ClusterOnboarding && cur.Origin == store.OriginOnboarded && cur.ArgoCDInstance == want.ArgoCDInstance)
 	if !starts || inst.Status != "active" {
 		return nil
+	}
+	if err := validate.Endpoint(want.Endpoint.Server, want.Endpoint.ProxyURL); err != nil {
+		from := ""
+		if want.InventorySource != Builtin {
+			from = "inventory " + want.InventorySource + ": "
+		}
+		return fail(http.StatusUnprocessableEntity, "%sargocd_endpoint.%v", from, err)
 	}
 	if err := s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, cur, want) }); err != nil {
 		return err
@@ -503,8 +511,8 @@ func Project(cluster string, repos []string) api.AppProject {
 }
 
 // KubeVersionFromKubeconfig reads the API server version as "major.minor".
-func KubeVersionFromKubeconfig(ctx context.Context, kubeconfig []byte) (string, error) {
-	cfg, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+func KubeVersionFromKubeconfig(ctx context.Context, kc []byte) (string, error) {
+	cfg, err := kubeconfig.RESTConfig(kc)
 	if err != nil {
 		return "", err
 	}

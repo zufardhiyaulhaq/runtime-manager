@@ -202,9 +202,9 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	appr := &approval.Service{Store: st, Policy: policy, Gates: gates, Authz: authz,
 		CallbackBase: cfg.Approval.CallbackBaseURL, Log: log,
 		Appliers: map[string]approval.Applier{
-			"install": inst.Apply, "update": inst.Apply, "uninstall": inst.Apply, "adopt": inst.Apply,
-			"offboard": cops.ApplyOffboard, "update-endpoint": cops.ApplyEndpoint,
-			"namespace-delete": nss.ApplyDelete,
+			approval.KindInstall: inst.Apply, approval.KindUpdate: inst.Apply, approval.KindUninstall: inst.Apply, approval.KindAdopt: inst.Apply,
+			approval.KindOffboard: cops.ApplyOffboard, approval.KindUpdateEndpoint: cops.ApplyEndpoint,
+			approval.KindNamespaceDelete: nss.ApplyDelete,
 		}}
 	inst.Approval, cops.Approval, nss.Approval = appr, appr, appr
 

@@ -22,6 +22,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/kubeconfig"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -157,10 +158,12 @@ func (d Deps) prepare(ctx context.Context, cl store.Cluster, ep adapter.Endpoint
 
 // strategyErr maps a strategy failure to a status. A strategy that needs no
 // bootstrap reads only its config, its refs and the material, so its failure
-// is bad input. One that bootstraps failed on the cluster.
+// is bad input. One that bootstraps failed on the cluster, unless it refused the
+// kubeconfig.
 func (p prepared) strategyErr(err error) error {
 	status := http.StatusUnprocessableEntity
-	if p.strategy.NeedsBootstrap() {
+	var bad *kubeconfig.Error
+	if p.strategy.NeedsBootstrap() && !errors.As(err, &bad) {
 		status = http.StatusBadGateway
 	}
 	return fail(status, "cluster login: %v", err)

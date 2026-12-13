@@ -86,9 +86,9 @@ type plan struct {
 // instance, anything else is an install.
 func (pl *plan) kind() string {
 	if pl.existing != nil && pl.existing.Desired {
-		return "update"
+		return approval.KindUpdate
 	}
-	return "install"
+	return approval.KindInstall
 }
 
 // The managed namespaces are one Application, <cluster>-namespaces, from this
@@ -669,7 +669,7 @@ func (s *Service) uninstallGate(ctx context.Context, cur store.Instance) (string
 	if err != nil {
 		return "", err
 	}
-	return s.gateFor(false, "uninstall", cl, ad), nil
+	return s.gateFor(false, approval.KindUninstall, cl, ad), nil
 }
 
 // commitDelete disables the instance inside tx: it locks the row and checks

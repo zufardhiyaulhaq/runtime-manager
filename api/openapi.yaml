@@ -34,10 +34,10 @@ x-inventory-http-protocol:
         required: [server]
         description: Where ArgoCD reaches the cluster API server. There is no insecure flag.
         properties:
-          server: {type: string, format: uri}
+          server: {type: string, format: uri, description: 'http or https URL with no user, password, query or fragment'}
           ca_data: {type: string, description: Base64 PEM}
           server_name: {type: string}
-          proxy_url: {type: string}
+          proxy_url: {type: string, description: 'http, https or socks5 URL with no user, password, query or fragment'}
 x-access-http-protocol:
   description: >-
     What a system must serve to be an access provider of type http (config access_providers[].url). A cluster
@@ -68,7 +68,7 @@ x-access-http-protocol:
               access_config:
                 type: object
                 description: The cluster's access config as stored, if any. Today it holds kubeconfig_ref when the onboard request gave one. It holds no secret value.
-      answer: '{"kubeconfig": "<base64 of the kubeconfig>"}. 404 means the system has no kubeconfig for this cluster. An empty or non-base64 value is a failure.'
+      answer: '{"kubeconfig": "<base64 of the kubeconfig>"}. 404 means the system has no kubeconfig for this cluster. An empty or non-base64 value is a failure. The kubeconfig must hold its login inline: one that names a file (tokenFile, client-certificate, client-key, certificate-authority) or a command (exec, auth-provider) is refused.'
 paths:
   /v1/argocd-instances:
     get:
@@ -416,19 +416,19 @@ paths:
               properties:
                 argocd_endpoint:
                   type: object
-                  description: The fields to replace. The other fields keep their value.
+                  description: The fields to replace. The other fields keep their value. When anything changes, the URLs of the whole result are checked (422).
                   properties:
-                    server: {type: string, format: uri}
+                    server: {type: string, format: uri, description: 'http or https URL; a path is allowed. A user, a password, a query or a fragment is 422.'}
                     ca_data: {type: string}
                     ca_ref: {type: string}
                     server_name: {type: string}
-                    proxy_url: {type: string}
+                    proxy_url: {type: string, description: 'http, https or socks5 URL. A user, a password, a query or a fragment is 422.'}
                     client_cert_ref: {type: string}
                 material: {type: object, writeOnly: true, additionalProperties: true, description: 'Login material; used in memory only, never stored'}
                 access:
                   type: object
                   properties:
-                    kubeconfig: {type: string, writeOnly: true, description: 'Base64 kubeconfig; used in memory only, never stored'}
+                    kubeconfig: {type: string, writeOnly: true, description: 'Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422.'}
       responses:
         "200": {$ref: '#/components/responses/ClusterOperation'}
         "202": {$ref: '#/components/responses/ClusterOperation'}
@@ -459,7 +459,7 @@ paths:
                 access:
                   type: object
                   properties:
-                    kubeconfig: {type: string, writeOnly: true, description: 'Base64 kubeconfig; used in memory only, never stored'}
+                    kubeconfig: {type: string, writeOnly: true, description: 'Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422.'}
       responses:
         "200": {$ref: '#/components/responses/Cluster'}
         default: {$ref: '#/components/responses/Problem'}
@@ -1136,7 +1136,7 @@ components:
           required: [name, url]
           properties:
             name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}
-            url: {type: string, format: uri}
+            url: {type: string, format: uri, description: 'http or https URL; a path is allowed. A user, a password, a query or a fragment is 422.'}
             namespace: {type: string, description: Where its Applications live, default: argocd}
             status: {type: string, enum: [active, draining]}
             has_credentials: {type: boolean, readOnly: true}
@@ -1208,11 +1208,11 @@ components:
       type: object
       required: [server]
       properties:
-        server: {type: string, format: uri}
+        server: {type: string, format: uri, description: 'http or https URL; a path is allowed. A user, a password, a query or a fragment is 422.'}
         ca_data: {type: string, description: 'Base64 PEM. Set ca_data or ca_ref, not both.'}
         ca_ref: {type: string, description: 'Credential ref to the CA PEM, for example k8s-secret://ns/name/ca.crt. Set ca_data or ca_ref, not both.'}
         server_name: {type: string}
-        proxy_url: {type: string}
+        proxy_url: {type: string, description: 'http, https or socks5 URL. A user, a password, a query or a fragment is 422.'}
         client_cert_ref: {type: string}
     OnboardRequest:
       type: object
@@ -1256,7 +1256,7 @@ components:
           type: object
           properties:
             provider: {type: string, default: inline}
-            kubeconfig: {type: string, description: 'Base64 kubeconfig; used in memory only, never stored'}
+            kubeconfig: {type: string, description: 'Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422.'}
             kubeconfig_ref: {type: string}
     AdoptClusterRequest:
       type: object
@@ -1294,7 +1294,7 @@ components:
         access:
           type: object
           properties:
-            kubeconfig: {type: string, writeOnly: true, description: 'Base64 kubeconfig; used in memory only, never stored'}
+            kubeconfig: {type: string, writeOnly: true, description: 'Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422.'}
     Cluster:
       allOf:
         - $ref: '#/components/schemas/Timestamps'

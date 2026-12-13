@@ -112,9 +112,9 @@ type endpointChange struct {
 // Applier for kind update-endpoint: tx already holds the Operation row lock.
 // The cluster must still be READY and unchanged since the request
 // (params.rv), it may not be adopted, no other endpoint change of it may be
-// RUNNING, and no other live cluster may use the new server. The Operation
-// becomes RUNNING, which takes the server; the reconciler then runs the change
-// (RunEndpoint).
+// RUNNING, the new URLs must be valid, and no other live cluster may use the new
+// server. The Operation becomes RUNNING, which takes the server; the reconciler
+// then runs the change (RunEndpoint).
 func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Operation) error {
 	var prm endpointRequest
 	if err := json.Unmarshal(op.Params, &prm); err != nil {
@@ -135,10 +135,13 @@ func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Oper
 	if running != nil {
 		return &approval.Refused{Msg: "another endpoint change of this cluster is running; send this one again when it ends"}
 	}
-	err = checkServer(tx, cur, prm.Request.To.Server)
-	var used *Error
-	if errors.As(err, &used) {
-		return &approval.Refused{Msg: used.Msg}
+	// The URLs too: the request may be from before that check.
+	if err = checkURLs(cur, prm.Request.To); err == nil {
+		err = checkServer(tx, cur, prm.Request.To.Server)
+	}
+	var refused *Error
+	if errors.As(err, &refused) {
+		return &approval.Refused{Msg: refused.Msg}
 	}
 	if err != nil {
 		return err

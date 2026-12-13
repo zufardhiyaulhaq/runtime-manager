@@ -44,6 +44,22 @@ No version has this yet. Read it if you run a build from `main` before 0.1.0.
   - Migration `0007_record_servers.sql` runs at start. For each onboarded cluster that is `READY` or `OFFBOARDING`, it stores the current server as the one where runtime-manager made the record. It changes no other column and no adopted cluster. Migration `0008_record_servers_notify.sql` replaces the trigger that wakes the reconciler, so a change of this list does not wake it.
   - Let every endpoint change end before the upgrade. If an earlier move could not delete the old record, send `PATCH argocd-endpoint` with an empty `argocd_endpoint` before the upgrade. After it, runtime-manager does not know that it made the old record. It then keeps that record and reports it, and you delete it in ArgoCD.
 - **Token Secrets have a new label.** It is `runtime-manager.io/token-cluster`, with the cluster name. A Secret named `<ServiceAccount>-token` that has no runtime-manager label is not used any more and is never deleted. See [the ServiceAccount on the cluster](concepts/clusters.md#the-serviceaccount-on-the-cluster).
+- **A kubeconfig must hold its login inline.** One with `exec`, `auth-provider`, `tokenFile`, `client-certificate`, `client-key` or `certificate-authority` in its current context is refused with `422`. This is also true for a kubeconfig that a cluster reads from a ref or an access provider: the cluster goes on working, but its next rotation or move answers `422`, and an offboard keeps the ServiceAccount. Replace such kubeconfigs before that. See [what a kubeconfig may hold](concepts/access-providers.md#what-a-kubeconfig-may-hold).
+- **An approval rule with an unknown kind stops the start.** Before, such a rule matched nothing, and the change ran with no approval. Check the `kinds` of your rules against [the list](concepts/approval.md#the-kinds-of-change) before the upgrade.
+- **No passwords in URLs.** A user, a password, a query or a fragment in the `server` or `proxy_url` of a cluster, or in the `url` of an ArgoCD instance, is now `422`. Clusters and instances that have one already go on working, also when you rotate, refresh or offboard. An onboarding that is not finished needs a correct endpoint in its next call. Every viewer can read such a password. Find the URLs with:
+
+  ```sql
+  SELECT 'cluster' AS kind, name FROM clusters
+  WHERE argocd_endpoint->>'server' ~ '[@?#]' OR argocd_endpoint->>'proxy_url' ~ '[@?#]'
+  UNION ALL
+  SELECT 'argocd instance', name FROM argocd_instances WHERE url ~ '[@?#]';
+  ```
+
+  Then remove the password in this order:
+  1. Set up a proxy that ArgoCD can use with no password.
+  2. If the endpoint comes from an inventory, correct the inventory too. Until then, it reports this cluster as an error and does not update its env and labels.
+  3. Send `PATCH /v1/clusters/<c>/argocd-endpoint` with the new `proxy_url` or `server`. An empty `proxy_url` removes the proxy. Any other change of the endpoint answers `422` until the same call also replaces the old value. For an ArgoCD instance, send `PATCH /v1/argocd-instances/<i>` with the new `url`.
+  4. Change the password at the proxy. The audit log and the old Operations still show it, also the entries of step 3, and runtime-manager never deletes the audit log.
 - **Event data has `origin`.** Every `cluster.` event now has `origin` in `data` (`onboarded` or `adopted`). A sink that reads `data` with a strict schema must allow the new field. Two new types are added: `cluster.adopted` and `cluster.released` (see [Events](concepts/events.md)).
 - **Older builds can delete an ArgoCD record.** A build from before M7 does not know adopted clusters. When it runs the release of an adopted cluster, it deletes the ArgoCD record. During a rolling upgrade an old replica can be the leader for a while, and after a rollback it can be the leader again. So:
   - Adopt nothing until every replica runs the new build.

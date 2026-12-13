@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
@@ -49,6 +51,21 @@ func mergeEndpoint(cur adapter.Endpoint, patch json.RawMessage) (adapter.Endpoin
 		return cur, fail(http.StatusBadRequest, "argocd_endpoint: %v", err)
 	}
 	return out, nil
+}
+
+// checkURLs refuses, with 422, to move cl to an endpoint with a URL that is not
+// valid, also when that URL is the stored one: the same call can replace it. A
+// call that changes nothing goes on, so a cluster from before this check can
+// still clean up its records.
+func checkURLs(cl store.Cluster, next adapter.Endpoint) error {
+	cl.Endpoint.Server = clusterlogin.TrimServer(cl.Endpoint.Server)
+	if next == cl.Endpoint {
+		return nil
+	}
+	if err := validate.Endpoint(next.Server, next.ProxyURL); err != nil {
+		return fail(http.StatusUnprocessableEntity, "argocd_endpoint.%v", err)
+	}
+	return nil
 }
 
 // checkServer refuses, with 409, to move cl to server when another live cluster
@@ -108,7 +125,10 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 	if next.CAData != "" && next.CARef != "" {
 		return cl, op, fail(http.StatusUnprocessableEntity, "argocd_endpoint: set ca_data or ca_ref, not both")
 	}
-	if gate := s.gateFor("update-endpoint", cl); gate != "" {
+	if err := checkURLs(cl, next); err != nil {
+		return cl, op, err
+	}
+	if gate := s.gateFor(approval.KindUpdateEndpoint, cl); gate != "" {
 		// A request does not take the server: ApplyEndpoint checks again.
 		if err := s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, cl, next.Server) }); err != nil {
 			return cl, op, err

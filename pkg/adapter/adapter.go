@@ -55,8 +55,10 @@ type ClusterAccessProvider interface {
 
 // LoginInput is what a ClusterAuthStrategy gets.
 type LoginInput struct {
-	Cluster     ClusterInfo
-	Kubeconfig  []byte // nil unless NeedsBootstrap
+	Cluster ClusterInfo
+	// Kubeconfig is nil unless NeedsBootstrap. It comes from outside: read it
+	// only with kubeconfig.RESTConfig of pkg/adapter/kubeconfig.
+	Kubeconfig  []byte
 	Credentials CredentialStore
 	// Material is login material sent with the request (a token, a client
 	// key or cert). It lives in the memory of that request only. It is never

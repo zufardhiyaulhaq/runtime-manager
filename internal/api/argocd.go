@@ -5,6 +5,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/registry"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
@@ -44,13 +45,22 @@ func (s *Server) getArgoCDInstance(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, view(i))
 }
 
-func checkArgoCD(w http.ResponseWriter, i store.ArgoCDInstance) bool {
+// checkArgoCD checks an instance before it is written. storedURL is the URL it
+// has now ("" for a new one): only a changed one is checked, so an instance from
+// before the check can still change its other fields.
+func checkArgoCD(w http.ResponseWriter, i store.ArgoCDInstance, storedURL string) bool {
 	if !validName(w, "ArgoCD instance name", i.Name) {
 		return false
 	}
 	if i.URL == "" {
 		WriteProblem(w, http.StatusUnprocessableEntity, "", "url is required")
 		return false
+	}
+	if i.URL != storedURL {
+		if err := validate.HTTPURL(i.URL); err != nil {
+			WriteProblem(w, http.StatusUnprocessableEntity, "", "url "+err.Error())
+			return false
+		}
 	}
 	if i.Status != "" && i.Status != "active" && i.Status != "draining" {
 		WriteProblem(w, http.StatusUnprocessableEntity, "", "status must be active or draining")
@@ -69,7 +79,7 @@ func (s *Server) createArgoCDInstance(w http.ResponseWriter, r *http.Request) {
 	}
 	i := in.ArgoCDInstance
 	i.TokenRef = ""
-	if !checkArgoCD(w, i) {
+	if !checkArgoCD(w, i, "") {
 		return
 	}
 	err := s.d.Store.InTx(r.Context(), func(tx *store.Tx) (err error) {
@@ -102,7 +112,7 @@ func (s *Server) updateArgoCDInstance(w http.ResponseWriter, r *http.Request) {
 	}
 	i := v.ArgoCDInstance
 	i.TokenRef = cur.TokenRef
-	if !checkArgoCD(w, i) {
+	if !checkArgoCD(w, i, cur.URL) {
 		return
 	}
 	err = s.d.Store.InTx(r.Context(), func(tx *store.Tx) (err error) {

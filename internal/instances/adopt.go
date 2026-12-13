@@ -83,7 +83,7 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, cluster, name 
 	if pl.existing.RV != ifMatch {
 		return nil, store.ErrConflict
 	}
-	if gate := s.gateFor(false, "adopt", pl.cluster, pl.addon); gate != "" {
+	if gate := s.gateFor(false, approval.KindAdopt, pl.cluster, pl.addon); gate != "" {
 		summary := fmt.Sprintf("adopt %s %s (instance %s) on cluster %s", pl.addon.Name, pl.version.Version, name, cluster)
 		params := map[string]any{"request": req, "freeform_role": s.Authorizer.Allow(p, adapter.ActionFreeform)}
 		if prev := ar.PreviousApplications; len(prev) > 0 {

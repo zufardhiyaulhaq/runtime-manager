@@ -20,9 +20,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/kubeconfig"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -79,8 +79,8 @@ func New(o Options) adapter.ClusterAuthStrategy {
 	return &saStrategy{o: o}
 }
 
-func clientsetFromKubeconfig(kubeconfig []byte) (kubernetes.Interface, error) {
-	cfg, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+func clientsetFromKubeconfig(kc []byte) (kubernetes.Interface, error) {
+	cfg, err := kubeconfig.RESTConfig(kc)
 	if err != nil {
 		return nil, err
 	}
