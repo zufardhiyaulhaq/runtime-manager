@@ -121,19 +121,19 @@ func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 	return one[Cluster](rows, err)
 }
 
-// SetRecordServers replaces record_servers of an onboarded cluster that is
-// ONBOARDING or READY. Any other cluster is an error: the caller must then not
-// write to ArgoCD. It does not bump rv: nothing a caller sees changed.
+// SetRecordServers replaces record_servers of an onboarded cluster that is not
+// OFFBOARDED. Any other cluster is an error: the caller must then not write to
+// ArgoCD. It does not bump rv: nothing a caller sees changed.
 func (s *Store) SetRecordServers(ctx context.Context, name string, servers []string) error {
 	if servers == nil {
 		servers = []string{}
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state IN ('ONBOARDING', 'READY') AND origin = 'onboarded'`, name, servers)
+	tag, err := s.pool.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state <> 'OFFBOARDED' AND origin = 'onboarded'`, name, servers)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("store: cluster %s is not an onboarded cluster that is ONBOARDING or READY", name)
+		return fmt.Errorf("store: cluster %s is OFFBOARDED or was not onboarded", name)
 	}
 	return nil
 }

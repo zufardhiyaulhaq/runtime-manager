@@ -63,8 +63,15 @@ func (m *Manager) pass(ctx context.Context, name string) (err error) {
 	if err != nil {
 		return err
 	}
-	// Every cluster record of the instance, read at most once per pass.
-	records := sync.OnceValues(func() ([]api.Cluster, error) { return c.ListClusters(ctx, "", "") })
+	// Every cluster record of the instance, read at most once per pass. A
+	// failure is logged here, once for all clusters that need the list.
+	records := sync.OnceValues(func() ([]api.Cluster, error) {
+		recs, err := c.ListClusters(ctx, "", "")
+		if err != nil && ctx.Err() == nil {
+			m.d.Logger.Warn("reconciler: list the cluster records", "argocd", name, "err", err)
+		}
+		return recs, err
+	})
 	var ready []string
 	for _, cl := range clusters {
 		if cl.State == store.ClusterReady {

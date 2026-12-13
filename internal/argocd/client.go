@@ -84,6 +84,11 @@ func (e *Error) Denied() bool {
 	return e.Status == http.StatusForbidden && e.code == codePermissionDenied
 }
 
+// NoAccess reports whether the request failed because of the token: it may not
+// do this (Denied), or it is not valid (401). It tells nothing about objects:
+// with such a token a list can be 200 and leave them out.
+func (e *Error) NoAccess() bool { return e.Denied() || e.Status == http.StatusUnauthorized }
+
 // Client talks to one ArgoCD instance with its token.
 type Client struct {
 	inst adapter.ArgoCDInstance

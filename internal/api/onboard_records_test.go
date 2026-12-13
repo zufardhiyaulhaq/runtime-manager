@@ -66,6 +66,21 @@ func TestOnboardAnswerLost(t *testing.T) {
 	}
 }
 
+// The token loses its cluster permissions between 2 tries: the list is empty
+// and the create answers 403. Our record is still known after that.
+func TestOnboardRetryWithoutPermissions(t *testing.T) {
+	h := halfOnboard(t)
+	h.argo.HideClusters(true)
+	h.argo.FailNextWith("POST /api/v1/clusters", 403, 7)
+	wantError(t, h.do("POST", "/v1/clusters", onboardAt(argoServer)), 502)
+	h.wantRecordServers(argoServer)
+	h.argo.HideClusters(false)
+	if r := h.do("POST", "/v1/clusters", onboardAt(argoServer)); r.Code != 201 {
+		t.Fatalf("with the permissions back: %d %s", r.Code, r.Body)
+	}
+	h.ours(argoServer)
+}
+
 // Our record is at S1. A retry at S2 saves nothing. Both servers work after it.
 func TestOnboardRetryAtOtherServerFails(t *testing.T) {
 	for _, next := range []string{argoServer, otherServer} {

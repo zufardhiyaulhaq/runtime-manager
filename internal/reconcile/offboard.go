@@ -322,6 +322,13 @@ func dependentPresent(i store.Instance, present []store.Instance, addons map[str
 // servers of the other records with that name: they are not ours.
 // clusterlogin.DeleteRecord decides "gone" by listing the server again, never
 // from the delete's status. No record of ours in the list means done.
+//
+// A server leaves record_servers as soon as its record is deleted. So when a
+// later step fails, the next try does not touch a record that someone made
+// there since. No push can change the list at the same time: a push needs a
+// READY cluster and holds the cluster lock from that check to its end, and an
+// offboard starts under the same lock. So the last push ended before the
+// cluster became OFFBOARDING, and it never becomes READY again from there.
 func (m *Manager) deleteRecords(ctx context.Context, c *argocd.Client, name string) (kept []string, err error) {
 	cl, err := m.d.Store.GetCluster(ctx, name)
 	if err != nil {
@@ -335,12 +342,17 @@ func (m *Manager) deleteRecords(ctx context.Context, c *argocd.Client, name stri
 		return nil, err
 	}
 	kept = clusterlogin.Foreign(recs, name, cl.RecordServers)
+	left := slices.Clone(cl.RecordServers)
 	for _, rec := range recs {
 		if slices.Contains(kept, rec.Server) {
 			continue
 		}
 		if err := clusterlogin.DeleteRecord(ctx, c, rec.Server); err != nil {
 			return nil, fmt.Errorf("delete the record at %s: %w", rec.Server, err)
+		}
+		left = slices.DeleteFunc(left, func(s string) bool { return s == clusterlogin.TrimServer(rec.Server) })
+		if err := m.d.Store.SetRecordServers(ctx, name, left); err != nil {
+			return nil, err
 		}
 	}
 	return kept, nil

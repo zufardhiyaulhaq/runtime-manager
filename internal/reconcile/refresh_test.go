@@ -1,8 +1,11 @@
 package reconcile_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -506,5 +509,65 @@ func TestForeignRecordCheckSkipsAChangedRow(t *testing.T) {
 	snap.RecordServers = []string{next}
 	if got := check(snap); got != "" {
 		t.Errorf("the record at the cluster's own server: last_error = %q, want none", got)
+	}
+}
+
+// A refresh while the token may not read or write cluster records fails, and
+// the next one works: the cluster still knows its record.
+func TestRefreshWithoutPermissionsKeepsRecord(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: time.Hour})
+	advance := e.clock()
+	e.refreshCluster(true)
+	const server = "https://10.0.0.10:6443"
+	storetest.Exec(t, e.store, `UPDATE clusters SET refs_hash = 'of-old-bytes'`)
+	e.argo.PutCluster(api.Cluster{Name: "c1", Server: server})
+	m := reconcile.New(e.deps)
+	e.argo.HideClusters(true)
+	e.argo.FailNextWith(postPath, 403, 7)
+	e.pass(m)
+	if got := e.lastError(); !strings.HasPrefix(got, "credential refresh: ArgoCD cluster record: ") {
+		t.Errorf("last_error = %q", got)
+	}
+	if cl, _ := e.store.GetCluster(bg, "c1"); !slices.Equal(cl.RecordServers, []string{server}) {
+		t.Errorf("record_servers = %v", cl.RecordServers)
+	}
+	e.argo.HideClusters(false)
+	advance(2 * time.Hour)
+	e.pass(m)
+	if got := e.lastError(); got != "" || e.caAtArgoCD() != "ca-one" {
+		t.Errorf("with the permissions back: last_error %q, CA %q", got, e.caAtArgoCD())
+	}
+}
+
+// When the list for the check of other records fails, the next pass tries
+// again, and one pass logs it once for all clusters.
+func TestForeignRecordCheckTriesAgain(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: time.Hour})
+	e.clock() // it stands still
+	var logs bytes.Buffer
+	e.deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	for i := range 5 {
+		storetest.Exec(t, e.store, `INSERT INTO clusters (name, argocd_instance, auth_strategy, state) VALUES ($1, 'a1', 'provided-token', 'READY')`, fmt.Sprintf("d%d", i))
+	}
+	storetest.Exec(t, e.store, `UPDATE clusters SET k8s_version = '1.31', k8s_version_checked_at = now() + interval '1 day'`)
+	const team = "https://10.9.9.9:6443"
+	e.argo.PutCluster(api.Cluster{Name: "c1", Server: team})
+	m := reconcile.New(e.deps)
+	e.argo.FailNext("GET /api/v1/clusters", 503)
+	e.pass(m)
+	if n := strings.Count(logs.String(), "injected failure"); n != 1 {
+		t.Errorf("the failure is logged %d times, want once", n)
+	}
+	if got := e.lastError(); got != "" {
+		t.Errorf("last_error = %q", got)
+	}
+	e.pass(m)
+	if got := e.lastError(); !strings.HasPrefix(got, "cluster record: ") || !strings.Contains(got, team) {
+		t.Errorf("after the next pass: last_error = %q", got)
+	}
+	before := e.argo.Calls("GET /api/v1/clusters")
+	e.pass(m)
+	if n := e.argo.Calls("GET /api/v1/clusters"); n != before {
+		t.Error("a check that worked ran again before it was due")
 	}
 }

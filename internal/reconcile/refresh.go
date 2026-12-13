@@ -145,21 +145,31 @@ func (m *Manager) refreshFailed(ctx context.Context, cl store.Cluster, msg strin
 }
 
 // checkRecords keeps the last_error about a record of someone else with the
-// name of cl in step with ArgoCD, as often as the refresh: such a record can
-// come and go without a push. cl is the row as it was before list was first
-// called. list gives every cluster record of the ArgoCD instance.
+// name of cl in step with ArgoCD: such a record can come and go without a push.
+// It runs at most once per credential_refresh for each cluster. The time of the
+// last check is kept in leader memory, and only a check that could decide sets
+// it: after a list that failed, or a row that changed, the next pass tries
+// again. cl is the row as it was before list was first called. list gives every
+// cluster record of the ArgoCD instance, and logs its own error.
 //
 // When the row changed since, a push or a move may have changed which records
 // are ours after list read them, so nothing is written. The record at the
 // cluster's own server is never "another" one, also when a database that an
 // older build used does not say that it is ours.
 func (m *Manager) checkRecords(ctx context.Context, list func() ([]api.Cluster, error), cl store.Cluster) error {
-	if clusterlogin.CheckOwner(cl) != nil || !m.refreshDue(cl) {
+	if clusterlogin.CheckOwner(cl) != nil {
+		return nil
+	}
+	at := m.d.Now()
+	m.recordMu.Lock()
+	last, seen := m.recordChecks[cl.Name]
+	m.recordMu.Unlock()
+	if seen && at.Sub(last) < m.d.Config.CredentialRefresh {
 		return nil
 	}
 	recs, err := list()
 	if err != nil {
-		return err
+		return nil
 	}
 	now, err := m.d.Store.GetCluster(ctx, cl.Name)
 	if err != nil {
@@ -170,8 +180,14 @@ func (m *Manager) checkRecords(ctx context.Context, list func() ([]api.Cluster, 
 	}
 	ours := append(slices.Clone(now.RecordServers), clusterlogin.TrimServer(now.Endpoint.Server))
 	msg := clusterlogin.ForeignMessage(cl.Name, clusterlogin.Foreign(recs, cl.Name, ours))
-	if msg != "" && strings.HasPrefix(now.LastError, msg) {
-		return nil // a rotation may have added its note
+	// A rotation may have added its note after the same text.
+	if msg == "" || !strings.HasPrefix(now.LastError, msg) {
+		if err := m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, store.RecordErrorPrefix, msg); err != nil {
+			return err
+		}
 	}
-	return m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, store.RecordErrorPrefix, msg)
+	m.recordMu.Lock()
+	m.recordChecks[cl.Name] = at
+	m.recordMu.Unlock()
+	return nil
 }

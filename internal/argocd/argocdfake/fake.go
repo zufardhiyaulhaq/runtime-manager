@@ -49,6 +49,7 @@ type Server struct {
 	failDelete       map[string]int
 	clusterCalls     []string
 	ignoreNameFilter bool
+	hideClusters     bool
 	forbidMissing    bool
 	goneBeforeDelete map[string]bool
 	holdCreate       *hold
@@ -236,6 +237,14 @@ func (s *Server) IgnoreNameFilter() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ignoreNameFilter = true
+}
+
+// HideClusters makes every cluster list answer 200 without any record while
+// hide is true. ArgoCD does that for a token that may not read them.
+func (s *Server) HideClusters(hide bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hideClusters = hide
 }
 
 // HoldNextClusterCreate makes the next cluster create wait, after it arrived
@@ -449,7 +458,7 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 		}
 		items := []api.Cluster{}
 		for _, c := range s.clusters {
-			if (name == "" || c.Name == name) && (server == "" || c.Server == server) {
+			if !s.hideClusters && (name == "" || c.Name == name) && (server == "" || c.Server == server) {
 				items = append(items, redact(c))
 			}
 		}

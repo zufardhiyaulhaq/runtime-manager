@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -446,5 +447,113 @@ func TestPushLastSaveFails(t *testing.T) {
 	}
 	if !reflect.DeepEqual(m.Servers, []string{oldServer, newServer}) || len(f.ClustersNamed("c1")) != 1 {
 		t.Errorf("mine = %v, %d records", m.Servers, len(f.ClustersNamed("c1")))
+	}
+}
+
+// A token that lost its cluster permissions gets an empty list, and 403 for a
+// create. That says nothing about the records that were ours before.
+func TestPushWithoutPermissionsKeepsMine(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code, grpc int
+	}{"403": {403, 7}, "401": {401, 16}, "400": {400, 3}, "500": {500, 13}} {
+		for _, server := range []string{oldServer, newServer} {
+			t.Run(name+" at "+server, func(t *testing.T) {
+				c, f := argo(t)
+				f.PutCluster(rec("c1", oldServer, "old"))
+				m := mine(oldServer)
+				var saved [][]string
+				m.Save = func(s []string) error { saved = append(saved, s); return nil }
+				f.HideClusters(true)
+				f.FailNextWith("POST /api/v1/clusters", tc.code, tc.grpc)
+				if _, err := pushMine(c, rec("c1", server, "new"), m); err == nil || errors.Is(err, clusterlogin.ErrCleanup) {
+					t.Fatalf("err = %v, want the one of the create", err)
+				}
+				if !reflect.DeepEqual(m.Servers, []string{oldServer}) {
+					t.Errorf("mine = %v, want only %s", m.Servers, oldServer)
+				}
+				for _, s := range saved {
+					if !slices.Contains(s, oldServer) {
+						t.Errorf("saved %v: our server was lost for a while", s)
+					}
+				}
+				f.HideClusters(false)
+				if _, err := pushMine(c, rec("c1", server, "new"), m); err != nil {
+					t.Fatalf("with the permissions back: %v", err)
+				}
+				if got := f.ClustersNamed("c1"); len(got) != 1 || got[0].Server != server || got[0].Config.BearerToken != "new" {
+					t.Errorf("%d records", len(got))
+				}
+			})
+		}
+	}
+}
+
+// The same for the retry of an onboarding.
+func TestPushNewWithoutPermissionsKeepsMine(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code, grpc int
+	}{"403": {403, 7}, "401": {401, 16}, "500": {500, 13}} {
+		t.Run(name, func(t *testing.T) {
+			c, f := argo(t)
+			f.PutCluster(rec("c1", oldServer, "old"))
+			f.HideClusters(true)
+			f.FailNextWith("POST /api/v1/clusters", tc.code, tc.grpc)
+			m := mine(oldServer)
+			if err := clusterlogin.PushNew(ctx, c, rec("c1", oldServer, "new"), m); err == nil {
+				t.Fatal("want an error")
+			}
+			if !reflect.DeepEqual(m.Servers, []string{oldServer}) {
+				t.Fatalf("mine = %v, want it kept", m.Servers)
+			}
+			// A first try made nothing, so an adopt stays possible.
+			f.FailNextWith("POST /api/v1/clusters", tc.code, tc.grpc)
+			first := mine()
+			if err := clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), first); err == nil || len(first.Servers) != 0 {
+				t.Errorf("first try: err %v, mine %v, want an error and none", err, first.Servers)
+			}
+			f.HideClusters(false)
+			if err := clusterlogin.PushNew(ctx, c, rec("c1", oldServer, "new"), m); err != nil {
+				t.Errorf("with the permissions back: %v", err)
+			}
+		})
+	}
+}
+
+// A list without the record that was just saved shows nothing about the old
+// ones either: nothing is deleted and mine keeps them all.
+func TestPushListWithoutTheNewRecord(t *testing.T) {
+	c, f := argo(t)
+	f.PutCluster(rec("c1", oldServer, "old"))
+	f.HideClusters(true)
+	m := mine(oldServer)
+	left, err := pushMine(c, rec("c1", newServer, "new"), m)
+	if !errors.Is(err, clusterlogin.ErrCleanup) || !strings.HasPrefix(left.LastError("c1", err), "new record is live") {
+		t.Errorf("err = %v, want ErrCleanup", err)
+	}
+	if !reflect.DeepEqual(m.Servers, []string{oldServer, newServer}) || count(f.ClusterCalls(), "DELETE ") != 0 {
+		t.Errorf("mine = %v, calls %v", m.Servers, f.ClusterCalls())
+	}
+	f.HideClusters(false)
+	if _, err := pushMine(c, rec("c1", newServer, "new"), m); err != nil || !reflect.DeepEqual(m.Servers, []string{newServer}) || len(f.Clusters()) != 1 {
+		t.Errorf("again: err %v, mine %v, %d records", err, m.Servers, len(f.Clusters()))
+	}
+}
+
+// At the cluster's own server the record is most likely ours, so the error
+// must not tell the user to delete it.
+func TestPushUnprovenAtOwnServer(t *testing.T) {
+	c, f := argo(t)
+	f.PutCluster(rec("c1", oldServer, "old"))
+	cl := store.Cluster{Name: "c1", Origin: store.OriginOnboarded, Endpoint: adapter.Endpoint{Server: oldServer + "/"}}
+	_, err := clusterlogin.Push(ctx, c, cl, oldServer, api.ClusterConfig{BearerToken: "new"}, mine())
+	if !errors.Is(err, clusterlogin.ErrNameTaken) || !strings.Contains(err.Error(), "cannot prove") || !strings.Contains(err.Error(), "docs/upgrading.md") || strings.Contains(err.Error(), "delete it") {
+		t.Errorf("err = %v, want one that names the repair and no delete", err)
+	}
+}
+
+func TestForeignIsSorted(t *testing.T) {
+	recs := []api.Cluster{rec("c1", "https://c", ""), rec("c1", "https://a", ""), rec("c2", "https://0", ""), rec("c1", "https://b", "")}
+	if got := clusterlogin.Foreign(recs, "c1", []string{"https://b"}); !reflect.DeepEqual(got, []string{"https://a", "https://c"}) {
+		t.Errorf("foreign = %v", got)
 	}
 }

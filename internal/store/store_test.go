@@ -155,3 +155,49 @@ func TestLockClusterDoesNotUseMainPool(t *testing.T) {
 		t.Fatalf("main pool read while locks are held: %v", err)
 	}
 }
+
+// The workers do not wake for a change of record_servers alone. It is written
+// in the middle of a move, and a worker that looks at the cluster then takes
+// its lock: the next call of the user would get 409.
+func TestRecordServersDoNotNotify(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	storetest.Exec(t, s, `INSERT INTO argocd_instances (name, url) VALUES ('notify-a2', 'https://argocd.example.com')`)
+	storetest.Exec(t, s, `INSERT INTO clusters (name, argocd_instance, auth_strategy, state) VALUES ('c1', 'notify-a2', 'serviceaccount-token', 'READY')`)
+	conn, err := pgx.Connect(ctx, storetest.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `LISTEN runtime_manager`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRecordServers(ctx, "c1", []string{"https://10.0.0.1:6443"}); err != nil {
+		t.Fatal(err)
+	}
+	// These wake them: an error, a new state, and the last one marks the end.
+	if err := s.SetClusterError(ctx, "c1", "x"); err != nil {
+		t.Fatal(err)
+	}
+	mustTx(t, s, func(tx *store.Tx) error { _, err := tx.SetClusterState("c1", store.ClusterOffboarding); return err })
+	if err := s.Notify(ctx, "the end of notify-a2"); err != nil {
+		t.Fatal(err)
+	}
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for woken := 0; ; {
+		n, err := conn.WaitForNotification(wctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch n.Payload { // the channel is shared with other tests
+		case "notify-a2":
+			woken++
+		case "the end of notify-a2":
+			if woken != 2 {
+				t.Errorf("the workers woke %d times, want 2", woken)
+			}
+			return
+		}
+	}
+}

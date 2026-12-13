@@ -57,9 +57,9 @@ func ServerUsed(uses []ServerUse, name, instance, server string) error {
 // servers at which it has or may have an ArgoCD record, and the server that a
 // running move goes to. So an old server whose record could not be deleted
 // stays taken until it is, and after a clean move only the new one is. A server
-// can be there twice. It is one statement, so a move that ends at the same time is seen either as RUNNING or in its cluster row. The params
-// of an endpoint change are {"to": ...}, or {"request": {"to": ...}} when it
-// was gated.
+// can be there twice. It is one statement, so a move that ends at the same time
+// is seen either as RUNNING or in its cluster row. The params of an endpoint
+// change are {"to": ...}, or {"request": {"to": ...}} when it was gated.
 const serverUsesSQL = `
 	SELECT rtrim(argocd_endpoint->>'server', '/') AS server, name AS cluster, argocd_instance,
 		state = 'ONBOARDING' AND origin = 'onboarded' AND record_servers = '{}' AS no_record

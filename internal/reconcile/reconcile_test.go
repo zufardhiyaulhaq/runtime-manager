@@ -499,11 +499,11 @@ func TestPurgeOldOperations(t *testing.T) {
 }
 
 func TestVersionReadUsesList(t *testing.T) {
-	// The check for other records with the name reads the whole list once for
-	// all clusters. It is not due here.
+	// The check for other records with the name reads the whole list, once for
+	// all clusters. It runs in the first pass and is not due again here.
 	e := newEnv(t, config.Reconcile{CredentialRefresh: time.Hour})
 	const server = "https://10.0.0.10:6443"
-	storetest.Exec(t, e.store, `UPDATE clusters SET argocd_endpoint = $1, refs_checked_at = now() WHERE name = 'c1'`, `{"server":"`+server+`"}`)
+	storetest.Exec(t, e.store, `UPDATE clusters SET argocd_endpoint = $1 WHERE name = 'c1'`, `{"server":"`+server+`"}`)
 	e.argo.PutCluster(api.Cluster{Name: "c1", Server: server})
 	e.argo.SetClusterInfo("c1", api.ClusterInfo{ServerVersion: "1.31"})
 	// Many other clusters: the version read of c1 must not list them all.
@@ -516,7 +516,7 @@ func TestVersionReadUsesList(t *testing.T) {
 		return c.K8sVersion == "1.31"
 	})
 	calls := e.argo.ClusterCalls()
-	list := false
+	list, whole := false, 0
 	for _, c := range calls {
 		// A list filtered by server: the server is the record key, so
 		// ArgoCD returns at most one record.
@@ -524,7 +524,7 @@ func TestVersionReadUsesList(t *testing.T) {
 			list = true
 		}
 		if c == "GET /api/v1/clusters" {
-			t.Errorf("the whole list was read for one cluster's version: %v", calls)
+			whole++
 		}
 		if strings.HasPrefix(c, "GET /api/v1/clusters/") {
 			t.Errorf("GET by name sent: %s", c)
@@ -532,6 +532,9 @@ func TestVersionReadUsesList(t *testing.T) {
 	}
 	if !list {
 		t.Errorf("no cluster list by server; calls = %v", calls)
+	}
+	if whole > 1 {
+		t.Errorf("the whole list was read for one cluster's version: %v", calls)
 	}
 }
 

@@ -111,6 +111,12 @@ type Manager struct {
 	// cluster, kept in leader memory (see orphans).
 	scanMu sync.Mutex
 	scans  map[string]time.Time
+
+	// recordMu guards recordChecks: the time of the last check for other
+	// ArgoCD records with the name of each cluster, kept in leader memory (see
+	// checkRecords).
+	recordMu     sync.Mutex
+	recordChecks map[string]time.Time
 }
 
 // New returns a Manager.
@@ -151,7 +157,7 @@ func New(d Deps) *Manager {
 	if d.Config.OrphanScanInterval <= 0 {
 		d.Config.OrphanScanInterval = time.Hour
 	}
-	return &Manager{d: d, breakers: map[string]*breaker{}, scans: map[string]time.Time{}}
+	return &Manager{d: d, breakers: map[string]*breaker{}, scans: map[string]time.Time{}, recordChecks: map[string]time.Time{}}
 }
 
 // IsLeader reports whether this replica runs the workers now.

@@ -40,12 +40,17 @@ var ErrCleanup = errors.New("new record saved; old records not cleaned")
 //     there, a plain create when there is none. ArgoCD checks the server first;
 //     if the create fails, the error is returned and nothing is deleted.
 //  3. List the records named cl.Name and delete, by server, every one in mine
-//     that is not at server. One that is not in mine stays as it is.
+//     that is not at server. One that is not in mine stays as it is. A list
+//     without the record that was just saved proves nothing about the others:
+//     ErrCleanup, and nothing is deleted.
 //
 // server joins mine before the create is sent, so a record that ArgoCD saved is
-// ours even when its answer, or this process, got lost. It leaves mine again
-// only when it is certain that ArgoCD has no record of ours there. After a
-// success, mine is server and what could not be deleted.
+// ours even when its answer, or this process, got lost. After a failed create it
+// leaves mine again only when this call added it and ArgoCD made no record
+// there. A server that was in mine before stays: ArgoCD leaves a record out of
+// a list when the token may not read it, so an empty list or a refusal is no
+// proof that our record is gone. After a success, mine is server and what could
+// not be deleted.
 //
 // The records of an adopted cluster are not ours: Push sends nothing and
 // returns the error of CheckOwner.
@@ -57,7 +62,7 @@ func Push(ctx context.Context, c *argocd.Client, cl store.Cluster, server string
 	if err := CheckOwner(cl); err != nil {
 		return left, err
 	}
-	return push(ctx, c, api.Cluster{Name: cl.Name, Server: server, Config: cfg}, mine)
+	return push(ctx, c, api.Cluster{Name: cl.Name, Server: server, Config: cfg}, mine, &cl)
 }
 
 // Left is what a push that saved the new record found at other servers.
@@ -187,22 +192,46 @@ func PushNew(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine
 	if err := CheckNew(ctx, c, next.Name, next.Server, mine); err != nil {
 		return err
 	}
-	_, err := push(ctx, c, next, mine)
+	_, err := push(ctx, c, next, mine, nil)
 	return err
 }
 
-// noRecord reports whether ArgoCD shows that it has no record of next. A list
-// that fails shows nothing.
-func noRecord(ctx context.Context, c *argocd.Client, next api.Cluster) bool {
-	at, err := c.ListClusters(ctx, "", next.Server)
-	if err != nil {
-		return false
+// listWith lists the records named next.Name right after next was saved. A list
+// that does not show next is an error: it is not complete. ArgoCD can have more
+// than one API server, and another one can see a new record a moment later, so
+// it lists up to 3 times.
+func listWith(ctx context.Context, c *argocd.Client, next api.Cluster) ([]api.Cluster, error) {
+	for try := 1; ; try++ {
+		recs, err := c.ListClusters(ctx, next.Name, "")
+		if err != nil || hasRecord(recs, next) {
+			return recs, err
+		}
+		if try == 3 {
+			return nil, fmt.Errorf("the new record at %s is not in the list: check that the ArgoCD token may read clusters", next.Server)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
 	}
-	return !slices.ContainsFunc(at, func(r api.Cluster) bool { return r.Name == next.Name && TrimServer(r.Server) == next.Server })
 }
 
-// push is Push without the check of the origin.
-func push(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine) (left Left, err error) {
+func hasRecord(recs []api.Cluster, next api.Cluster) bool {
+	return slices.ContainsFunc(recs, func(r api.Cluster) bool { return r.Name == next.Name && TrimServer(r.Server) == next.Server })
+}
+
+// noRecord reports whether the list shows no record of next. It is proof only
+// for a server that the running call added to mine: a list can leave out a
+// record that the token may not read. A list that fails shows nothing.
+func noRecord(ctx context.Context, c *argocd.Client, next api.Cluster) bool {
+	at, err := c.ListClusters(ctx, "", next.Server)
+	return err == nil && !hasRecord(at, next)
+}
+
+// push is Push without the check of the origin. ready is the cluster, or nil for
+// an onboarding.
+func push(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine, ready *store.Cluster) (left Left, err error) {
 	next.Server = TrimServer(next.Server)
 	at, err := c.ListClusters(ctx, "", next.Server)
 	if err != nil {
@@ -212,6 +241,9 @@ func push(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine) (
 	for _, r := range at {
 		if r.Name != next.Name {
 			return left, serverTaken(r.Name)
+		}
+		if !known && ready != nil && TrimServer(ready.Endpoint.Server) == next.Server {
+			return left, fmt.Errorf("%w: runtime-manager cannot prove that it made the ArgoCD record of cluster %s at %s, the cluster's own server, so it does not change it; keep the record: an older build can cause this, and docs/upgrading.md has the repair (record_servers)", ErrNameTaken, r.Name, r.Server)
 		}
 		if !known {
 			return left, fmt.Errorf("%w: ArgoCD has a record named %s at %s, and runtime-manager cannot prove that it made it: delete it in ArgoCD, then try again", ErrNameTaken, r.Name, r.Server)
@@ -224,17 +256,25 @@ func push(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine) (
 		}
 	}
 	if _, err := c.CreateCluster(ctx, next, upsert); err != nil {
-		// A refused plain create: there was no record right before, and ArgoCD
-		// made none. One that is there now is someone else's, also at a server
-		// that was in mine.
+		// A refused plain create: ArgoCD made no record.
 		var ae *argocd.Error
 		refused := !upsert && errors.As(err, &ae) && ae.Refused()
-		if refused || noRecord(ctx, c, next) {
+		var gone bool
+		if known {
+			// The list showed no record and ArgoCD made none, so an onboarding
+			// forgets the one of an earlier try: one that is there now is
+			// someone else's. But not when the token is the problem. A READY
+			// cluster never forgets.
+			gone = ready == nil && refused && !ae.NoAccess()
+		} else {
+			gone = refused || noRecord(ctx, c, next)
+		}
+		if gone {
 			err = errors.Join(err, mine.set(mine.without(next.Server)))
 		}
 		return left, err
 	}
-	named, err := c.ListClusters(ctx, next.Name, "")
+	named, err := listWith(ctx, c, next)
 	if err != nil {
 		// All of mine may still be there.
 		return left, fmt.Errorf("%w: list records named %s: %w", ErrCleanup, next.Name, err)
@@ -267,7 +307,8 @@ func push(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine) (
 }
 
 // Foreign returns the servers of the records in recs that are named name and
-// are at none of the servers in ours (no trailing '/').
+// are at none of the servers in ours (no trailing '/'), sorted: the same records
+// give the same text.
 func Foreign(recs []api.Cluster, name string, ours []string) []string {
 	var out []string
 	for _, r := range recs {
@@ -275,6 +316,7 @@ func Foreign(recs []api.Cluster, name string, ours []string) []string {
 			out = append(out, r.Server)
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 

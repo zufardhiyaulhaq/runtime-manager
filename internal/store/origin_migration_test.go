@@ -114,7 +114,7 @@ func TestRecordServersAfterReady(t *testing.T) {
 		if c, _ := s.GetCluster(ctx, "c1"); len(c.RecordServers) != 1 {
 			t.Errorf("%s: record_servers = %v, want it kept", state, c.RecordServers)
 		}
-		if err := set("https://10.0.0.1:6443"); (err == nil) != (state == store.ClusterReady) {
+		if err := set("https://10.0.0.1:6443"); (err == nil) != (state != store.ClusterOffboarded) {
 			t.Errorf("%s: set: %v", state, err)
 		}
 	}

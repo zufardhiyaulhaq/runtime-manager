@@ -9,6 +9,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 // teamServer has a record of another team that is also named c1.
@@ -272,5 +273,69 @@ func TestForeignRecordMessageComesAndGoes(t *testing.T) {
 	shows("no message after it is gone", "")
 	if n := h.upserts(); n != posts {
 		t.Errorf("%d pushes, want none", n-posts)
+	}
+}
+
+// The token of the ArgoCD instance loses its cluster permissions for a while:
+// the list is empty and a create answers 403. After that every call works as
+// before.
+func TestPermissionsLostForAWhile(t *testing.T) {
+	for name, tc := range map[string]struct {
+		onboard func(h *harness) resp
+		call    func(h *harness, cur resp) resp
+		server  string
+	}{
+		"rotate": {
+			func(h *harness) resp {
+				h.seedArgoCD("a1")
+				return h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
+			},
+			func(h *harness, cur resp) resp {
+				return h.do("POST", "/v1/clusters/c1:rotate-token", rotateKubeconfig, "If-Match", etag(cur))
+			}, argoServer},
+		"move": {
+			func(h *harness) resp { return endpointCluster(h.t, h, "c1") },
+			func(h *harness, cur resp) resp {
+				return h.patchEndpoint("c1", map[string]any{"server": newServer}, cur)
+			}, newServer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			cur := tc.onboard(h)
+			before := h.argo.Clusters()
+			h.argo.HideClusters(true)
+			h.argo.FailNextWith("POST /api/v1/clusters", 403, 7)
+			wantError(t, tc.call(h, cur), 502)
+			h.wantRecordServers(argoServer)
+			if !reflect.DeepEqual(h.argo.Clusters(), before) {
+				t.Error("the record changed")
+			}
+			h.argo.HideClusters(false)
+			if r := tc.call(h, cur); r.Code != 200 {
+				t.Fatalf("with the permissions back: %d %s", r.Code, r.Body)
+			}
+			h.wantRecordServers(tc.server)
+			if n := len(h.argo.ClustersNamed("c1")); n != 1 {
+				t.Errorf("%d records, want 1", n)
+			}
+		})
+	}
+}
+
+// A gated move runs the same check after the approval.
+func TestGatedMoveForeignRecordAtTarget(t *testing.T) {
+	h := gatedCluster(t)
+	h.startReconciler(config.Reconcile{})
+	op := h.requestEndpoint()
+	h.argo.PutCluster(owned("c1", newServer, nil))
+	h.decide(adapter.ApprovalApproved, "")
+	done := h.waitOp(op.ID, store.OpFailed)
+	if !strings.Contains(done.Message, "name already registered") || !strings.Contains(done.Message, newServer) || !strings.Contains(done.Message, "cannot prove") {
+		t.Errorf("message = %q", done.Message)
+	}
+	h.wantTeamRecord(newServer)
+	h.wantRecordServers(argoServer)
+	if c := h.cluster("c1"); c.Endpoint.Server != argoServer {
+		t.Errorf("the cluster moved to %s", c.Endpoint.Server)
 	}
 }
