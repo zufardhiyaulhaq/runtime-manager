@@ -79,7 +79,7 @@ func TestOnboardForeignSameNameRecord409(t *testing.T) {
 func TestOnboardRetryDeletesEarlierAttempt(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
-	h.argo.FailNext("/api/v1/projects", 500) // after the record at A was created
+	h.argo.FailNext("POST /api/v1/projects", 500) // after the record at A was created
 	if r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1")); r.Code != 502 {
 		t.Fatalf("first: %d %s", r.Code, r.Body)
 	}

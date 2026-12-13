@@ -300,9 +300,10 @@ paths:
         one is in auto_installs. A repeat call installs nothing and returns an empty list.
         Returns 409 when another cluster already has an ArgoCD record at the same server, when ArgoCD already
         has a record with this name at any server (onboarding never replaces or deletes a record it did not
-        create; use :adopt for such a record), when the name is adopted, or when another call for this cluster
+        create; use :adopt for such a record), when a project addons-<cluster> exists that runtime-manager did not
+        make (it has no runtime-manager label), when the name is adopted, or when another call for this cluster
         is running. Only the records of earlier failed attempts of this onboarding are replaced or deleted. The
-        records are checked before the cluster is stored, so a refused call leaves nothing behind. An onboarding
+        records and the project are checked before the cluster is stored, so a refused call leaves nothing behind. An onboarding
         that failed is finished by a call with the same or another server, or, when it made no ArgoCD record,
         by :adopt.
         A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does.
@@ -334,15 +335,18 @@ paths:
         the AppProject and every ArgoCD cluster record of the cluster, removes the ServiceAccount when the access
         provider still gives a kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default)
         deletes every Application without cascade, so all objects stay on the cluster. mode=uninstall removes
-        each instance with its addon's uninstall_policy, dependents first. Namespaces always stay. On an
+        each instance with its addon's uninstall_policy, dependents first; the objects of an IMPORTED instance
+        stay in both modes. Namespaces always stay. The AppProject is deleted only when it has runtime-manager's
+        label; a project without it stays, and the final message says so. On an
         OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts
-        a new one when the last one failed. Other states return 409. Applications in the project that no
-        instance owns are never deleted; the offboard waits until they are gone.
+        a new one when the last one failed. Other states return 409. Applications that no instance owns, or that
+        have no runtime-manager label, are never deleted; when the project has the label, the offboard waits
+        until they are gone.
         When an approval rule matches a READY cluster, the cluster does not change: the 202 Operation is
         WAITING_APPROVAL, and the offboard starts only when the gate approves it.
         A release does the same steps, but it never reads, changes or deletes an ArgoCD cluster record, and it
         touches nothing that the login uses on the cluster: both belong to the record's owner, and the final
-        message says so. It deletes the AppProject only when the project has runtime-manager's label. An adopted
+        message says so. An adopted
         cluster can also be released while it is ONBOARDING, for an adopt that cannot be finished, for example
         because its record is gone; this needs no record and no approval. After a release the name can be adopted
         again. It can be onboarded only after the owner deletes the record in ArgoCD.

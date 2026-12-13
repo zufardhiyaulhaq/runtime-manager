@@ -303,6 +303,20 @@ func (s *Server) PutApp(a api.Application) {
 	s.apps[a.Metadata.Name] = a
 }
 
+// PutProject stores a project as if someone else created or edited it.
+func (s *Server) PutProject(p api.AppProject) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.projects[p.Metadata.Name] = p
+}
+
+// RemoveProject removes a project as if someone else deleted it.
+func (s *Server) RemoveProject(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.projects, name)
+}
+
 // RemoveApp removes an application as if someone else deleted it. It is not
 // a delete sent by the client, so Deletes() does not show it.
 func (s *Server) RemoveApp(name string) {
@@ -578,10 +592,22 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/v1/projects" && r.Method == http.MethodPost:
 		var body struct {
 			Project api.AppProject `json:"project"`
+			Upsert  bool           `json:"upsert"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		s.projects[body.Project.Metadata.Name] = body.Project
-		writeJSON(w, 200, body.Project)
+		p := body.Project
+		if old, ok := s.projects[p.Metadata.Name]; ok {
+			if !body.Upsert && !reflect.DeepEqual(old.Spec, p.Spec) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"message": "existing project spec is different, use upsert flag to force update", "code": 3})
+				return
+			}
+			// Like ArgoCD: an upsert replaces the spec and keeps the
+			// metadata, so it never adds a label.
+			old.Spec = p.Spec
+			p = old
+		}
+		s.projects[p.Metadata.Name] = p
+		writeJSON(w, 200, p)
 	case strings.HasPrefix(path, "/api/v1/projects/"):
 		name := strings.TrimPrefix(path, "/api/v1/projects/")
 		p, ok := s.projects[name]

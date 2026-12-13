@@ -89,9 +89,10 @@ Migration `0006_cluster_origin.sql`:
 
 - `refresh` skips clusters with `origin=adopted`.
 - One check on the origin guards the login and the record. `:rotate-token`, `PUT .../argocd-auth` and `PATCH .../argocd-endpoint` make it first, so a refused call leaves no Operation and no approval request. An approved or running endpoint change makes it again before it starts and ends FAILED. The code that builds a login and the code that writes or deletes a record make it once more.
-- `cluster()`, instance reconcile and the orphan scan are unchanged. They work only through the AppProject and Applications.
+- `cluster()`, instance reconcile and the orphan scan are the same for both origins. They work only through the AppProject and Applications. When the AppProject has no managed-by label they change nothing on that cluster, and they never change or delete an Application without the label.
 - `offboard` for `origin=adopted` is a release. It skips `deleteRecords` and `cleanup`, and it does not read the cluster records, so it works when the owner deleted, renamed or copied the record. The steps for the instances are the same, including the stray-Application check and `?mode=orphan|uninstall`.
-- A release deletes the AppProject only when the project has runtime-manager's managed-by label. A project without it belongs to someone else. It stays, with every Application in it that does not have the label, and the stray check does not count those Applications.
+- A release and an offboard delete the AppProject only when the project has runtime-manager's managed-by label. A project without it belongs to someone else. It stays, with every Application in it that does not have the label, and the stray check does not count those Applications. In a project with the label, an Application without it is a stray, also when it has the name of an instance.
+- With `?mode=uninstall`, the Application of an IMPORTED instance is deleted without cascade. Another tool still owns its objects.
 - A release also works in state ONBOARDING, for an adopt that cannot be finished. It moves the cluster to OFFBOARDING and takes the same steps. The approval gate is for READY clusters only, so it does not apply here. `cluster.released` can then come without a `cluster.adopted` before it. `DELETE` on an ONBOARDING cluster with `origin=onboarded` stays `409`.
 - The Operation kind is `offboard` for both origins. For an adopted cluster the messages, the errors, the approval text and the audit actions (`release-requested`, `release-start`, `release`) say release. The last message says that the ArgoCD record and its login were left as they were.
 
@@ -105,7 +106,7 @@ Migration `0006_cluster_origin.sql`:
 
 | Risk | Answer |
 |---|---|
-| Release deletes something the team owns | It never deletes the record. The AppProject `addons-<c>` is runtime-manager's. Instance Applications are deleted only by the chosen mode. |
+| Release deletes something the team owns | It never deletes the record. The AppProject `addons-<c>` is runtime-manager's. Instance Applications are deleted only by the chosen mode, and an IMPORTED one never with cascade. |
 | An Application the team made in `addons-<c>` | The dry run lists it. The orphan scan reports it. Release refuses while it is there (the existing stray check). The exception is section 6: when the project has no runtime-manager label, the project is the team's, and release leaves it and every Application in it that has no label, and does not count them. |
 | The team edits or deletes the record later | ArgoCD stops reaching the cluster, and instances show it, as with any cluster. runtime-manager does not repair a record it does not own. |
 | Two runtime-manager clusters on one server | Adopt refuses a record whose server another cluster uses. |

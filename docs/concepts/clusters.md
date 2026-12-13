@@ -25,6 +25,19 @@ runtime-manager then sets up how ArgoCD logs in to the cluster, writes the ArgoC
 
 Onboarding never takes over an ArgoCD record it did not make. ArgoCD may already have a record with the cluster's name. If no earlier try of this onboarding made that record, the call answers `409` and names `:adopt`. When a record has the same server and another name, the call answers `409` and names that other record. Nothing is stored. To use runtime-manager on a cluster that has a record, [adopt it](#adopt-a-cluster-argocd-already-has) by the name of its record.
 
+The same holds for the AppProject. When ArgoCD already has a project `addons-<cluster>` that runtime-manager did not make, the call answers `409` and nothing is stored. Rename or delete the project, then send the call again. runtime-manager checks the project a second time before it writes it. When someone made the project during the call, the answer is also `409`. The cluster then stays `ONBOARDING`, and the same call finishes it after the project is gone.
+
+## What belongs to runtime-manager
+
+Other teams can use the same ArgoCD. So runtime-manager puts the label `runtime-manager.io/managed-by=runtime-manager` on every AppProject and Application it makes. It never changes or deletes one without this label.
+
+| Without the label | What happens |
+|---|---|
+| The project `addons-<cluster>` of a `READY` cluster | Nothing in the project is changed. The cluster's `last_error` starts with `project:` and says why. Running Operations of its addons show the same reason and time out. Other clusters go on. |
+| An Application `<cluster>-<instance>` in that project | It is not updated and not deleted. The instance's `last_error` and the Operation say why. The other instances go on. `GET /v1/orphans` lists it. |
+
+If the object is not yours, rename or delete it. If runtime-manager made it and someone removed the label, add the label again. The work then goes on by itself. Send a failed change again.
+
 ## How ArgoCD logs in
 
 | Strategy | What ArgoCD uses |
@@ -206,13 +219,13 @@ The script sends `FALLBACK_ENV` only for a record that has no `env` label, so a 
 
 ## Release a cluster
 
-`DELETE /v1/clusters/<c>` on an adopted cluster is a **release**. It is the same call as an offboard, and it is an Operation of kind `offboard`, but it leaves the ArgoCD side as it is. The `mode` works as in [Offboard](#offboard): `orphan` (the default) keeps every workload running, and `uninstall` uninstalls each addon first.
+`DELETE /v1/clusters/<c>` on an adopted cluster is a **release**. It is the same call as an offboard, and it is an Operation of kind `offboard`, but it leaves the ArgoCD side as it is. The `mode` works as in [Offboard](#offboard): `orphan` (the default) keeps every workload running, and `uninstall` uninstalls each addon first. An `IMPORTED` addon stays in both modes.
 
 A release:
 
 - deletes the Applications of the instances, and `<cluster>-namespaces`;
 - deletes the AppProject `addons-<cluster>`, but only when it has runtime-manager's label. A project without it belongs to someone else. It stays, with every Application in it that has no runtime-manager label, and the final message says so.
-- waits while Applications that no instance owns are in the project, as an offboard does.
+- waits while Applications that no instance owns are in a project with the label, as an offboard does.
 
 What stays: the ArgoCD cluster record, its login, the namespaces, and, in `orphan` mode, everything that runs on the cluster. The release does not read the record, so it also works when the owner deleted or changed the record. The last message of the Operation says that the record and its login were left as they were. Then the cluster is `OFFBOARDED`, the record is in the list of unmanaged clusters again, and the name can be adopted again. It can be onboarded only after the owner deletes the record in ArgoCD, because onboarding never takes over a record.
 
@@ -227,7 +240,15 @@ A release also works while the cluster is `ONBOARDING`. Use it for an adopt that
 - `mode=orphan` (the default) deletes the Applications without cascade, so everything keeps running on the cluster.
 - `mode=uninstall` uninstalls each addon with its own `uninstall_policy`, dependents first.
 
-Then runtime-manager deletes the AppProject and the ArgoCD cluster record, and the ServiceAccount when it can still reach the cluster. Namespaces always stay. The name can be onboarded again later.
+Then runtime-manager deletes the AppProject and the ArgoCD cluster record, and the ServiceAccount when it can still reach the cluster. The name can be onboarded again later.
+
+What stays after an offboard or a release, in both modes:
+
+- The namespaces.
+- The objects of every `IMPORTED` addon. Another tool still owns them. runtime-manager deletes only its own Application for the addon, without cascade. Adopt the addon first if you want `mode=uninstall` to remove it.
+- A project `addons-<cluster>` without runtime-manager's label, and every Application in it without the label. The final message says that the project was kept.
+
+An Application that no instance owns, or that has no runtime-manager label, is never deleted. When it is in a project with the label, the Operation waits and names it. Delete it or move it to another project. If runtime-manager made it and someone removed the label, add the label again.
 
 runtime-manager counts an object as deleted only when ArgoCD itself says so. When a proxy or an ingress in front of ArgoCD answers `404` or a web page, the Operation shows the error and waits. After ArgoCD is back, the offboard goes on, unless the Operation timed out first. Then send the `DELETE` again.
 

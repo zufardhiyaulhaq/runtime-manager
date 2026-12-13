@@ -11,7 +11,8 @@ import (
 )
 
 // orphans lists the Applications of the addons project of a READY cluster
-// and stores the ones that no instance row owns. It only reports: nothing is
+// and stores the ones that no instance row owns. One without our label is
+// never an instance's, whatever its name. It only reports: nothing is
 // ever deleted here. It runs at most once per OrphanScanInterval for each
 // cluster. The time of the last scan is kept in leader memory, so a new
 // leader scans at once. A list error is returned to the caller to log, the
@@ -43,7 +44,7 @@ func (m *Manager) orphans(ctx context.Context, c *argocd.Client, inst adapter.Ar
 	}
 	found := []store.Orphan{}
 	for _, a := range apps {
-		if a.Spec.Project != project || owned[a.Metadata.Name] {
+		if a.Spec.Project != project || (owned[a.Metadata.Name] && onboard.ManagedByUs(a.Metadata)) {
 			continue
 		}
 		found = append(found, store.Orphan{Project: project, Name: a.Metadata.Name})

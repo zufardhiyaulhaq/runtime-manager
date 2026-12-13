@@ -47,9 +47,10 @@ func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.A
 	if err == nil || workerWide(err) {
 		return err
 	}
-	// ArgoCD refused this one object: show it on the Operation and let it
-	// time out, but keep going with the other instances.
-	if perr := m.progress(ctx, op, "ArgoCD refused the change", err.Error()); perr != nil {
+	// ArgoCD refused this one object, or it is not ours: show it on the
+	// Operation and let it time out, but keep going with the other instances.
+	msg, cause := refusal(err)
+	if perr := m.progress(ctx, op, msg, cause); perr != nil {
 		return perr
 	}
 	return err
@@ -79,6 +80,9 @@ func (m *Manager) adopt(ctx context.Context, c *argocd.Client, inst adapter.Argo
 	}
 	manual := withoutAutoSync(desired)
 	live, wrote, ok, err := m.writeApp(ctx, c, inst, cl, manual)
+	if serr := m.showForeignApp(ctx, cl, i, err); serr != nil {
+		return serr
+	}
 	if err != nil || !ok {
 		return err
 	}
@@ -321,14 +325,18 @@ func currentComparison(sync api.SyncStatus, spec api.ApplicationSpec) bool {
 // keepManual turns auto-sync off on the Application of an IMPORTED row that
 // no adopt is working on. It is on only when an adopt's last write reached
 // ArgoCD but not the database. It writes nothing when there is no
-// Application, and never deletes.
+// Application or when the Application is not ours, and never deletes.
 func (m *Manager) keepManual(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance) error {
 	live, err := c.GetApplication(ctx, cl.Name+"-"+i.Instance, inst.Namespace, onboard.ProjectName(cl.Name))
 	if errors.Is(err, argocd.ErrNotFound) {
-		return nil
+		return m.showForeignApp(ctx, cl, i, nil)
 	}
 	if err != nil {
 		return err
+	}
+	foreign := checkApp(live)
+	if err := m.showForeignApp(ctx, cl, i, foreign); err != nil || foreign != nil {
+		return errors.Join(foreign, err)
 	}
 	if live.Spec.SyncPolicy == nil || live.Spec.SyncPolicy.Automated == nil {
 		return nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -23,7 +24,8 @@ import (
 // Each step reads ArgoCD again, so a pass that stops anywhere continues from
 // the first step that is not done:
 //  1. delete the instance Applications (orphan: all at once, without cascade;
-//     uninstall: dependents first, each with its addon's uninstall_policy);
+//     uninstall: dependents first, each with its addon's uninstall_policy,
+//     and an IMPORTED one without cascade);
 //     an Application that ArgoCD is still deleting gets no second delete;
 //  2. delete <cluster>-namespaces without cascade;
 //  3. delete the AppProject, then every cluster record with our name, by server;
@@ -32,10 +34,12 @@ import (
 //     rows removed, Operation SUCCEEDED, audit row.
 //
 // An adopted cluster is released. Its ArgoCD record and login belong to
-// someone else, so the records are not even read and step 4 is left out. An
-// AppProject without runtime-manager's label is someone else's too (an adopt
-// that did not finish may leave one): it stays, with every Application in it
-// that has no such label.
+// someone else, so the records are not even read and step 4 is left out.
+//
+// For both origins, an Application without runtime-manager's label is never
+// deleted. In our own AppProject it holds up the offboard, and the message
+// names it. An AppProject without the label is someone else's: it stays, with
+// every Application in it that has no label.
 //
 // Timeouts follow progress: the Operation fails and the cluster stays
 // OFFBOARDING.
@@ -47,15 +51,12 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	uninstall := clusterops.OffboardMode(op.Params) == clusterops.ModeUninstall
 	project := onboard.ProjectName(cl.Name)
 	adopted := cl.Origin == store.OriginAdopted
-	foreign := false // the project is someone else's
-	if adopted {
-		p, found, err := c.FindProject(ctx, project)
-		if err != nil {
-			_ = m.progress(ctx, op, "reading the AppProject", err.Error())
-			return err
-		}
-		foreign = found && !onboard.ManagedByUs(p.Metadata)
+	p, found, err := c.FindProject(ctx, project)
+	if err != nil {
+		_ = m.progress(ctx, op, "reading the AppProject", err.Error())
+		return err
 	}
+	foreign := found && !onboard.ManagedByUs(p.Metadata) // someone else's
 
 	// Step 1.
 	apps, err := c.ListApplications(ctx, project)
@@ -67,15 +68,19 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	// deleting holds the Applications that ArgoCD is still deleting: they
 	// get no second delete.
 	deleting := map[string]bool{}
+	var unlabelled []string // in a project of ours
 	for _, a := range apps {
 		if a.Spec.Project != project { // in case a proxy dropped the filter
 			continue
 		}
-		if !foreign || onboard.ManagedByUs(a.Metadata) {
+		switch {
+		case onboard.ManagedByUs(a.Metadata):
 			live[a.Metadata.Name] = true
 			if beingDeleted(a) {
 				deleting[a.Metadata.Name] = true
 			}
+		case !foreign:
+			unlabelled = append(unlabelled, a.Metadata.Name)
 		}
 	}
 	list, err := m.d.Store.ClusterInstances(ctx, cl.Name)
@@ -123,7 +128,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		return err
 	}
 	nsApp := cl.Name + "-namespaces"
-	var stray []string
+	stray := slices.Clone(unlabelled)
 	for name := range live {
 		if !owned[name] && name != nsApp {
 			stray = append(stray, name)
@@ -133,8 +138,12 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		// Never ours to delete (spec §13), and ArgoCD refuses to delete a
 		// project that Applications still use.
 		sort.Strings(stray)
-		return m.progress(ctx, op, fmt.Sprintf("waiting: Applications in %s that no instance owns: %s; delete them or move them to another project",
-			project, strings.Join(stray, ", ")), "")
+		msg := fmt.Sprintf("waiting: Applications in %s that no instance owns: %s; delete them or move them to another project", project, strings.Join(stray, ", "))
+		// One with a name of ours may be ours, with its label removed.
+		if slices.ContainsFunc(unlabelled, func(name string) bool { return owned[name] || name == nsApp }) {
+			msg += ", or add the label " + ourLabel + " to those that runtime-manager made"
+		}
+		return m.progress(ctx, op, msg, "")
 	}
 
 	// Step 2. The namespace objects carry Delete=false, so they stay either way.
@@ -154,18 +163,19 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	}
 
 	// Step 3.
-	if !foreign {
+	if found && !foreign {
 		if err := c.DeleteProject(ctx, project); err != nil && !errors.Is(err, argocd.ErrNotFound) {
 			_ = m.progress(ctx, op, "deleting the AppProject", err.Error())
 			return err
 		}
 	}
+	kept := ""
+	if foreign {
+		kept = "; the AppProject " + project + " was kept: it has no runtime-manager label"
+	}
 	var final string
 	if adopted {
-		final = "released; the ArgoCD cluster record and its login were left as they were"
-		if foreign {
-			final += "; the AppProject " + project + " was kept: it has no runtime-manager label"
-		}
+		final = "released; the ArgoCD cluster record and its login were left as they were" + kept
 	} else {
 		if err := m.deleteRecords(ctx, c, cl.Name); err != nil {
 			_ = m.progress(ctx, op, "deleting the ArgoCD cluster record", err.Error())
@@ -173,9 +183,9 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		}
 
 		// Step 4.
-		final = "offboarded"
-		if kept := m.cleanup(ctx, cl); kept != "" {
-			final += "; ServiceAccount kept: " + kept
+		final = "offboarded" + kept
+		if why := m.cleanup(ctx, cl); why != "" {
+			final += "; ServiceAccount kept: " + why
 		}
 	}
 
@@ -212,7 +222,8 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 
 // deleteApps deletes the Applications of the present instances. In uninstall
 // mode an Application waits while an Application of an addon that depends on
-// its addon is still present; cascade follows the addon's uninstall_policy.
+// its addon is still present; cascade follows the addon's uninstall_policy,
+// but an IMPORTED instance never cascades: another tool still owns its objects.
 // In orphan mode every Application goes at once, without cascade. An
 // Application in deleting (ArgoCD is still deleting it) gets no delete. It
 // tries every other delete and returns how many it sent, whether the delete
@@ -243,7 +254,7 @@ func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter
 			if dependentPresent(i, present, addons) {
 				continue
 			}
-			cascade = addons[i.Addon].UninstallPolicy == "cascade"
+			cascade = addons[i.Addon].UninstallPolicy == "cascade" && i.ManagementMode == "MANAGED"
 		}
 		err := m.deleteApp(ctx, c, inst.Name, cl.Name+"-"+i.Instance, inst.Namespace, project, cascade)
 		if errors.Is(err, ErrBreakerTripped) {

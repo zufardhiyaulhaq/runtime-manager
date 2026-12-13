@@ -22,6 +22,10 @@ An adopt stops (`FAILED`, "adopt stopped: ...") when:
 - An object's live state is not what the chart gives, for example `Deployment/legacy/legacy-podinfo: spec.replicas`. The message names up to 5 objects and the first path that differs in each.
 - An object is missing on the cluster, or it runs but the chart does not have it.
 
+An adopt waits, and then times out, when the project `addons-<cluster>` already has an Application `<cluster>-<instance>` without the label `runtime-manager.io/managed-by=runtime-manager`. runtime-manager did not make that Application, so it does not change it. The Operation and the instance's `last_error` say so. Delete or rename the Application, then adopt again.
+
 ArgoCD's tracking metadata (the `argocd.argoproj.io/tracking-id` annotation and the `app.kubernetes.io/instance` label) does not count as a difference: the new Application name changes it on every object. The first auto-sync after the adopt rewrites it on the same objects; nothing is created again.
 
 When an adopt stops, the row stays `IMPORTED` and the Application stays with auto-sync off, so nothing on the cluster changes. To fix it, import again (with `If-Match`) with the version, release name or values that match what runs, or add the missing name to `previous_applications`, then adopt again. An adopt can be gated like an install: add `adopt` to the `kinds` of a rule.
+
+While a row is `IMPORTED`, runtime-manager never removes the addon from the cluster. An [offboard or a release](clusters.md#offboard) deletes only the Application that an adopt made, without cascade, also with `mode=uninstall`. Every object of the addon stays.

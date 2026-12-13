@@ -68,6 +68,7 @@ func TestOwnedNotOrphan(t *testing.T) {
 	storetest.Exec(t, e.store, `UPDATE instances SET management_mode = 'IMPORTED' WHERE instance = 'imp'`)
 	for _, n := range []string{"c1-dis", "c1-imp", "c1-namespaces"} {
 		e.argo.PutApp(strayApp(n, "addons-c1"))
+		e.label(n)
 	}
 	e.argo.PutApp(strayApp("c1-stray", "addons-c1"))
 	e.start()

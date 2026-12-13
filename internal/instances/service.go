@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -847,7 +848,16 @@ func (s *Service) Desired(ctx context.Context, cl store.Cluster, i store.Instanc
 		return argocd.Application{}, ad, ver, fmt.Errorf("addon type %q has no driver", ad.Type)
 	}
 	app, err := drv.Application(DriverInput(cl, i.Instance, i.Namespace, appNS, i.ReleaseName, ver, final, i.Generation))
-	return app, ad, ver, err
+	if err != nil {
+		return app, ad, ver, err
+	}
+	// The label is how the reconciler knows its own Applications, so it must
+	// not depend on the driver.
+	labels := map[string]string{}
+	maps.Copy(labels, app.Metadata.Labels)
+	labels[argocdhelm.LabelManagedBy] = "runtime-manager"
+	app.Metadata.Labels = labels
+	return app, ad, ver, nil
 }
 
 // retryUninstall starts a new uninstall Operation for the current generation

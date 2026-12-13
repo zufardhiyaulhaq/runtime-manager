@@ -108,7 +108,11 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, r
 		return cl, nil, false, fail(http.StatusUnprocessableEntity, "%v", err)
 	}
 	ac := s.NewArgoCD(resolved)
-	exists, err := checkProject(ctx, ac, name)
+	exists, err := onboard.CheckProject(ctx, ac, name)
+	var oe *onboard.Error
+	if errors.As(err, &oe) {
+		return cl, nil, false, fail(oe.Status, "%s", oe.Msg)
+	}
 	if err != nil {
 		return cl, nil, false, err
 	}
@@ -190,23 +194,6 @@ func row(rec Record, instance string, req Request) (store.Cluster, error) {
 		AuthStrategy: clusterlogin.StrategyExternal, InventorySource: onboard.Builtin,
 		Origin: store.OriginAdopted, State: store.ClusterOnboarding,
 	}, nil
-}
-
-// checkProject reports whether the cluster's AppProject exists. One without
-// runtime-manager's label is someone else's: 409.
-func checkProject(ctx context.Context, ac *argocd.Client, cluster string) (bool, error) {
-	name := onboard.ProjectName(cluster)
-	got, found, err := ac.FindProject(ctx, name)
-	if err != nil {
-		return false, fail(http.StatusBadGateway, "ArgoCD project: %v", err)
-	}
-	if !found {
-		return false, nil
-	}
-	if !onboard.ManagedByUs(got.Metadata) {
-		return true, fail(http.StatusConflict, "ArgoCD already has a project %s that runtime-manager did not make (no label %s=%s); rename or delete it first", name, onboard.LabelManagedBy, onboard.ManagedBy)
-	}
-	return true, nil
 }
 
 func newPlan(ctx context.Context, ac *argocd.Client, rec Record, want store.Cluster, exists bool) (*Plan, error) {

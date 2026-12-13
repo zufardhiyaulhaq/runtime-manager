@@ -318,7 +318,7 @@ func TestOffboardRunsCleanup(t *testing.T) {
 func TestOffboardWaitsForProxy404(t *testing.T) {
 	for _, mode := range []string{"orphan", "uninstall"} {
 		for _, tc := range []struct{ name, prefix, call string }{
-			{"every call", "/", "GET /api/v1/applications"},
+			{"every call", "/", "GET /api/v1/projects/addons-c1"},
 			{"application list", "GET /api/v1/applications", "GET /api/v1/applications"},
 			{"project delete", "DELETE /api/v1/projects/", "DELETE /api/v1/projects/addons-c1"},
 			{"record list", "GET /api/v1/clusters", "GET /api/v1/clusters"},
@@ -386,7 +386,8 @@ func TestOffboardList404IsNotEmpty(t *testing.T) {
 			if r := put(h, "a", map[string]any{"addon": "a"}); r.Code != 201 {
 				t.Fatalf("install: %d %s", r.Code, r.Body)
 			}
-			h.argo.PutApp(argoapi.Application{Metadata: argoapi.ObjectMeta{Name: "c1-a", Namespace: "argocd"}, Spec: argoapi.ApplicationSpec{Project: "addons-c1"}})
+			h.argo.PutApp(teamApp("c1-a"))
+			h.setAppLabel("c1-a", true)
 			id := h.offboardOp(h.offboard("c1", ""))
 			h.argo.FailNextWith(list, http.StatusNotFound, 5)
 			h.startReconciler(config.Reconcile{})

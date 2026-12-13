@@ -248,8 +248,8 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	}
 	defer unlock()
 
-	// Before the row is written: a record in ArgoCD that is not ours is 409
-	// and leaves nothing behind.
+	// Before the row is written: a record or a project in ArgoCD that is not
+	// ours is 409 and leaves nothing behind.
 	if err := s.checkRecords(ctx, want, inst); err != nil {
 		return store.Cluster{}, false, err
 	}
@@ -354,6 +354,11 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	if err != nil {
 		return row, false, err
 	}
+	// Again, for a project made since checkRecords: the login above can take
+	// minutes.
+	if _, err := CheckProject(ctx, ac, req.Name); err != nil {
+		return row, false, err
+	}
 	if _, err := ac.UpsertProject(ctx, Project(req.Name, repos)); err != nil {
 		return row, false, fail(http.StatusBadGateway, "ArgoCD project upsert: %v", err)
 	}
@@ -418,9 +423,9 @@ func recordErr(err error) error {
 }
 
 // checkRecords refuses, with 409, an onboarding that would touch an ArgoCD
-// record it did not make. It asks ArgoCD only when step 0 is about to start
-// an attempt; step 0 decides every other case by itself. The caller holds the
-// cluster lock.
+// record or an AppProject that runtime-manager did not make. It asks ArgoCD
+// only when step 0 is about to start an attempt; step 0 decides every other
+// case by itself. The caller holds the cluster lock.
 func (s *Service) checkRecords(ctx context.Context, want store.Cluster, inst store.ArgoCDInstance) error {
 	cur, err := s.Store.GetCluster(ctx, want.Name)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -435,10 +440,12 @@ func (s *Service) checkRecords(ctx context.Context, want store.Cluster, inst sto
 	if err != nil {
 		return fail(http.StatusUnprocessableEntity, "%v", err)
 	}
-	if err := clusterlogin.CheckNew(ctx, s.NewArgoCD(resolved), want.Name, want.Endpoint.Server, s.mine(ctx, cur)); err != nil {
+	ac := s.NewArgoCD(resolved)
+	if err := clusterlogin.CheckNew(ctx, ac, want.Name, want.Endpoint.Server, s.mine(ctx, cur)); err != nil {
 		return recordErr(err)
 	}
-	return nil
+	_, err = CheckProject(ctx, ac, want.Name)
+	return err
 }
 
 // LabelManagedBy with the value ManagedBy is on every ArgoCD object that
@@ -450,6 +457,21 @@ const (
 
 // ManagedByUs reports whether an ArgoCD object carries runtime-manager's label.
 func ManagedByUs(o api.ObjectMeta) bool { return o.Labels[LabelManagedBy] == ManagedBy }
+
+// CheckProject reports whether the cluster's AppProject exists. One without
+// runtime-manager's label is someone else's: an *Error with 409. ArgoCD keeps
+// the labels of a project when it is upserted, so the label proves who made it.
+func CheckProject(ctx context.Context, ac *argocd.Client, cluster string) (exists bool, err error) {
+	name := ProjectName(cluster)
+	got, found, err := ac.FindProject(ctx, name)
+	if err != nil {
+		return false, fail(http.StatusBadGateway, "ArgoCD project: %v", err)
+	}
+	if found && !ManagedByUs(got.Metadata) {
+		return true, fail(http.StatusConflict, "ArgoCD already has a project %s that runtime-manager did not make (no label %s=%s); rename or delete it first", name, LabelManagedBy, ManagedBy)
+	}
+	return found, nil
+}
 
 // Project is the AppProject of a cluster: this cluster is the only
 // destination and the catalog repos are the only sources.
