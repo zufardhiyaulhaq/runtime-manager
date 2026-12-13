@@ -204,6 +204,8 @@ func TestRefreshClearsOwnError(t *testing.T) {
 
 func TestRefreshSkipsWhenLocked(t *testing.T) {
 	e := newEnv(t, config.Reconcile{CredentialRefresh: 50 * time.Millisecond})
+	cc := &countingCreds{CredentialStore: e.creds}
+	e.deps.Login.Creds = cc
 	e.refreshCluster(true)
 	e.start()
 	e.storedHash()
@@ -217,13 +219,18 @@ func TestRefreshSkipsWhenLocked(t *testing.T) {
 			unlock()
 		}
 	}()
-	// Let a pass in flight finish, then change the bytes.
-	time.Sleep(300 * time.Millisecond)
-	before := e.checkedAt()
 	if err := e.creds.Put(bg, caRef, []byte("ca-two")); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(700 * time.Millisecond) // several passes, each one due
+	// A pass that finds the old bytes marks the check without the lock, and
+	// that is right. So read the time only after such a pass is over. Passes
+	// run one after another and each reads 2 refs, the CA first: the second
+	// read from here on is of a later pass, which finds the new bytes.
+	reads := cc.gets.Load()
+	waitFor(t, 5*time.Second, "a pass that sees the new CA", func() bool { return cc.gets.Load() >= reads+2 })
+	before := e.checkedAt()
+	reads = cc.gets.Load()
+	waitFor(t, 10*time.Second, "3 more passes while locked", func() bool { return cc.gets.Load() >= reads+8 })
 	if n := e.argo.Calls(postPath); n != 0 {
 		t.Errorf("POST %d times while locked", n)
 	}
