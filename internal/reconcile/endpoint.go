@@ -9,8 +9,8 @@ import (
 )
 
 // endpoint runs the approved endpoint change of a READY cluster, if there is
-// one. An endpoint change that was not gated ends inside its request, so
-// only an approved one is RUNNING here. When the cluster lock is busy, the
+// one. An endpoint change that was not gated ends inside its request. One that a
+// crash left RUNNING ends FAILED here. When the cluster lock is busy, the
 // next pass tries again; once passes found the lock busy for longer than the
 // operation timeout (see progress), the change ends FAILED.
 func (m *Manager) endpoint(ctx context.Context, cl store.Cluster, slots pushSlots) error {

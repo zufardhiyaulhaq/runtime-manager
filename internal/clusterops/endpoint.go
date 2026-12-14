@@ -89,7 +89,8 @@ func checkServer(tx *store.Tx, cl store.Cluster, server string) error {
 // call runs under the cluster lock.
 //
 // ArgoCD checks the server before it saves, so a create that fails changes
-// nothing and the cluster row keeps its endpoint. After a create that worked,
+// nothing and the cluster row keeps its endpoint. An answer that got lost is
+// checked with a list (see clusterlogin.Push). After a create that worked,
 // the row always moves to the new endpoint, even if an old record could not be
 // deleted: ArgoCD has a working record there. The same PATCH again finishes the
 // cleanup.
@@ -237,7 +238,8 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, ac *argocd.Clie
 	case errors.Is(err, clusterlogin.ErrSave):
 		return cl, op, failOp(http.StatusInternalServerError, err.Error())
 	default:
-		// The create failed; ArgoCD saved nothing.
+		// The create failed. ArgoCD can still have the record, or save it later: the
+		// reconciler then shows it in last_error.
 		return cl, op, failOp(http.StatusBadGateway, fmt.Sprintf("ArgoCD cluster record: %v", err))
 	}
 

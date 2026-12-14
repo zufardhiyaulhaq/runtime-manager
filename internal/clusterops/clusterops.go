@@ -293,6 +293,10 @@ func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster stri
 	return s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, msg, "argocd-auth")
 }
 
+// RotatedNote starts the text of keptNote, after store.NotePrefix or after an error
+// about ArgoCD records.
+const RotatedNote = "token rotated; "
+
 // keptNote is the note about the old token Secrets that a rotation kept because
 // of shared, or "". It stays on the cluster, so it must be true later too.
 func keptNote(kept []string, shared string) string {
@@ -300,9 +304,9 @@ func keptNote(kept []string, shared string) string {
 	case 0:
 		return ""
 	case 1:
-		return fmt.Sprintf("%stoken rotated; the old token Secret %s was kept, because %s; delete it when no cluster logs in with it", store.NotePrefix, kept[0], shared)
+		return fmt.Sprintf("%sthe old token Secret %s was kept, because %s; delete it when no cluster logs in with it", store.NotePrefix+RotatedNote, kept[0], shared)
 	}
-	return fmt.Sprintf("%stoken rotated; the old token Secrets %s were kept, because %s; delete them when no cluster logs in with them", store.NotePrefix, strings.Join(kept, ", "), shared)
+	return fmt.Sprintf("%sthe old token Secrets %s were kept, because %s; delete them when no cluster logs in with them", store.NotePrefix+RotatedNote, strings.Join(kept, ", "), shared)
 }
 
 // Rotate makes a new token, pushes it to ArgoCD and only then deletes the old

@@ -247,6 +247,16 @@ func (s *Server) EndProxyNotFound() {
 	s.proxy = nil
 }
 
+// Redirect starts a server that answers every request with code and the same path
+// and query at target, as a load balancer does that moves http to https. Close it
+// after use.
+func Redirect(code int, target string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", target+r.URL.RequestURI())
+		w.WriteHeader(code)
+	}))
+}
+
 func matches(r *http.Request, prefix string) bool {
 	return strings.HasPrefix(r.URL.Path, prefix) || strings.HasPrefix(r.Method+" "+r.URL.Path, prefix)
 }

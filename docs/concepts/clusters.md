@@ -57,6 +57,15 @@ ArgoCD keeps one cluster record per server address, so 2 records can have the sa
 
 ArgoCD can refuse Applications that use a name with 2 records. Delete or rename the other record in ArgoCD, or ask its owner to do it. runtime-manager looks for such records every hour (`reconcile.credential_refresh`) and at each change of the login or the address. The message goes away when the other record is gone. Any other error of the cluster is shown first, and the message comes back after that error is fixed. The list of [unmanaged records](#find-the-records) does not show such a record, because its name is in use.
 
+**A move can leave 2 records of runtime-manager.** ArgoCD can save the new record and its answer can get lost, for example when a proxy has a timeout. runtime-manager then looks in the list of ArgoCD. When the new record is there, the move goes on. When the list fails too, or does not show the record, the call answers `502` and the cluster keeps its address. The same can happen when runtime-manager stops during a move. Its Operation then ends `FAILED`.
+
+The next check finds the second record. The cluster's `last_error` starts with `cluster record:` and names the server of each record. Until only one is left, ArgoCD can refuse Applications of the cluster. One of these calls deletes the record that is not used:
+
+- Send the same `PATCH argocd-endpoint` again. The cluster then uses the new address.
+- Rotate the token, or send the login again with `PUT argocd-auth` when the login has no rotation. The cluster then stays at its old address. A `PATCH argocd-endpoint` with an empty `argocd_endpoint` does the same.
+
+runtime-manager looks at every check while such a record can exist, so the message is not one hour late. Until one of these calls works, no other cluster can use either of the 2 servers.
+
 ## How ArgoCD logs in
 
 | Strategy | What ArgoCD uses |

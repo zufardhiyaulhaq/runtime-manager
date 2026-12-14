@@ -118,11 +118,10 @@ type Manager struct {
 	scanMu sync.Mutex
 	scans  map[string]time.Time
 
-	// recordMu guards recordChecks: the time of the last check for other
-	// ArgoCD records with the name of each cluster, kept in leader memory (see
-	// checkRecords).
+	// recordMu guards recordChecks: the last check for other ArgoCD records with
+	// the name of each cluster, kept in leader memory (see checkRecords).
 	recordMu     sync.Mutex
-	recordChecks map[string]time.Time
+	recordChecks map[string]recordCheck
 
 	// errMu guards errTimes: when the text of an ArgoCD failure was last
 	// written on each row, kept in leader memory (see steadyError).
@@ -183,7 +182,7 @@ func New(d Deps) *Manager {
 	if d.Config.ClusterConcurrency <= 0 {
 		d.Config.ClusterConcurrency = 10
 	}
-	return &Manager{d: d, breakers: map[string]*breaker{}, scans: map[string]time.Time{}, recordChecks: map[string]time.Time{}, errTimes: map[string]time.Time{},
+	return &Manager{d: d, breakers: map[string]*breaker{}, scans: map[string]time.Time{}, recordChecks: map[string]recordCheck{}, errTimes: map[string]time.Time{},
 		pushes: make(chan struct{}, maxAllPushes), lateAnswer: lateAnswer, stoppedAt: map[string]stop{}, deleted: map[string]offboardDeletes{}}
 }
 

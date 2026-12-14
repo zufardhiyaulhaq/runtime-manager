@@ -6,10 +6,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -154,13 +158,25 @@ func (m *Manager) refreshFailed(ctx context.Context, cl store.Cluster, msg strin
 	return cause
 }
 
-// checkRecords keeps the last_error about a record of someone else with the
-// name of cl in step with ArgoCD: such a record can come and go without a push.
-// It runs at most once per credential_refresh for each cluster. The time of the
-// last check is kept in leader memory, and only a check that could decide sets
-// it: after a list that failed, or a row that changed, the next pass tries
-// again. cl is the row as it was before list was first called. list gives every
-// cluster record of the ArgoCD instance, and logs its own error.
+// recordCheck is a check of checkRecords that could decide: its time, and the
+// record_servers of the cluster then.
+type recordCheck struct {
+	at      time.Time
+	servers []string
+}
+
+// checkRecords keeps the last_error about the ArgoCD records with the name of cl in
+// step with ArgoCD: one of someone else, which can come and go without a push, and
+// one of ours at a server that the cluster does not use. A move whose answer got
+// lost leaves the second kind, and so does a crash before the row was written.
+//
+// It runs at most once per credential_refresh for each cluster. But it runs in every
+// pass after record_servers changed, and while record_servers names a server that
+// the cluster does not use: ArgoCD can save the record of a failed move later. The
+// last check is kept in leader memory, and only a check that could decide sets it:
+// after a list that failed, or a row that changed, the next pass tries again. cl is
+// the row as it was before list was first called. list gives every cluster record of
+// the ArgoCD instance, and logs its own error.
 //
 // When the row changed since, a push or a move may have changed which records
 // are ours after list read them, so nothing is written. The record at the
@@ -170,16 +186,27 @@ func (m *Manager) checkRecords(ctx context.Context, list func() ([]api.Cluster, 
 	if clusterlogin.CheckOwner(cl) != nil {
 		return nil
 	}
-	at := m.d.Now()
+	at, own := m.d.Now(), clusterlogin.TrimServer(cl.Endpoint.Server)
 	m.recordMu.Lock()
 	last, seen := m.recordChecks[cl.Name]
 	m.recordMu.Unlock()
-	if seen && at.Sub(last) < m.d.Config.CredentialRefresh {
+	if seen && at.Sub(last.at) < m.d.Config.CredentialRefresh && slices.Equal(last.servers, cl.RecordServers) &&
+		!slices.ContainsFunc(cl.RecordServers, func(s string) bool { return s != own }) {
 		return nil
 	}
 	recs, err := list()
 	if err != nil {
 		return nil
+	}
+	others, ownThere := clusterlogin.OtherRecords(recs, cl.Name, own, cl.RecordServers)
+	if len(others) > 0 {
+		// A move that runs has 2 records for a moment. It ends in one transaction
+		// with the row, so look for it before the row is read. One that a crash left
+		// RUNNING is ended by endpoint, and then the next pass gets here.
+		op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, approval.KindUpdateEndpoint)
+		if err != nil || op != nil {
+			return err
+		}
 	}
 	now, err := m.d.Store.GetCluster(ctx, cl.Name)
 	if err != nil {
@@ -188,16 +215,18 @@ func (m *Manager) checkRecords(ctx context.Context, list func() ([]api.Cluster, 
 	if now.State != store.ClusterReady || now.RV != cl.RV || !slices.Equal(now.RecordServers, cl.RecordServers) {
 		return nil
 	}
-	ours := append(slices.Clone(now.RecordServers), clusterlogin.TrimServer(now.Endpoint.Server))
-	msg := clusterlogin.ForeignMessage(cl.Name, clusterlogin.Foreign(recs, cl.Name, ours))
+	_, rotates := m.d.Login.Strategies[cl.AuthStrategy].(adapter.TokenRotator)
+	msg := clusterlogin.JoinRecordMessages(
+		clusterlogin.OtherRecordsMessage(cl.Name, own, others, ownThere, rotates),
+		clusterlogin.ForeignMessage(cl.Name, clusterlogin.Foreign(recs, cl.Name, append(slices.Clone(now.RecordServers), own))))
 	// A rotation may have added its note after the same text.
-	if msg == "" || !strings.HasPrefix(now.LastError, msg) {
+	if msg == "" || !strings.HasPrefix(now.LastError, msg+"; "+clusterops.RotatedNote) {
 		if err := m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, store.RecordErrorPrefix, msg); err != nil {
 			return err
 		}
 	}
 	m.recordMu.Lock()
-	m.recordChecks[cl.Name] = at
+	m.recordChecks[cl.Name] = recordCheck{at, cl.RecordServers}
 	m.recordMu.Unlock()
 	return nil
 }

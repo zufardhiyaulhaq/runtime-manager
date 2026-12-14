@@ -164,6 +164,8 @@ func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Oper
 // Operation. When the ArgoCD instance has no token, or its url changed meanwhile,
 // it returns an error and the Operation stays RUNNING for the next pass. Any other
 // error means the Operation could not be read or ended.
+//
+// A change that had no approval is RUNNING here only after a crash. It ends FAILED.
 func (s *Service) RunEndpoint(ctx context.Context, op store.Operation) error {
 	release, err := s.Store.LockCluster(ctx, op.Cluster)
 	if err != nil {
@@ -187,6 +189,13 @@ func (s *Service) RunEndpoint(ctx context.Context, op store.Operation) error {
 	var prm endpointRequest
 	if err := json.Unmarshal(cur.Params, &prm); err != nil {
 		return failOp("the Operation params cannot be read: " + err.Error())
+	}
+	if prm.Request.To.Server == "" {
+		// A change with no approval has other params (see MoveEndpoint). Its call
+		// holds the cluster lock until it ends it, so that call is gone. Its login
+		// material is gone too, so nothing can finish it here.
+		return failOp("this change did not finish, because runtime-manager stopped or lost its database while it ran; " +
+			"it did not change the cluster in runtime-manager, but ArgoCD can have the new record: send the change again")
 	}
 	cl, err := s.Store.GetCluster(ctx, cur.Cluster)
 	if err != nil {

@@ -27,8 +27,9 @@ var (
 	ErrNotFound     = errors.New("argocd: not found")
 	ErrUnauthorized = errors.New("argocd: unauthorized")
 	// ErrUnavailable means there is no answer from ArgoCD that can be used:
-	// the network failed, something in front of ArgoCD answered, the answer
-	// was cut or is not JSON, or ArgoCD failed (ErrServer).
+	// the network failed, something in front of ArgoCD answered (a redirect,
+	// for example), the answer was cut or is not JSON, or ArgoCD failed
+	// (ErrServer).
 	ErrUnavailable = errors.New("argocd: unavailable")
 	// ErrServer means ArgoCD itself answered that it failed or is too busy: a
 	// 5xx or 429 with a gRPC code. It is an ErrUnavailable too.
@@ -116,13 +117,48 @@ type Client struct {
 	target *http.Client
 }
 
-// New returns a client.
+// New returns a client. It works with a copy of hc that has the redirect rule of
+// followRedirect.
 func New(inst adapter.ArgoCDInstance, hc *http.Client) *Client {
 	if hc == nil {
 		hc = http.DefaultClient
 	}
+	own := *hc
+	own.CheckRedirect = followRedirect
 	inst.URL = strings.TrimRight(inst.URL, "/")
-	return &Client{inst: inst, hc: hc, target: hc}
+	return &Client{inst: inst, hc: &own, target: &own}
+}
+
+// maxRedirects is how many redirects one call follows.
+const maxRedirects = 3
+
+// followRedirect follows a 307 or a 308 to the same host name, as argocd-server
+// sends from http to https: these keep the method and the body. After every other
+// redirect Go sends a GET in place of a POST or a DELETE, and its answer looks like
+// a success. Another host, or http after https, must not get the token. do makes an
+// error of a redirect that is not followed.
+func followRedirect(req *http.Request, via []*http.Request) error {
+	from, code := via[len(via)-1].URL, req.Response.StatusCode
+	if (code == http.StatusTemporaryRedirect || code == http.StatusPermanentRedirect) && len(via) <= maxRedirects &&
+		strings.EqualFold(req.URL.Hostname(), from.Hostname()) && (req.URL.Scheme == "https" || req.URL.Scheme == from.Scheme) {
+		return nil
+	}
+	return http.ErrUseLastResponse
+}
+
+// redirectError is the error for a redirect that was not followed. The address may
+// hold a secret in its user or query, and the path of a delete has the server of a
+// cluster (see callName), so it leaves these out.
+func redirectError(resp *http.Response) error {
+	to := "an address that it does not name"
+	if u, err := resp.Location(); err == nil && u.Host != "" {
+		path := u.EscapedPath()
+		if i := strings.Index(path, clustersPath+"/"); i >= 0 {
+			path = path[:i+len(clustersPath)]
+		}
+		to = u.Scheme + "://" + u.Host + path
+	}
+	return fmt.Errorf("%w: ArgoCD answered with a redirect to %s: set the url of the ArgoCD instance to the address that answers", ErrUnavailable, to)
 }
 
 // WithTargetTimeout returns a client that waits up to d for the calls in which
@@ -199,6 +235,9 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 		return fmt.Errorf("%w: %s: %v", kind, c.callName(method, path, q), err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return redirectError(resp)
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerMiB<<20+1))
 	if err != nil {
 		kind := ErrUnavailable
@@ -364,7 +403,16 @@ func (c *Client) CreateCluster(ctx context.Context, cl api.Cluster, upsert bool)
 	if errors.As(err, &ae) && ae.Status == http.StatusGatewayTimeout && ae.argoBody {
 		ae.kind = ErrTargetUnreachable
 	}
+	if err == nil && (out.Name != cl.Name || strings.TrimRight(out.Server, "/") != strings.TrimRight(cl.Server, "/")) {
+		err = wrongAnswer("cluster record " + cl.Name)
+	}
 	return out, err
+}
+
+// wrongAnswer is the error for a write whose answer is not about the object that
+// was sent. ArgoCD always answers with that object.
+func wrongAnswer(object string) error {
+	return fmt.Errorf("%w: the answer to the write of %s is not about it: something in front of ArgoCD answered", ErrUnavailable, object)
 }
 
 // DeleteClusterByServer removes the record at server. A delete by name would
@@ -381,6 +429,9 @@ func (c *Client) DeleteClusterByServer(ctx context.Context, server string) error
 func (c *Client) UpsertProject(ctx context.Context, p api.AppProject) (api.AppProject, error) {
 	var out api.AppProject
 	err := c.do(ctx, http.MethodPost, "/api/v1/projects", nil, map[string]any{"project": p, "upsert": true}, &out)
+	if err == nil && out.Metadata.Name != p.Metadata.Name {
+		err = wrongAnswer("project " + p.Metadata.Name)
+	}
 	return out, err
 }
 
@@ -412,6 +463,9 @@ func (c *Client) CreateApplication(ctx context.Context, a api.Application) (api.
 	var out api.Application
 	a.Status = api.ApplicationStatus{}
 	err := c.forTarget().do(ctx, http.MethodPost, "/api/v1/applications", nil, a, &out)
+	if err == nil && out.Metadata.Name != a.Metadata.Name {
+		err = wrongAnswer("Application " + a.Metadata.Name)
+	}
 	return out, err
 }
 
@@ -421,6 +475,9 @@ func (c *Client) UpsertApplication(ctx context.Context, a api.Application) (api.
 	var out api.Application
 	a.Status = api.ApplicationStatus{}
 	err := c.forTarget().do(ctx, http.MethodPost, "/api/v1/applications", url.Values{"upsert": {"true"}}, a, &out)
+	if err == nil && out.Metadata.Name != a.Metadata.Name {
+		err = wrongAnswer("Application " + a.Metadata.Name)
+	}
 	return out, err
 }
 

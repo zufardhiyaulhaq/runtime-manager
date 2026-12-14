@@ -31,6 +31,14 @@ A token without `clusters, get` does not get an error from the list call. ArgoCD
 
 A proxy or an ingress between runtime-manager and ArgoCD must pass `%2F` in paths unchanged: the delete of a cluster record has the server in its path, as `/api/v1/clusters/https%3A%2F%2F10.0.0.10%3A6443`. Some proxies refuse such a path or change it. Then a move keeps the old record, and an offboard shows the error and ends `FAILED` after `reconcile.operation_timeout`. Correct the proxy, or delete the record in ArgoCD by hand. Then send the call again.
 
+### Redirects
+
+The `url` of an ArgoCD instance must be the address that answers. runtime-manager follows a redirect only when it is a `307` or a `308` to the same host name, at most 3 in a row, and never from `https` to `http`. argocd-server itself sends such a `307` from `http` to `https`.
+
+Every other redirect is an error, for example a `301` from a load balancer or a `302` to a login page: `ArgoCD answered with a redirect to https://argocd.example.com/api/version: set the url of the ArgoCD instance to the address that answers`. After a `301` or a `302`, a create would arrive as a read, and ArgoCD would save nothing. Another host must not get the token.
+
+To correct it, send `PATCH /v1/argocd-instances/<i>` with the new `url`, and set the token again.
+
 ## Set or change the token
 
 `PUT /v1/argocd-instances/<i>/credentials` stores the token of an instance. runtime-manager first tests it with a call to ArgoCD. When the instance has clusters that are `READY` or `OFFBOARDING`, it also looks for their records in ArgoCD. The token must see at least one of them, with the same name and server. This proves that the url is the one of the right ArgoCD. In another ArgoCD every addon looks uninstalled.
