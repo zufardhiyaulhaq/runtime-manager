@@ -18,7 +18,14 @@ When the state of an instance is **Unknown**, its health shows as **Unknown** to
 
 - **Versions** are in semver order, the newest first. Versions that are not semver come last. A new install starts on the default version, or on the newest release when there is no default.
 - **An instance stays on its version.** When its version takes no changes any more (deprecated, blocked or missing), the page starts on the default version. Without a default version nothing is picked, and you pick one. The button names every move, for example **Update to v1.15.0** or **Downgrade to v1.13.0**, and a note shows both versions.
-- **The state, the health, the last error and the warnings** of an instance are read again every 10 seconds. The form is not touched. When somebody else changes the instance, a note says so and **Update** is off. **Reload** gets the new values and version. What you typed stays on top of them.
+- **The state, the health, the last error and the warnings** of an instance are read again every 10 seconds. The form is not touched. When somebody else changes the instance, a note says so and **Update** is off until you press **Reload**. What you typed stays. Only when the name has another addon now, the form starts again, and the note says this before you press.
+- **After a reload** the page lists what changed on the server: the values by name, and the version. When your changes do not touch the same values, they are on top of the new ones, and you can go on. In these cases you must choose first, with **Keep my changes** or **Discard draft**:
+  - You and somebody else changed the same value. A list counts as one value. The page shows both values, but not for a password field.
+  - You picked a version, and somebody else moved the instance to another one.
+  - Somebody uninstalled the instance. The button is then **Install again**.
+  - You typed text in the YAML box. The text stays as it is, and **Update** sends exactly the values in it.
+
+  A draft that the page restores later works in the same way.
 - **A version with a required value that has no default** opens with the missing field marked. **Install** and **Update** are off until a **Preview** of the same values is valid.
 
 ## Roles

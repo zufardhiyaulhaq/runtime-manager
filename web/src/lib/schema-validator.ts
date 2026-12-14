@@ -138,15 +138,56 @@ export function schemaErrors(schema: object, values: Values): ErrorSchema<Values
   }
 }
 
-function resolves(root: unknown, ref: string): boolean {
+// hasMissing is true when a required value is not there.
+export function hasMissing(schema: object, values: Values): boolean {
+  try {
+    return check(schema, values).some((i) => i.keyword === 'required')
+  } catch {
+    return false
+  }
+}
+
+// isMasked is true when the form shows the value at path, or a part of it, as a
+// password. Where the schema leaves a choice, one masked choice is enough.
+export function isMasked(schema: unknown, path: string[]): boolean {
+  const visit = (node: unknown, rest: string[], seen: Set<unknown>): boolean => {
+    if (!isMap(node) || seen.has(node)) return false
+    if (node.format === 'password') return true
+    const next = new Set(seen).add(node)
+    const here = ['allOf', 'anyOf', 'oneOf'].flatMap((k) => (Array.isArray(node[k]) ? node[k] : []))
+    here.push(node.if, node.then, node.else)
+    if (typeof node.$ref === 'string' && node.$ref.startsWith('#')) {
+      here.push(nodeAt(schema, node.$ref))
+    }
+    if (here.some((n) => visit(n, rest, next))) return true
+    const named = isMap(node.properties) ? node.properties : {}
+    const others = [
+      ...Object.values(isMap(node.patternProperties) ? node.patternProperties : {}),
+      node.additionalProperties,
+    ]
+    const [key, ...deeper] = rest
+    if (key !== undefined) {
+      const own = Object.hasOwn(named, key) ? [named[key]] : []
+      return [...own, ...others].some((n) => visit(n, deeper, new Set()))
+    }
+    const items = [node.items, node.prefixItems, node.additionalItems].flat()
+    return [...Object.values(named), ...others, ...items].some((n) => visit(n, [], next))
+  }
+  return visit(schema, path, new Set())
+}
+
+function nodeAt(root: unknown, ref: string): unknown {
   let node: unknown = root
   for (const part of pathOf(ref)) {
     if (Array.isArray(node)) node = node[Number(part)]
     else if (isMap(node)) node = node[part]
-    else return false
-    if (node === undefined) return false
+    else return undefined
   }
-  return true
+  return node
+}
+
+function resolves(root: unknown, ref: string): boolean {
+  return nodeAt(root, ref) !== undefined
 }
 
 function localRefs(node: unknown, out: string[] = []): string[] {

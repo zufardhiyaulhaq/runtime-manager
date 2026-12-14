@@ -124,9 +124,10 @@ const (
 	namespacesTargetNamespace = "default"
 )
 
-// check runs every write rule and builds the result. It writes nothing.
-func (s *Service) check(ctx context.Context, p adapter.Principal, clusterName, name string, req PutRequest) (*plan, error) {
-	pl, err := s.rules(ctx, clusterName, name, req)
+// check runs every write rule but the ones that opts skips, and builds the
+// result. It writes nothing.
+func (s *Service) check(ctx context.Context, p adapter.Principal, clusterName, name string, req PutRequest, opts ruleOptions) (*plan, error) {
+	pl, err := s.writeRules(ctx, clusterName, name, req, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +401,7 @@ func clusterReady(tx *store.Tx, cluster string) error {
 // gated write changes no row: inst is the current row (zero when there is
 // none), created is false and op is WAITING_APPROVAL.
 func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name string, req PutRequest, ifMatch *int64, opts PutOptions) (inst store.Instance, op *store.Operation, created bool, err error) {
-	pl, err := s.check(ctx, p, cluster, name, req)
+	pl, err := s.check(ctx, p, cluster, name, req, ruleOptions{})
 	if err != nil {
 		return inst, nil, false, err
 	}
@@ -583,11 +584,8 @@ func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, g
 
 // Preview runs the rules for req and writes nothing.
 func (s *Service) Preview(ctx context.Context, p adapter.Principal, cluster, name string, req PutRequest, opts PreviewOptions) (Preview, error) {
-	pl, err := s.writeRules(ctx, cluster, name, req, ruleOptions{allowInvalid: opts.AllowInvalid})
+	pl, err := s.check(ctx, p, cluster, name, req, ruleOptions{allowInvalid: opts.AllowInvalid})
 	if err != nil {
-		return Preview{}, err
-	}
-	if err := s.authorize(p, pl); err != nil {
 		return Preview{}, err
 	}
 	secrets := pl.version.RequiresSecrets

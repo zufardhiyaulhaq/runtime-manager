@@ -1101,7 +1101,7 @@ describe('The state of the instance', () => {
     const row = live()
     const user = userEvent.setup()
     await setReplicas(user, '7')
-    row.instance = { ...instance, values: { replicas: 2 } }
+    row.instance = { ...instance, values: { replicas: 1, debug: true } }
     row.rv = 6
     await user.click(screen.getByRole('button', { name: 'Update' }))
     expect(await screen.findByText('Someone else changed this. Reload.')).toBeInTheDocument()
@@ -1132,21 +1132,348 @@ describe('The state of the instance', () => {
     expect(screen.getByRole('radio', { name: /^1\.1\.0/ })).toBeChecked()
   })
 
-  it('keeps the text of the YAML box on a reload, and asks', async () => {
+  // change saves another row on the server, waits for the poll and reloads.
+  async function change(
+    user: ReturnType<typeof userEvent.setup>,
+    row: ReturnType<typeof live>,
+    next: Record<string, unknown>,
+  ) {
+    row.instance = { ...instance, ...next }
+    row.rv++
+    await nextPoll()
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+  }
+  const conflict = async () =>
+    (await screen.findByText(/^This instance changed since you started/)).closest<HTMLElement>(
+      '[role="alert"]',
+    )!
+  const HOSTS = {
+    type: 'object',
+    properties: {
+      replicas: { type: 'integer', title: 'Replicas' },
+      hosts: { type: 'array', title: 'Hosts', items: { type: 'string' } },
+      key: { type: 'string', title: 'Key', format: 'password' },
+    },
+  }
+
+  it('asks when somebody else changed the same list', async () => {
     const user = clock()
-    show(['operator'], route, { versions: [version('1.1.0', 'default', {})] })
+    const { puts } = show(['operator'], route, { versions: [version('1.1.0', 'default', HOSTS)] })
+    const row = live()
+    row.instance = { ...instance, values: { hosts: ['a', 'b'] } }
+    await user.type(await screen.findByDisplayValue('a'), '2')
+    await change(user, row, { values: { hosts: ['a', 'b', 'c-by-other'] } })
+
+    const note = await conflict()
+    expect(note).toHaveTextContent('This instance changed since you started editing')
+    expect(note).toHaveTextContent(
+      'hosts: yours is ["a2","b"], the other one is ["a","b","c-by-other"]',
+    )
+    const update = screen.getByRole('button', { name: 'Update' })
+    expect(update).toBeDisabled()
+    expect(update).toHaveAttribute('aria-describedby', note.id)
+    expect(screen.getByDisplayValue('a2')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Keep my changes' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Values' })).toHaveFocus()
+    await user.click(update)
+    await screen.findByText('operation op-9')
+    expect(puts[0]?.body.values).toEqual({ hosts: ['a2', 'b'] })
+  })
+
+  it('asks when somebody else changed the same field, and can take the other value', async () => {
+    const user = clock()
+    show(['operator'], route)
+    const row = live()
+    await setReplicas(user, '7')
+    await change(user, row, { values: { replicas: 4, debug: true } })
+    const note = await conflict()
+    expect(note).toHaveTextContent('replicas: yours is 7, the other one is 4')
+    // debug is in the list of changes, and it is no conflict.
+    expect(note).toHaveTextContent('debug')
+    expect(note).not.toHaveTextContent('debug: yours')
+    expect(screen.getByLabelText('Replicas')).toHaveValue(7)
+    expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(4))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled()
+  })
+
+  it('does not ask when both made the same change', async () => {
+    const user = clock()
+    show(['operator'], route)
+    const row = live()
+    await setReplicas(user, '7')
+    await change(user, row, { values: { replicas: 7 } })
+    expect(await screen.findByText(/^The page shows the instance as it is now/)).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('asks after a change of a value that is inside the one of the user', async () => {
+    const user = clock()
+    show(['operator'], route)
+    const row = live()
+    row.instance = { ...instance, values: { image: { tag: 'v5' } } }
+    await user.type(await screen.findByLabelText('Tag'), '-mine')
+    // Somebody else took the whole image out, so the one of the catalog is back.
+    await change(user, row, { values: {} })
+    expect(await conflict()).toHaveTextContent(
+      'image: yours is {"tag":"v5-mine"}, the other one is {"tag":"v1"}',
+    )
+  })
+
+  it('asks when the free-form text has the same value', async () => {
+    const user = clock()
+    show(['admin'], route)
+    const row = live()
+    await screen.findByLabelText('Replicas')
+    await user.click(screen.getByLabelText('Free-form values (YAML)'))
+    await user.paste('replicas: 9 # mine\n')
+    await change(user, row, { values: { replicas: 4 } })
+    expect(await conflict()).toHaveTextContent('replicas: yours is 9, the other one is 4')
+    expect(screen.getByLabelText('Free-form values (YAML)')).toHaveValue('replicas: 9 # mine\n')
+  })
+
+  it('does not show the value of a field that the form hides', async () => {
+    const user = clock()
+    show(['operator'], route, { versions: [version('1.1.0', 'default', HOSTS)] })
+    const row = live()
+    row.instance = { ...instance, values: { key: 'old' } }
+    const key = await screen.findByLabelText('Key')
+    expect(key).toHaveAttribute('type', 'password')
+    await user.type(key, '-mine')
+    await change(user, row, { values: { key: 'the-other-one' } })
+    const note = await conflict()
+    expect(note).toHaveTextContent('key: the values are different')
+    expect(note).not.toHaveTextContent('the-other-one')
+    expect(note).not.toHaveTextContent('old-mine')
+  })
+
+  it('asks when the user picked a version and somebody else moved it', async () => {
+    const user = clock()
+    show(['operator'], route, {
+      versions: [...VERSIONS, version('1.3.0', 'available')],
+    })
+    const row = live()
+    await user.click(await screen.findByRole('radio', { name: /^1\.2\.0/ }))
+    await change(user, row, { version: '1.3.0' })
+    const note = await conflict()
+    expect(note).toHaveTextContent('You picked version 1.2.0, and the instance has 1.3.0 now.')
+    expect(screen.getByRole('button', { name: 'Downgrade to 1.2.0' })).toBeDisabled()
+  })
+
+  it('asks before it installs an uninstalled instance again', async () => {
+    const user = clock()
+    const { puts } = show(['operator'], route)
+    const row = live()
+    await screen.findByLabelText('Replicas')
+    await change(user, row, { desired: false, state: 'DISABLED', health: '' })
+    const note = await conflict()
+    expect(note).toHaveTextContent('Somebody uninstalled this instance')
+    expect(screen.queryByRole('button', { name: /Update/ })).not.toBeInTheDocument()
+    const again = screen.getByRole('button', { name: 'Install again' })
+    expect(again).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Keep my changes' }))
+    expect(again).toBeEnabled()
+    await user.click(again)
+    await screen.findByText('operation op-9')
+    expect(puts[0]?.ifMatch).toBe('"6"')
+  })
+
+  it('lists what changed when nothing is in conflict, and puts the focus there', async () => {
+    const user = clock()
+    show(['operator'], route)
+    const row = live()
+    await setReplicas(user, '7')
+    row.instance = { ...instance, version: '1.2.0', values: { replicas: 1, image: { tag: 'v9' } } }
+    row.rv = 6
+    await nextPoll()
+    const reload = await screen.findByRole('button', { name: 'Reload' })
+    const before = screen.getByRole('button', { name: 'Update' })
+    expect(before.getAttribute('aria-describedby')).toBe(reload.closest('[role="status"]')!.id)
+    await user.click(reload)
+    const note = (await screen.findByText(/^The page shows the instance as it is now/)).closest(
+      '[role="status"]',
+    )!
+    expect(note).toHaveTextContent('Version: from 1.1.0 to 1.2.0')
+    expect(within(note as HTMLElement).getByText('image.tag')).toBeInTheDocument()
+    expect(note).not.toHaveTextContent('replicas')
+    expect(note).toHaveFocus()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Replicas')).toHaveValue(7)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled())
+  })
+
+  const TYPED = 'replicas: 7 # mine\nimage: [half'
+  const boxed = (schema: unknown) => [
+    version('1.1.0', 'default', {}),
+    version('1.2.0', 'available', schema),
+  ]
+  it.each([
+    ['no schema', {}],
+    ['a form', schema],
+  ])('keeps the text in the YAML box when the new version has %s', async (_, next) => {
+    const user = clock()
+    const { puts } = show(['operator'], route, { versions: boxed(next) })
     const row = live()
     await waitFor(() => expect(screen.getByLabelText('Values (YAML)')).toBeEnabled())
+    await user.clear(screen.getByLabelText('Values (YAML)'))
+    await user.paste(TYPED)
+    await change(user, row, { version: '1.2.0', values: { replicas: 2 } })
+    const note = await conflict()
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    expect(screen.getByLabelText('Values (YAML)')).toHaveValue(TYPED)
+    expect(screen.getByRole('radio', { name: /^1\.2\.0/ })).toBeChecked()
+    expect(note).toHaveTextContent('Version: from 1.1.0 to 1.2.0')
+    expect(note).toHaveTextContent('replicas')
+    expect(note).toHaveTextContent(
+      'The text in the box did not change. Update sends the values in it for version 1.2.0.',
+    )
+
+    // Text that cannot be read cannot be compared, so no old value is shown.
+    expect(note).toHaveTextContent('The page compares your text when its YAML is correct.')
+    expect(note).not.toHaveTextContent('yours is')
     const box = screen.getByLabelText('Values (YAML)')
     await user.clear(box)
     await user.paste('replicas: 7 # mine\n')
-    row.instance = { ...instance, values: { replicas: 2 } }
+    expect(note).toHaveTextContent('replicas: yours is 7, the other one is 2')
+    await user.click(screen.getByRole('button', { name: 'Keep my changes' }))
+    expect(screen.getByLabelText('Values (YAML)')).toHaveValue('replicas: 7 # mine\n')
+    // The box has no image and no debug: the values are exactly the ones in it.
+    expect(screen.getByText('This removes 2 keys: image, debug')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await screen.findByText('operation op-9')
+    expect(puts[0]?.body).toMatchObject({
+      version: '1.2.0',
+      values: { replicas: 7, image: null, debug: null },
+    })
+  })
+
+  it('asks about the text in the YAML box when only the version moved', async () => {
+    const user = clock()
+    show(['operator'], route, { versions: boxed({}) })
+    const row = live()
+    await waitFor(() => expect(screen.getByLabelText('Values (YAML)')).toBeEnabled())
+    await user.clear(screen.getByLabelText('Values (YAML)'))
+    await user.paste('replicas: 1\n')
+    await change(user, row, { version: '1.2.0' })
+    expect(await conflict()).toHaveTextContent('for version 1.2.0')
+    expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled()
+  })
+
+  it('shows the form of the new version when the user throws the text away', async () => {
+    const user = clock()
+    show(['operator'], route, { versions: boxed(schema) })
+    const row = live()
+    await waitFor(() => expect(screen.getByLabelText('Values (YAML)')).toBeEnabled())
+    await user.clear(screen.getByLabelText('Values (YAML)'))
+    await user.paste('replicas: 7\n')
+    await change(user, row, { version: '1.2.0', values: { replicas: 2 } })
+    await user.click(await screen.findByRole('button', { name: 'Keep my changes' }))
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    expect(await screen.findByLabelText('Replicas')).toHaveValue(2)
+    expect(screen.queryByLabelText('Values (YAML)')).not.toBeInTheDocument()
+  })
+
+  it('merges a restored draft too, and lists what changed', async () => {
+    const user = clock()
+    const first = show(['operator'], route)
+    const row = live()
+    await setReplicas(user, '7')
+    await waitFor(() =>
+      expect(sessionStorage.getItem(`rm-draft:${route}`)).toContain('"replicas":7'),
+    )
+    first.unmount()
+
+    show(['operator'], route)
+    const now = live()
+    now.instance = { ...row.instance, values: { replicas: 1, debug: true } }
+    now.rv = 6
+    const note = await screen.findByText(/^The page shows the instance as it is now/)
+    expect(note.closest('[role="status"]')).toHaveTextContent('debug')
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(7))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    // The next change is in conflict with the draft.
+    await change(user, now, { values: { replicas: 3, debug: true } })
+    expect(await conflict()).toHaveTextContent('replicas: yours is 7, the other one is 3')
+  })
+
+  it('asks for a restored draft that is in conflict', async () => {
+    const user = clock()
+    const first = show(['operator'], route)
+    live()
+    await setReplicas(user, '7')
+    await waitFor(() =>
+      expect(sessionStorage.getItem(`rm-draft:${route}`)).toContain('"replicas":7'),
+    )
+    first.unmount()
+    show(['operator'], route)
+    const now = live()
+    now.instance = { ...instance, values: { replicas: 4 } }
+    now.rv = 6
+    expect(await conflict()).toHaveTextContent('replicas: yours is 7, the other one is 4')
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(7))
+    expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled()
+  })
+
+  it('counts the free-form text of a restored draft, before the addon is read', async () => {
+    const copy = { values: { replicas: 1 }, version: '1.1.0', namespace: 'podinfo', desired: true }
+    sessionStorage.setItem(
+      `rm-draft:${route}`,
+      JSON.stringify({
+        addon: 'podinfo',
+        version: '1.1.0',
+        name: null,
+        diff: { replicas: 1 },
+        freeform: 'replicas: 9',
+        etag: '"4"',
+        seen: copy,
+        pin: { etag: '"4"', copy },
+      }),
+    )
+    show(['operator'], route, { instance: { ...instance, values: { replicas: 4 } } })
+    server.use(http.get('/v1/addons/:a', () => HttpResponse.json(addon('podinfo', true))))
+    expect(await conflict()).toHaveTextContent('replicas')
+  })
+
+  it('asks when the other change went back to the default of a new version', async () => {
+    const user = clock()
+    show(['operator'], route)
+    const row = live()
+    row.instance = { ...instance, values: { replicas: 5 } }
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(5))
+    // 1 is the default of 1.1.0, and 2 is the one of 1.2.0.
+    await setReplicas(user, '1')
+    await change(user, row, { version: '1.2.0', values: {} })
+    await conflict()
+    await waitFor(async () =>
+      expect(await conflict()).toHaveTextContent('replicas: yours is 1, the other one is 2'),
+    )
+  })
+
+  it('starts again when the name has another addon now, and says so first', async () => {
+    const user = clock()
+    const { puts } = show(['operator'], route)
+    const row = live()
+    await setReplicas(user, '7')
+    row.instance = { ...instance, addon: 'demo', values: { replicas: 2 } }
     row.rv = 6
     await nextPoll()
-    await user.click(await screen.findByRole('button', { name: 'Reload' }))
-    expect(await screen.findByText(/This instance changed since you started/)).toBeInTheDocument()
-    expect(screen.getByLabelText('Values (YAML)')).toHaveValue('replicas: 7 # mine\n')
-    expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled()
+    const reload = await screen.findByRole('button', { name: 'Reload' })
+    const note = reload.closest('[role="status"]')
+    expect(note).toHaveTextContent(
+      'It has the addon demo now, so Reload throws away what you typed.',
+    )
+    expect(note).not.toHaveTextContent('What you typed stays')
+    await user.click(reload)
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(2))
+    expect(screen.getByRole('heading', { name: 'Values' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await screen.findByText('operation op-9')
+    expect(puts[0]?.body).toMatchObject({ addon: 'demo', values: { replicas: 2 } })
   })
 
   it('shows a viewer the note and the new values, with no write button', async () => {
@@ -1365,6 +1692,7 @@ describe('A schema with a required key and no default', () => {
       screen.getByText(MARK).parentElement!.id,
     )
     expect(screen.getByText(/missing property 'clusterID'/)).toBeInTheDocument()
+    expect(screen.getByText(/^Some values are missing/)).toBeInTheDocument()
     const install = screen.getByRole('button', { name: 'Install' })
     expect(install).toBeDisabled()
 
@@ -1376,6 +1704,11 @@ describe('A schema with a required key and no default', () => {
     await user.type(field, 'abc')
     expect(screen.queryByText(MARK)).not.toBeInTheDocument()
     expect(install).toBeDisabled()
+    // The field has a value, so nothing says that it is missing.
+    const why = screen.getByText(/^This version needs values from you/)
+    expect(install).toHaveAttribute('aria-describedby', why.closest('[role="status"]')!.id)
+    expect(screen.queryByText(/^Some values are missing/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/before yours/)).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     await waitFor(() => expect(install).toBeEnabled())
     expect(s.calls.allowed).toEqual([true, false, false])
@@ -1414,6 +1747,8 @@ describe('A schema with a required key and no default', () => {
     expect(screen.queryByText(MARK)).not.toBeInTheDocument()
     await setReplicas(user, '3')
     expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled()
+    expect(screen.getByText(/^This version needs values from you/)).toBeInTheDocument()
+    expect(screen.queryByText(/missing/)).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: 'Update' }))
