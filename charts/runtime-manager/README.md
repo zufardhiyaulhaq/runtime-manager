@@ -12,20 +12,26 @@ The chart runs the runtime-manager API, UI and reconciler. PostgreSQL is not par
 
    ```console
    kubectl create namespace runtime-manager
-   # The password comes from a prompt and the Secret from a file, so neither
-   # is in your shell history. The file holds the DB key: keep it safe, not in git.
    printf 'Database password: '; IFS= read -rs DB_PASSWORD; echo
-   # jq percent-encodes the characters that are special in a URL.
+   ```
+
+   Type the password at the prompt. Then run the next block. It percent-encodes the password for the URL and creates the Secret from a file. The file holds the DB key: keep it safe, not in git.
+
+   ```console
    DB_PASSWORD_URL=$(DB_PASSWORD="$DB_PASSWORD" jq -rn 'env.DB_PASSWORD|@uri')
+   if [ -n "$DB_PASSWORD_URL" ]; then
    touch runtime-manager.env && chmod 600 runtime-manager.env
    cat > runtime-manager.env <<EOF
    DATABASE_URL=postgres://runtime-manager:${DB_PASSWORD_URL}@postgres.example.com:5432/runtime-manager?sslmode=require
    RUNTIME_MANAGER_DB_KEY=$(openssl rand -base64 32)
    RM_ADMIN_TOKEN=$(openssl rand -hex 32)
    EOF
-   unset DB_PASSWORD DB_PASSWORD_URL
    kubectl -n runtime-manager create secret generic runtime-manager-env \
      --from-env-file=runtime-manager.env
+   else
+   echo 'No Secret was created: the password is empty, or jq is not installed.'
+   fi
+   unset DB_PASSWORD DB_PASSWORD_URL
    ```
 
    Add a key for every other env var your config names (`*_env`).

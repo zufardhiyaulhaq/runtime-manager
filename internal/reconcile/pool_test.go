@@ -101,7 +101,11 @@ func TestPassWorksOnClustersInParallel(t *testing.T) {
 
 	e.deps.Config.ClusterConcurrency = 1
 	one := reconcile.New(e.deps)
-	e.argo.Gather(2, 100*time.Millisecond) // the first call stays a while alone
+	e.pass(one) // its first pass also scans for orphans, with calls one by one
+	// The first call stays alone for half a second. A second one has that time to
+	// come, and the delay makes the later ones overlap too.
+	e.argo.Delay(5 * time.Millisecond)
+	e.argo.Gather(2, 500*time.Millisecond)
 	e.pass(one)
 	if _, most := e.argo.Total(); most != 1 {
 		t.Errorf("concurrency 1: %d calls at the same time, want 1", most)

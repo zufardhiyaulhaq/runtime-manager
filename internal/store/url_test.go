@@ -2,7 +2,12 @@ package store_test
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +45,9 @@ func TestOpenBadURL(t *testing.T) {
 		"digits, hash":             "postgres://rm:4242#canary" + rest,
 		"digits, question mark":    "postgres://rm:4242?canary" + rest,
 		"digits, question mark, =": "postgres://rm:4242?canary=x&y" + rest,
+		"at, question mark, =":     "postgres://rm:x@canary?a=canary" + rest,
+		"at, question mark, hash":  "postgres://rm:x@canary?a#canary" + rest,
+		"at, hash":                 "postgres://rm:x@canary#canary" + rest,
 		"at, slash":                "postgres://rm:x@canary/canary" + rest,
 		"at, question mark":        "postgres://rm:x@canary?canary" + rest,
 		// The other form that pgx takes.
@@ -101,4 +109,70 @@ func TestConnectErrorHasNoPassword(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Open takes every URL that has a meaning for pgx and the database, also when a
+// raw @ or / looks strange. A service that worked must start after an upgrade.
+func TestOpenValidURL(t *testing.T) {
+	t.Parallel()
+	dir := tlsFiles(t) // has an @ in its path
+	for name, tc := range map[string]struct{ url, user, password, database string }{
+		"password as parameter":   {"postgres://h/db?user=rm&password=p@ss/word", "rm", "p@ss/word", "db"},
+		"passfile":                {"postgres://rm:pw@h/db?passfile=/home/a@b/.pgpass", "rm", "pw", "db"},
+		"TLS files":               {"postgres://rm:pw@h/db?sslmode=verify-full&sslrootcert=" + dir + "/ca.pem&sslcert=" + dir + "/ca.pem&sslkey=" + dir + "/key.pem", "rm", "pw", "db"},
+		"application_name":        {"postgres://rm:pw@h/db?application_name=a@b/c", "rm", "pw", "db"},
+		"database with at":        {"postgres://rm:pw@h/db@x", "rm", "pw", "db@x"},
+		"and a parameter":         {"postgres://rm:pw@h/db@x?sslrootcert=" + dir + "/ca.pem", "rm", "pw", "db@x"},
+		"database with at, slash": {"postgres://rm:pw@h/a@b/c", "rm", "pw", "a@b/c"},
+		"database, no login":      {"postgres://h:5432/db@x?user=rm&password=pw", "rm", "pw", "db@x"},
+		"encoded names":           {"postgres://r%40m:p%2Fw%40@h/d%40b%2Fx", "r@m", "p/w@", "d@b/x"},
+		"user of a tenant":        {"postgres://rm@tenant:pw@h/db", "rm@tenant", "pw", "db"},
+		"socket":                  {"postgres://rm:pw@/db?host=/var/run/postgresql", "rm", "pw", "db"},
+		"socket with at":          {"postgres:///db?host=/run/a@b/pg&user=rm&password=pw", "rm", "pw", "db"},
+		"2 hosts":                 {"postgres://rm:pw@h1:5432,h2:5433/db?target_session_attrs=read-write", "rm", "pw", "db"},
+		"IPv6":                    {"postgres://rm:pw@[::1]:5432/db", "rm", "pw", "db"},
+		"options":                 {"postgres://rm:pw@h/db?options=-c%20search_path%3Da@b/c", "rm", "pw", "db"},
+		"options, raw":            {"postgres://rm:pw@h/db?options=project%3Da@b/c", "rm", "pw", "db"},
+		"search_path":             {"postgres://rm:pw@h/db?search_path=a@b/c", "rm", "pw", "db"},
+		"dotted setting":          {"postgres://rm:pw@h/db?app.owner=a@b/c", "rm", "pw", "db"},
+		"pool settings":           {"postgres://rm:pw@h/db?pool_max_conns=7&pool_min_conns=1&pool_max_conn_lifetime=1h", "rm", "pw", "db"},
+		"keyword form":            {"host=h user=rm password='p@s/w d' dbname=d@b/x application_name=a@b/c", "rm", "p@s/w d", "d@b/x"},
+		"keyword form, scheme":    {"host=h user=rm password=postgres://a/b@c/d dbname=db", "rm", "postgres://a/b@c/d", "db"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, err := store.Open(ctx, tc.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := s.ConnConfig()
+			s.Close()
+			if c.User != tc.user || c.Password != tc.password || c.Database != tc.database {
+				t.Errorf("user %q, password %q, database %q; want %q, %q, %q", c.User, c.Password, c.Database, tc.user, tc.password, tc.database)
+			}
+		})
+	}
+}
+
+// tlsFiles writes ca.pem (a certificate) and key.pem into a directory a@b.
+func tlsFiles(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewTLSServer(nil)
+	defer srv.Close()
+	key, err := x509.MarshalPKCS8PrivateKey(srv.TLS.Certificates[0].PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "a@b")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string]*pem.Block{
+		"ca.pem":  {Type: "CERTIFICATE", Bytes: srv.Certificate().Raw},
+		"key.pem": {Type: "PRIVATE KEY", Bytes: key},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), pem.EncodeToMemory(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }

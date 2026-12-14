@@ -43,7 +43,8 @@ A private build can add its own gate with `server.WithApprovalGate`. A gate with
 
 ### What your approval service must do
 
-- **Answer with the same `ref` for the same `operation_id`.** runtime-manager sends a request again when it got no ref: the call took too long, the answer got lost, or runtime-manager stopped. 2 replicas can also send it at the same time. Open one ticket for each `operation_id`, and answer a repeated request with the ref of that ticket, also when it is already decided. runtime-manager keeps the first ref that it stored. A second ticket has no effect: its callback gets `401`, and the change still waits.
+- **Answer with the same `ref` for the same `operation_id`.** runtime-manager sends a request again when it got no ref: the call took too long, the answer got lost, or runtime-manager stopped. 2 replicas can also send it at the same time. Open one ticket for each `operation_id`, and answer a repeated request with the ref of that ticket, also when it is already decided. The link from the `operation_id` to the ref must survive a restart of your service, and all its replicas must share it. runtime-manager keeps the first ref that it stored. A second ticket has no effect: its callback gets `401`, and the change still waits.
+- **Go on answering Status for a decided ticket.** runtime-manager can read the decision much later, for example when your callback did not arrive.
 - **Answer within 10 seconds.** A call that takes longer is ended. When a person or a slow system must work on the request, answer with the ref first.
 
 A client that stops waiting does not stop the request to the gate: runtime-manager still waits for the ref and stores it.
@@ -52,7 +53,9 @@ A client that stops waiting does not stop the request to the gate: runtime-manag
 
 The change waits. Nothing runs without a decision, and runtime-manager asks again at the next `poll_interval`.
 
-In each poll, every gate is asked on its own, so a gate that hangs does not hold up the decisions of another gate. After the first call that takes longer than 10 seconds, or after 1 minute of calls, the gate gets no new call in this poll. The next poll goes on with the change after that one. So with many waiting changes, a slow gate needs more than one poll to answer for all of them. Callbacks work at any time.
+In each poll, every gate is asked on its own, so a gate that hangs does not hold up the decisions of another gate in that poll. After the first call that takes longer than 10 seconds, or after 1 minute of calls, the gate gets no new call in this poll. The next poll goes on with the change after that one. So with many waiting changes, a slow gate needs more than one poll to answer for all of them. The next poll starts when all gates have ended this one, so a slow gate can delay it by up to about 70 seconds.
+
+A callback does not wait for a poll. But it works only after runtime-manager stored the ref. One that comes before that gets `401`, and runtime-manager then reads the decision with Status in a later poll.
 
 ## A change that waits
 

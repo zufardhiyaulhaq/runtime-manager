@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,31 +62,39 @@ func OpenInSchema(ctx context.Context, url, schema string) (*Store, error) {
 // waits for a write to ArgoCD, and the API needs the others.
 const minPoolSize = 20
 
+// hostInside finds the rest of a login and a host, such as x@db.example.com/ or
+// x@db:5432/, in a part of a URL that comes after the host.
+var hostInside = regexp.MustCompile(`@[^/@]*[.:][^/@]*/`)
+
+// textParams are the parameters whose value can be any text. So can one with a dot
+// in its name. A part of a password makes a parameter that PostgreSQL does not know.
+var textParams = []string{"application_name", "options", "search_path", "role", "session_authorization"}
+
 // cutInPassword reports a URL that parses, but that a special character in the
-// password cut in the wrong place. In postgres://u:12/x@host/db the port is 12 and
-// the database is x@host/db, and the error of every connection would show that
-// name. The sign of it is an @ after the host: in the path, or in a parameter with
-// a / after it. params are the parameters that pgx sends to the server. Their
-// names have none of the characters below.
+// password cut in the wrong place. In postgres://u:12/x@db.example.com/rm the port
+// is 12 and the database is x@db.example.com/rm, and the error of every connection
+// would show that name. params are the parameters that pgx sends to the server.
+//
+// It must not refuse a URL that works. So it does not look at the parameters that
+// pgx uses itself (password, passfile, host, the TLS files), and a database name
+// may have an @. It misses a cut password when the host has no dot and no port.
 func cutInPassword(url string, params map[string]string) bool {
-	for name := range params {
+	for name, value := range params {
 		if strings.ContainsAny(name, " \t\r\n@/?#:%") {
+			return true
+		}
+		if !strings.Contains(name, ".") && !slices.Contains(textParams, name) && hostInside.MatchString(value) {
 			return true
 		}
 	}
 	scheme, rest, _ := strings.Cut(url, "://")
-	if i := strings.IndexAny(rest, "/?#"); i >= 0 && (scheme == "postgres" || scheme == "postgresql") {
-		path, query, _ := strings.Cut(rest[i:], "?")
-		if strings.Contains(path, "@") {
-			return true
-		}
-		for part := range strings.SplitSeq(query, "&") {
-			if _, after, ok := strings.Cut(part, "@"); ok && strings.Contains(after, "/") {
-				return true
-			}
-		}
+	i := strings.IndexAny(rest, "/?#")
+	if i < 0 || scheme != "postgres" && scheme != "postgresql" {
+		return false
 	}
-	return false
+	rest, fragment, _ := strings.Cut(rest[i:], "#")
+	path, _, _ := strings.Cut(rest, "?")
+	return hostInside.MatchString(path) || hostInside.MatchString(fragment)
 }
 
 func open(ctx context.Context, url, schema string) (*Store, error) {
