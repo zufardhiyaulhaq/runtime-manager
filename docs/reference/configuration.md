@@ -20,17 +20,20 @@ There are 3 global roles: `viewer`, `operator` and `admin`. They come from group
 | `database_url_env` | string | `DATABASE_URL` | Name of the env var that holds the PostgreSQL URL. A file-only key: you rarely change it. |
 | `db_key_env` | string | `RUNTIME_MANAGER_DB_KEY` | Name of the env var that holds the key for stored credentials: 32 random bytes in standard base64. A file-only key. Keep a copy of the key: the credentials in the database cannot be read without it. |
 
+Both listeners close a connection that is too slow: 10 seconds for the headers of a request, 30 seconds for the whole request, and 2 minutes with no request. These limits are fixed. The answer has no limit, because an onboard call can take more than 2 minutes, and a change of a cluster that does not answer [can wait](../concepts/clusters.md#argocd-instances). A load balancer in front must close its idle backend connections sooner than 120 seconds, or some requests can fail when both sides close at the same time.
+
 ## Reconcile
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `reconcile` | object | | The reconciler. The leader runs it. |
 | `reconcile.interval` | duration | `60s` | How often the reconciler checks every instance. Must be more than 0. |
-| `reconcile.operation_timeout` | duration | `15m` | How long an Operation may run before it fails. |
+| `reconcile.operation_timeout` | duration | `15m` | How long the reconciler works on an Operation before it fails. Only the time between 2 checks of the Operation counts, at most 2 x `reconcile.interval` for each check. So an outage of ArgoCD, a missing token, a wait for an approval or a time without a leader adds at most 2 intervals, whatever its length. The time of an offboard starts again each time ArgoCD accepts the delete of one more Application. Set it to more than 2 intervals. |
 | `reconcile.max_backoff` | duration | `5m` | The longest wait between tries of a failed step. |
-| `reconcile.credential_refresh` | duration | `1h` | How often it checks if the refs of a cluster login changed. |
-| `reconcile.max_cascade_deletes_per_minute` | integer | `10` | The delete breaker: the max number of Applications it may delete in one minute because a cluster or instance went. |
+| `reconcile.credential_refresh` | duration | `1h` | How often it checks if the refs of a cluster login changed, and if ArgoCD has a record of someone else with the cluster's name. |
+| `reconcile.max_cascade_deletes_per_minute` | integer | `10` | The [delete breaker](../concepts/clusters.md#argocd-instances): the max number of Applications of one ArgoCD instance that it may delete with cascade in one minute. One more trips the breaker. An offboard of one cluster does not trip it alone: it uses one less than this number each minute, but at least 1, and waits. Use 2 or more: with 1, an offboard leaves no place for the uninstall of another user, and that one trips the breaker. |
 | `reconcile.orphan_scan_interval` | duration | `1h` | How often it looks for Applications that no instance owns. |
+| `reconcile.cluster_concurrency` | integer | `10` | How many clusters of one ArgoCD instance it works on at the same time. At least 1. The instances share half of the [database connections](../setup/install.md#database-connections), so a small pool or many instances lower it, but never below 1. |
 
 ## Credential stores
 
@@ -83,9 +86,9 @@ See [Approval](../concepts/approval.md).
 | `approval.gates[].secret_env` | string | none | Env var with the secret that signs the callback. Required. |
 | `approval.gates[].token_env` | string | empty | Env var with a bearer token for the gate. |
 | `approval.rules` | list | none | Which changes go to which gate. The first match wins. |
-| `approval.rules[].kinds` | list of strings | all | Kinds of change to match. |
-| `approval.rules[].env` | list of strings | all | Cluster envs to match. |
-| `approval.rules[].cluster_selector` | map | all | Cluster labels to match. |
+| `approval.rules[].kinds` | list of strings | all | Kinds of change to match: `install`, `update`, `uninstall`, `adopt`, `offboard`, `update-endpoint`, `namespace-delete`. Any other value stops the start. |
+| `approval.rules[].env` | list of strings | all | Cluster envs to match. Not checked at start: see [the note](../concepts/approval.md#the-kinds-of-change). |
+| `approval.rules[].cluster_selector` | map | all | Cluster labels to match. Not checked at start either. |
 | `approval.rules[].addons` | list of strings | all | Addons to match. |
 | `approval.rules[].categories` | list of strings | all | Addon categories to match. |
 | `approval.rules[].gate` | string | none | The gate to use. `none` means not gated. |

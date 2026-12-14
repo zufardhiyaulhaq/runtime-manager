@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -19,17 +20,21 @@ const namespacesErrPrefix = "namespaces: "
 // never deleted here: a namespace that leaves the service stays on the
 // cluster (the chart marks every Namespace Prune=false,Delete=false), and the
 // Application itself goes only at offboarding.
-func (m *Manager) namespaces(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster) error {
-	rows, err := m.d.Store.ClusterNamespaces(ctx, cl.Name)
-	if err != nil || len(rows) == 0 {
-		return err
+func (m *Manager) namespaces(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, rows []store.Namespace, w *clusterWork) error {
+	if len(rows) == 0 {
+		return nil
 	}
-	ok, err := m.ensureNamespaces(ctx, c, inst, cl, rows)
+	ok, err := m.ensureNamespaces(ctx, c, inst, cl, rows, w)
 	if err != nil {
 		if workerWide(err) {
 			return err
 		}
-		if serr := m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, namespacesErrPrefix, namespacesErrPrefix+err.Error()); serr != nil {
+		old := cl.LastError
+		if !strings.HasPrefix(old, namespacesErrPrefix) {
+			old = "" // not the error of this step
+		}
+		last := m.steadyError("namespaces/"+cl.Name, old, err, namespacesErrPrefix+err.Error())
+		if serr := m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, namespacesErrPrefix, last); serr != nil {
 			return serr
 		}
 		return err
@@ -40,11 +45,11 @@ func (m *Manager) namespaces(ctx context.Context, c *argocd.Client, inst adapter
 	return m.d.Store.SetClusterErrorIfOwned(ctx, cl.Name, namespacesErrPrefix, "")
 }
 
-func (m *Manager) ensureNamespaces(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, rows []store.Namespace) (bool, error) {
+func (m *Manager) ensureNamespaces(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, rows []store.Namespace, w *clusterWork) (bool, error) {
 	desired, err := m.d.Instances.NamespacesApp(ctx, cl, rows, inst.Namespace)
 	if err != nil {
 		return false, err
 	}
-	_, ok, err := m.ensureApp(ctx, c, inst, cl, desired)
+	_, ok, err := m.ensureApp(ctx, c, inst, cl, desired, w)
 	return ok, err
 }

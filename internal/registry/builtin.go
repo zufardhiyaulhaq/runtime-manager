@@ -4,6 +4,7 @@ package registry
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 
@@ -22,8 +23,13 @@ func NewBuiltin(st *store.Store, creds adapter.CredentialStore) *Builtin {
 	return &Builtin{st: st, creds: creds}
 }
 
-// TokenRef is where the token of instance name is stored.
+// TokenRef is where an older build stores the token of instance name.
 func TokenRef(name string) string { return "db://argocd/" + name + "/token" }
+
+// NewTokenRef is a place for a new token of instance name. No ref is used for a
+// second token. So the url and the ref in one row always belong together, and a
+// token never goes to a url that it was not checked against.
+func NewTokenRef(name string) string { return TokenRef(name) + "/" + rand.Text() }
 
 func (b *Builtin) resolve(ctx context.Context, i store.ArgoCDInstance) (adapter.ArgoCDInstance, error) {
 	out := adapter.ArgoCDInstance{Name: i.Name, URL: i.URL, Namespace: i.Namespace, Status: i.Status}
@@ -38,13 +44,21 @@ func (b *Builtin) resolve(ctx context.Context, i store.ArgoCDInstance) (adapter.
 	return out, nil
 }
 
-// Get returns one instance with its token.
+// Get returns one instance with its token. A token that is replaced is deleted
+// soon after, so when it cannot be read, the row is read again.
 func (b *Builtin) Get(ctx context.Context, name string) (adapter.ArgoCDInstance, error) {
-	i, err := b.st.GetArgoCDInstance(ctx, name)
-	if err != nil {
-		return adapter.ArgoCDInstance{}, err
+	tried := ""
+	for {
+		i, err := b.st.GetArgoCDInstance(ctx, name)
+		if err != nil {
+			return adapter.ArgoCDInstance{}, err
+		}
+		out, err := b.resolve(ctx, i)
+		if err == nil || i.TokenRef == "" || i.TokenRef == tried {
+			return out, err
+		}
+		tried = i.TokenRef
 	}
-	return b.resolve(ctx, i)
 }
 
 // List returns every instance that has credentials. An instance whose token

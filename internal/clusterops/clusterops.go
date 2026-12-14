@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
@@ -47,8 +48,11 @@ type Service struct {
 	NewArgoCD func(adapter.ArgoCDInstance) *argocd.Client
 	Log       *slog.Logger // optional
 	// DetachTimeout bounds the work after the cluster lock is held
-	// (optional; 0 means 2 minutes).
+	// (optional; 0 means 3 minutes).
 	DetachTimeout time.Duration
+	// RowTimeout bounds the writes that end such work (optional; 0 means
+	// clusterlogin.RowTimeout).
+	RowTimeout time.Duration
 	// Approval decides which offboards and endpoint changes wait for
 	// approval. nil: none waits.
 	Approval *approval.Service
@@ -83,16 +87,21 @@ func DecodeInput(material json.RawMessage, kubeconfig string) (clusterlogin.Inpu
 	return in, nil
 }
 
-// detachTimeout is the default Service.DetachTimeout.
-const detachTimeout = 2 * time.Minute
+// detachTimeout is the default Service.DetachTimeout: the calls to ArgoCD, and the
+// waits for the cluster row between them. A move to a new server saves the servers
+// of its records before and after the create, so it can wait for the row more than
+// once, about 90 seconds in all.
+const detachTimeout = 2*time.Minute + clusterlogin.RowTimeout
 
-// finishTimeout bounds the writes that end an Operation. They get their own
-// context, so work that used up the detach deadline still ends its record.
-const finishTimeout = 10 * time.Second
-
-// finishCtx returns a fresh context for the writes that end an Operation.
-func finishCtx(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+// finishCtx returns a fresh context, bounded by s.RowTimeout, for the writes that
+// save a login that ArgoCD has and that end an Operation. So work that used up
+// the detach deadline still ends its record.
+func (s *Service) finishCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	d := s.RowTimeout
+	if d <= 0 {
+		d = clusterlogin.RowTimeout
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), d)
 }
 
 // detach returns a context that the caller going away does not cancel,
@@ -160,25 +169,39 @@ func (s *Service) lock(ctx context.Context, name string, ifMatch int64) (cl stor
 	return cl, release, nil
 }
 
-// push writes the login to ArgoCD. An ErrCleanup error means ArgoCD saved the
-// login, but old records with the same name at another server could not be
-// listed or deleted. That is not a failure of this call: push returns the
-// leftover message, and the caller saves it as last_error with the new login.
-func (s *Service) push(ctx context.Context, cl store.Cluster, cfg api.ClusterConfig) (leftover string, err error) {
+// argoCD is a client for the ArgoCD of cl, or a 422 when its instance has no
+// token. A change calls it before it makes a login, because that can change the
+// cluster itself. The push then checks that the url is still the same.
+func (s *Service) argoCD(ctx context.Context, cl store.Cluster) (*argocd.Client, error) {
 	inst, err := s.Registry.Get(ctx, cl.ArgoCDInstance)
 	if err != nil {
-		return "", fail(http.StatusUnprocessableEntity, "%v", err)
+		return nil, fail(http.StatusUnprocessableEntity, "%v", err)
 	}
-	stale, err := clusterlogin.Push(ctx, s.NewArgoCD(inst), cl, cl.Endpoint.Server, cfg)
+	return s.NewArgoCD(inst), nil
+}
+
+// push writes the login to ArgoCD with ac, or returns 409 when the url of the
+// instance changed since ac was made. An ErrCleanup error means ArgoCD saved the
+// login, but old records of ours at another server could not be listed or
+// deleted. That is not a failure of this call, and neither is a record of
+// someone else with the same name: push returns the message about them, and the
+// caller saves it as last_error with the new login.
+func (s *Service) push(ctx context.Context, ac *argocd.Client, cl store.Cluster, cfg api.ClusterConfig) (lastError string, err error) {
+	if err := clusterlogin.CheckURLNow(ctx, s.Store, ac); err != nil {
+		return "", loginErr(err)
+	}
+	left, err := clusterlogin.Push(ctx, ac, cl, cl.Endpoint.Server, cfg, clusterlogin.MineOf(ctx, s.Store, cl))
 	switch {
 	case err == nil, errors.Is(err, clusterlogin.ErrCleanup):
-		left := clusterlogin.LeftoverMessage(stale, err)
-		if left != "" && s.Log != nil {
-			s.Log.Warn("cluster record left behind", "cluster", cl.Name, "err", left)
+		msg := left.LastError(cl.Name, err)
+		if msg != "" && s.Log != nil {
+			s.Log.Warn("more than one ArgoCD record of the cluster", "cluster", cl.Name, "err", msg)
 		}
-		return left, nil
-	case errors.Is(err, clusterlogin.ErrServerTaken):
+		return msg, nil
+	case errors.Is(err, clusterlogin.ErrServerTaken), errors.Is(err, clusterlogin.ErrNameTaken):
 		return "", fail(http.StatusConflict, "%v", err)
+	case errors.Is(err, clusterlogin.ErrSave):
+		return "", err
 	}
 	return "", fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
 }
@@ -191,23 +214,30 @@ func loginErr(err error) error {
 	return err
 }
 
-// save stores the new login and the audit row, if the cluster did not change
-// since target read it.
-func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluster, authConfig json.RawMessage, hash, leftover, action string) (store.Cluster, error) {
+// save stores the new login and the audit row. lastError replaces last_error; nil
+// clears an error and leaves a note. ArgoCD has the login already, so save has its
+// own time, and it does not compare rv: an inventory re-read moves rv without the
+// cluster lock, and a 412 here would hide that ArgoCD has the new login. It writes
+// only the login, so what the inventory wrote stays. The state and the endpoint
+// change only under the lock. They are checked for the case that the lock was
+// lost with its connection.
+func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluster, authConfig json.RawMessage, hash string, lastError *string, action string) (store.Cluster, error) {
+	ctx, cancel := s.finishCtx(ctx)
+	defer cancel()
 	var out store.Cluster
 	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
 		cur, err := tx.GetClusterForUpdate(cl.Name)
 		if err != nil {
 			return err
 		}
-		if cur.RV != cl.RV {
-			return store.ErrConflict
+		if cur.State != store.ClusterReady || cur.Endpoint != cl.Endpoint {
+			return fail(http.StatusConflict, "ArgoCD has the new login, but cluster %s changed during the call and its row was not updated; read it again", cl.Name)
 		}
-		if out, err = tx.SetClusterLogin(cl.Name, cl.Endpoint, authConfig, hash); err != nil {
+		if out, err = tx.SetClusterLogin(cl.Name, cur.Endpoint, authConfig, hash); err != nil {
 			return err
 		}
-		if leftover != "" {
-			if out, err = tx.SetClusterError(cl.Name, leftover); err != nil {
+		if lastError != nil {
+			if out, err = tx.SetClusterError(cl.Name, *lastError); err != nil {
 				return err
 			}
 		}
@@ -244,20 +274,41 @@ func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster stri
 	if err != nil {
 		return cl, err
 	}
+	ac, err := s.argoCD(ctx, cl)
+	if err != nil {
+		return cl, err
+	}
 	res, err := s.Login.Login(ctx, cl, cl.Endpoint, in)
 	if err != nil {
 		return cl, loginErr(err)
 	}
-	leftover, err := s.push(ctx, cl, res.Config)
+	pushErr, err := s.push(ctx, ac, cl, res.Config)
 	if err != nil {
 		return cl, err
 	}
-	return s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, leftover, "argocd-auth")
+	var msg *string
+	if pushErr != "" {
+		msg = &pushErr
+	}
+	return s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, msg, "argocd-auth")
+}
+
+// keptNote is the note about the old token Secrets that a rotation kept because
+// of shared, or "". It stays on the cluster, so it must be true later too.
+func keptNote(kept []string, shared string) string {
+	switch len(kept) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("%stoken rotated; the old token Secret %s was kept, because %s; delete it when no cluster logs in with it", store.NotePrefix, kept[0], shared)
+	}
+	return fmt.Sprintf("%stoken rotated; the old token Secrets %s were kept, because %s; delete them when no cluster logs in with them", store.NotePrefix, strings.Join(kept, ", "), shared)
 }
 
 // Rotate makes a new token, pushes it to ArgoCD and only then deletes the old
 // ones. If the push fails, the old token stays valid and stays in ArgoCD, and
-// the caller can retry.
+// the caller can retry. While another live cluster uses the same API server,
+// an old one that it may log in with stays, and a note in last_error names it.
 func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster string, ifMatch int64, in clusterlogin.Input) (store.Cluster, error) {
 	cl, unlock, err := s.target(ctx, cluster, ifMatch)
 	if err != nil {
@@ -269,18 +320,33 @@ func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster strin
 	if _, ok := s.Login.Strategies[cl.AuthStrategy].(adapter.TokenRotator); !ok {
 		return cl, fail(http.StatusConflict, "auth strategy %s has no token rotation: use PUT argocd-auth", cl.AuthStrategy)
 	}
-	res, finish, err := s.Login.Rotate(ctx, cl, cl.Endpoint, in)
+	ac, err := s.argoCD(ctx, cl)
+	if err != nil {
+		return cl, err
+	}
+	shared := s.Store.SharedServer(ctx, cl)
+	res, finish, err := s.Login.Rotate(ctx, cl, cl.Endpoint, in, shared)
 	if err != nil {
 		return cl, loginErr(err)
 	}
-	leftover, err := s.push(ctx, cl, res.Config)
+	pushErr, err := s.push(ctx, ac, cl, res.Config)
 	if err != nil {
 		return cl, err // finish is not called: the old token is still the one in ArgoCD
 	}
 	// ArgoCD has the new token, so the old ones are dead weight. A failure
 	// here must not hide that the rotation worked: save first, report after.
-	finishErr := finish(ctx)
-	out, err := s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, leftover, "rotate-token")
+	kept, finishErr := finish(ctx)
+	msg := keptNote(kept, shared)
+	if pushErr != "" { // an error, so it goes first and the prefix goes
+		msg = strings.TrimSuffix(pushErr+"; "+strings.TrimPrefix(msg, store.NotePrefix), "; ")
+	}
+	// The note of an earlier rotation ends here, because this one knows what is
+	// left. After a finish that failed it does not know.
+	lastError := &msg
+	if msg == "" && finishErr != nil {
+		lastError = nil
+	}
+	out, err := s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, lastError, "rotate-token")
 	if err != nil {
 		return out, err
 	}

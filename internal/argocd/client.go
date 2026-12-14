@@ -8,19 +8,35 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
 var (
+	// ErrNotFound means ArgoCD itself said that the object does not exist: a
+	// 404 with gRPC code NotFound. A 404 from a proxy or an ingress in front
+	// of it is ErrUnavailable. A list never answers it.
 	ErrNotFound     = errors.New("argocd: not found")
 	ErrUnauthorized = errors.New("argocd: unauthorized")
-	ErrUnavailable  = errors.New("argocd: unavailable")
+	// ErrUnavailable means there is no answer from ArgoCD that can be used:
+	// the network failed, something in front of ArgoCD answered, the answer
+	// was cut or is not JSON, or ArgoCD failed (ErrServer).
+	ErrUnavailable = errors.New("argocd: unavailable")
+	// ErrServer means ArgoCD itself answered that it failed or is too busy: a
+	// 5xx or 429 with a gRPC code. It is an ErrUnavailable too.
+	ErrServer = fmt.Errorf("argocd: server error: %w", ErrUnavailable)
+	// ErrTimeout means there was no answer in time: our client stopped waiting
+	// while its caller still did, or a proxy answered 504. ArgoCD can be fine
+	// and wait for a cluster. It is an ErrUnavailable too.
+	ErrTimeout = fmt.Errorf("argocd: no answer in time: %w", ErrUnavailable)
 	// ErrTargetUnreachable means ArgoCD answered, but could not reach the
 	// target cluster's API server (a cluster create or update). It is a
 	// problem of that one cluster, not of ArgoCD.
@@ -40,11 +56,31 @@ type Error struct {
 	code int
 }
 
-func (e *Error) Error() string { return fmt.Sprintf("argocd: %d: %s", e.Status, e.Message) }
+func (e *Error) Error() string {
+	if e.Status == http.StatusNotFound && e.code != codeNotFound {
+		return "argocd: 404 from something in front of ArgoCD: " + e.Message
+	}
+	return fmt.Sprintf("argocd: %d: %s", e.Status, e.Message)
+}
+
 func (e *Error) Unwrap() error { return e.kind }
 
-// codeNotFound is gRPC's NotFound.
-const codeNotFound = 5
+// gRPC codes in ArgoCD's errors.
+const (
+	codeNotFound         = 5
+	codePermissionDenied = 7
+)
+
+const (
+	// maxAnswerMiB is the largest answer the client reads.
+	maxAnswerMiB = 64
+	// maxProxyText is how many characters of a proxy's 404 an error keeps.
+	maxProxyText = 200
+)
+
+// Own reports whether ArgoCD itself gave this error, and not something in front of
+// it.
+func (e *Error) Own() bool { return e.code != 0 }
 
 // Refused reports whether ArgoCD itself refused the request, so it changed
 // nothing: its own error with a 4xx status. A 408 is a timeout, not an answer.
@@ -52,10 +88,32 @@ func (e *Error) Refused() bool {
 	return e.code != 0 && e.Status >= 400 && e.Status < 500 && e.Status != http.StatusRequestTimeout
 }
 
+// Denied reports whether ArgoCD itself said that the token may not do this
+// (403 with gRPC code PermissionDenied). ArgoCD also answers it for an object
+// that does not exist and that the token may not see.
+func (e *Error) Denied() bool {
+	return e.Status == http.StatusForbidden && e.code == codePermissionDenied
+}
+
+// NoAccess reports whether the request failed because of the token: it may not
+// do this (Denied), or it is not valid (401). It tells nothing about objects:
+// with such a token a list can be 200 and leave them out.
+func (e *Error) NoAccess() bool { return e.Denied() || e.Status == http.StatusUnauthorized }
+
+// TargetTimeout is how long a call in which ArgoCD can wait for a target cluster
+// may take (see WithTargetTimeout). ArgoCD itself stops after about 30 s, and its
+// error tells what is wrong. The reconciler holds the row of the cluster during
+// such a write, so a limit on a write of that row must be longer: see
+// clusterlogin.RowTimeout.
+const TargetTimeout = 45 * time.Second
+
 // Client talks to one ArgoCD instance with its token.
 type Client struct {
 	inst adapter.ArgoCDInstance
 	hc   *http.Client
+	// target is hc for the calls in which ArgoCD can wait for the target
+	// cluster (see WithTargetTimeout).
+	target *http.Client
 }
 
 // New returns a client.
@@ -64,12 +122,43 @@ func New(inst adapter.ArgoCDInstance, hc *http.Client) *Client {
 		hc = http.DefaultClient
 	}
 	inst.URL = strings.TrimRight(inst.URL, "/")
-	return &Client{inst: inst, hc: hc}
+	return &Client{inst: inst, hc: hc, target: hc}
+}
+
+// WithTargetTimeout returns a client that waits up to d for the calls in which
+// ArgoCD can wait for the target cluster: create and upsert of an Application,
+// and ManagedResources. With more time than ArgoCD itself takes, its own error
+// about the cluster arrives. Every other call keeps the time of New.
+func (c *Client) WithTargetTimeout(d time.Duration) *Client {
+	out, hc := *c, *c.hc
+	hc.Timeout = d
+	out.target = &hc
+	return &out
+}
+
+// forTarget returns the client for a call in which ArgoCD can wait for the
+// target cluster.
+func (c *Client) forTarget() *Client {
+	out := *c
+	out.hc = c.target
+	return &out
+}
+
+// timedOut reports an error that only says that no answer came in time. A name
+// that cannot be looked up is not one, and not when ctx ended: the caller did
+// not wait any longer.
+func timedOut(ctx context.Context, err error) bool {
+	var dns *net.DNSError
+	var t net.Error
+	return ctx.Err() == nil && !errors.As(err, &dns) && errors.As(err, &t) && t.Timeout()
 }
 
 // Instance returns the instance this client talks to.
 func (c *Client) Instance() adapter.ArgoCDInstance { return c.inst }
 
+// do sends one request. out, when set, gets the answer, which must then be
+// JSON: a 200 with a login page or with no body is an error. Every call sets
+// out, also a delete, because ArgoCD always answers JSON.
 func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -85,7 +174,9 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
-		return err
+		// Only the url of the instance can be wrong here. An older build did not
+		// check it, and it may hold a password.
+		return fmt.Errorf("argocd: the url of ArgoCD instance %s is not valid", c.inst.Name)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.inst.Token)
 	// ArgoCD 3.x refuses a state-changing request without a JSON content
@@ -95,27 +186,76 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+		// A url.Error has the whole URL, and the server of a cluster can be a
+		// part of it: callName leaves that out.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		kind := ErrUnavailable
+		if timedOut(ctx, err) {
+			kind = ErrTimeout
+		}
+		return fmt.Errorf("%w: %s: %v", kind, c.callName(method, path, q), err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerMiB<<20+1))
+	if err != nil {
+		kind := ErrUnavailable
+		if timedOut(ctx, err) {
+			kind = ErrTimeout
+		}
+		return fmt.Errorf("%w: read the answer: %v", kind, err)
+	}
+	if len(raw) > maxAnswerMiB<<20 {
+		// Not ErrUnavailable: ArgoCD is there, only this answer is too big.
+		return fmt.Errorf("argocd: the answer is larger than %d MiB", maxAnswerMiB)
+	}
 	if resp.StatusCode >= 300 {
 		msg, code, argoBody := message(raw)
 		e := &Error{Status: resp.StatusCode, Message: msg, argoBody: argoBody, code: code}
 		switch {
-		case resp.StatusCode == http.StatusNotFound:
+		case resp.StatusCode == http.StatusNotFound && code == codeNotFound:
 			e.kind = ErrNotFound
+		case resp.StatusCode == http.StatusNotFound:
+			e.kind = ErrUnavailable
+			if r := []rune(msg); len(r) > maxProxyText {
+				e.Message = string(r[:maxProxyText])
+			}
 		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 			e.kind = ErrUnauthorized
 		case resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests:
 			e.kind = ErrUnavailable
+			switch {
+			case code != 0:
+				e.kind = ErrServer
+			case resp.StatusCode == http.StatusGatewayTimeout:
+				e.kind = ErrTimeout
+			}
 		}
 		return e
 	}
-	if out != nil && len(raw) > 0 {
-		return json.Unmarshal(raw, out)
+	if out == nil {
+		return nil
 	}
-	return nil
+	err = json.Unmarshal(raw, out)
+	var syntax *json.SyntaxError
+	if errors.As(err, &syntax) {
+		return fmt.Errorf("%w: the answer (%d) is empty or not JSON: %v", ErrUnavailable, resp.StatusCode, err)
+	}
+	return err
+}
+
+const clustersPath = "/api/v1/clusters"
+
+// callName names a call for an error. The server of a cluster can be in the path
+// or in the query, and an older build may have stored one with a password, so
+// those calls get a fixed text. No other query is shown.
+func (c *Client) callName(method, path string, q url.Values) string {
+	if q.Has("server") || strings.HasPrefix(path, clustersPath+"/") {
+		path = clustersPath + " (the record of one server)"
+	}
+	return method + " " + validate.ShownURL(c.inst.URL) + path
 }
 
 // message reads ArgoCD's JSON error. ok is false when the body is not one.
@@ -140,6 +280,34 @@ func message(raw []byte) (msg string, code int, ok bool) {
 	return strings.TrimSpace(string(raw)), 0, false
 }
 
+// items is the list in an answer. seen is false when the answer has no items
+// key at all.
+type items[T any] struct {
+	list []T
+	seen bool
+}
+
+func (i *items[T]) UnmarshalJSON(b []byte) error {
+	i.seen = true
+	return json.Unmarshal(b, &i.list)
+}
+
+// list reads a list. ArgoCD always sends the items key, as null when the list
+// is empty. Without the key the answer is not ArgoCD's (a proxy may answer {}
+// to everything), and it must not read as "there is nothing".
+func list[T any](ctx context.Context, c *Client, path string, q url.Values) ([]T, error) {
+	var out struct {
+		Items items[T] `json:"items"`
+	}
+	if err := c.do(ctx, http.MethodGet, path, q, nil, &out); err != nil {
+		return nil, err
+	}
+	if !out.Items.seen {
+		return nil, fmt.Errorf("%w: %s: the answer has no items", ErrUnavailable, c.callName(http.MethodGet, path, q))
+	}
+	return out.Items.list, nil
+}
+
 // Version returns ArgoCD's version string; it also proves the token works.
 func (c *Client) Version(ctx context.Context) (string, error) {
 	var v struct {
@@ -148,7 +316,7 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 	err := c.do(ctx, http.MethodGet, "/api/version", nil, nil, &v)
 	if err == nil {
 		// /api/version is public; prove the token with an authenticated call.
-		err = c.do(ctx, http.MethodGet, "/api/v1/session/userinfo", nil, nil, nil)
+		err = c.do(ctx, http.MethodGet, "/api/v1/session/userinfo", nil, nil, &struct{}{})
 	}
 	return v.Version, err
 }
@@ -166,17 +334,12 @@ func (c *Client) ListClusters(ctx context.Context, name, server string) ([]api.C
 	if server != "" {
 		q.Set("server", server)
 	}
-	var out struct {
-		Items []api.Cluster `json:"items"`
-	}
-	if err := c.do(ctx, http.MethodGet, "/api/v1/clusters", q, nil, &out); err != nil {
-		return nil, err
-	}
-	if name == "" {
-		return out.Items, nil
+	recs, err := list[api.Cluster](ctx, c, clustersPath, q)
+	if err != nil || name == "" {
+		return recs, err
 	}
 	var named []api.Cluster
-	for _, r := range out.Items {
+	for _, r := range recs {
 		if r.Name == name {
 			named = append(named, r)
 		}
@@ -194,7 +357,7 @@ func (c *Client) CreateCluster(ctx context.Context, cl api.Cluster, upsert bool)
 		q = url.Values{"upsert": {"true"}}
 	}
 	var out api.Cluster
-	err := c.do(ctx, http.MethodPost, "/api/v1/clusters", q, cl, &out)
+	err := c.do(ctx, http.MethodPost, clustersPath, q, cl, &out)
 	// ArgoCD answers 504 with its own error body when the target's version
 	// call times out. That is this cluster's problem, not ArgoCD's.
 	var ae *Error
@@ -211,7 +374,7 @@ func (c *Client) CreateCluster(ctx context.Context, cl api.Cluster, upsert bool)
 // the server again, never from the delete's status.
 func (c *Client) DeleteClusterByServer(ctx context.Context, server string) error {
 	id := strings.ReplaceAll(url.PathEscape(server), ":", "%3A")
-	return c.do(ctx, http.MethodDelete, "/api/v1/clusters/"+id, nil, nil, nil)
+	return c.do(ctx, http.MethodDelete, clustersPath+"/"+id, nil, nil, &struct{}{})
 }
 
 // UpsertProject creates or replaces an AppProject.
@@ -229,12 +392,10 @@ func (c *Client) GetProject(ctx context.Context, name string) (api.AppProject, e
 }
 
 // FindProject reads an AppProject that may not exist. found is false only when
-// ArgoCD itself says so, with gRPC code NotFound: a 404 from a gateway in front
-// of it is an error, also when it is JSON.
+// ArgoCD itself says so (ErrNotFound).
 func (c *Client) FindProject(ctx context.Context, name string) (p api.AppProject, found bool, err error) {
 	p, err = c.GetProject(ctx, name)
-	var ae *Error
-	if errors.As(err, &ae) && ae.Status == http.StatusNotFound && ae.code == codeNotFound {
+	if errors.Is(err, ErrNotFound) {
 		return api.AppProject{}, false, nil
 	}
 	return p, err == nil, err
@@ -242,7 +403,7 @@ func (c *Client) FindProject(ctx context.Context, name string) (p api.AppProject
 
 // DeleteProject removes an AppProject.
 func (c *Client) DeleteProject(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(name), nil, nil, nil)
+	return c.do(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(name), nil, nil, &struct{}{})
 }
 
 // CreateApplication creates an Application. ArgoCD refuses it (400) when an
@@ -250,7 +411,7 @@ func (c *Client) DeleteProject(ctx context.Context, name string) error {
 func (c *Client) CreateApplication(ctx context.Context, a api.Application) (api.Application, error) {
 	var out api.Application
 	a.Status = api.ApplicationStatus{}
-	err := c.do(ctx, http.MethodPost, "/api/v1/applications", nil, a, &out)
+	err := c.forTarget().do(ctx, http.MethodPost, "/api/v1/applications", nil, a, &out)
 	return out, err
 }
 
@@ -259,7 +420,7 @@ func (c *Client) CreateApplication(ctx context.Context, a api.Application) (api.
 func (c *Client) UpsertApplication(ctx context.Context, a api.Application) (api.Application, error) {
 	var out api.Application
 	a.Status = api.ApplicationStatus{}
-	err := c.do(ctx, http.MethodPost, "/api/v1/applications", url.Values{"upsert": {"true"}}, a, &out)
+	err := c.forTarget().do(ctx, http.MethodPost, "/api/v1/applications", url.Values{"upsert": {"true"}}, a, &out)
 	return out, err
 }
 
@@ -278,24 +439,20 @@ func (c *Client) ManagedResources(ctx context.Context, name, appNamespace, proje
 	var out struct {
 		Items []api.ResourceDiff `json:"items"`
 	}
-	err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+url.PathEscape(name)+"/managed-resources", appQuery(appNamespace, project), nil, &out)
+	err := c.forTarget().do(ctx, http.MethodGet, "/api/v1/applications/"+url.PathEscape(name)+"/managed-resources", appQuery(appNamespace, project), nil, &out)
 	return out.Items, err
 }
 
 // ListApplications lists the Applications of a project.
 func (c *Client) ListApplications(ctx context.Context, project string) ([]api.Application, error) {
-	var out struct {
-		Items []api.Application `json:"items"`
-	}
-	err := c.do(ctx, http.MethodGet, "/api/v1/applications", url.Values{"projects": {project}}, nil, &out)
-	return out.Items, err
+	return list[api.Application](ctx, c, "/api/v1/applications", url.Values{"projects": {project}})
 }
 
 // DeleteApplication deletes an Application; cascade=false keeps its objects.
 func (c *Client) DeleteApplication(ctx context.Context, name, appNamespace, project string, cascade bool) error {
 	q := appQuery(appNamespace, project)
 	q.Set("cascade", fmt.Sprint(cascade))
-	return c.do(ctx, http.MethodDelete, "/api/v1/applications/"+url.PathEscape(name), q, nil, nil)
+	return c.do(ctx, http.MethodDelete, "/api/v1/applications/"+url.PathEscape(name), q, nil, &struct{}{})
 }
 
 func appQuery(appNamespace, project string) url.Values {

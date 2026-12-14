@@ -9,7 +9,7 @@ export TOKEN=...   # the admin token
 
 ## Before you start
 
-The `serviceaccount-token` login needs an admin kubeconfig of the target cluster. runtime-manager uses it once to make the ServiceAccount and its token, and never stores it. This example reads the kubeconfig from a Kubernetes Secret, so turn on the `k8s_secret` store.
+The `serviceaccount-token` login needs an admin kubeconfig of the target cluster. runtime-manager uses it once to make the ServiceAccount and its token, and never stores it. The kubeconfig must hold its token or certificates inline, and must run no command: see [what a kubeconfig may hold](../concepts/access-providers.md#what-a-kubeconfig-may-hold). This example reads it from a Kubernetes Secret, so turn on the `k8s_secret` store.
 
 Keep these Secrets in a namespace of their own, `runtime-manager-kubeconfigs`. Do not use the release namespace `runtime-manager`. The pod would then get read access to `runtime-manager-env`, which holds the database key and the admin token, and an operator who writes a `kubeconfig_ref` could point it at that Secret.
 

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -203,6 +204,29 @@ func (s *Store) SetOperationMessage(ctx context.Context, id, msg string) error {
 	}
 	_, err := s.pool.Exec(ctx, `UPDATE operations SET message = $2, updated_at = now() WHERE id = $1::uuid AND state = 'RUNNING' AND message <> $2`, id, msg)
 	return err
+}
+
+// ProgressOperation records that a pass worked on a running operation at now: it
+// sets the message and adds the time since the last such call to the active time,
+// at most maxStep and 0 on the first call. So an outage, in which no pass works on
+// the operation, adds at most maxStep, whatever its length. With reset the active
+// time starts again at 0. It returns the active time, or 0 when the operation does
+// not run any more.
+//
+// The 2 columns are not in Operation: they are not part of the API.
+func (s *Store) ProgressOperation(ctx context.Context, id, msg string, now time.Time, maxStep time.Duration, reset bool) (time.Duration, error) {
+	if !ValidOperationID(id) {
+		return 0, nil
+	}
+	var ms int64
+	err := s.pool.QueryRow(ctx, `UPDATE operations SET message = $2, last_attempt_at = $3,
+		active_ms = CASE WHEN $5 THEN 0 ELSE active_ms + LEAST($4, GREATEST(0, COALESCE(round(extract(epoch FROM $3 - last_attempt_at) * 1000), 0)))::bigint END,
+		updated_at = CASE WHEN message <> $2 THEN now() ELSE updated_at END
+		WHERE id = $1::uuid AND state = 'RUNNING' RETURNING active_ms`, id, msg, now, maxStep.Milliseconds(), reset).Scan(&ms)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return time.Duration(ms) * time.Millisecond, err
 }
 
 // PurgeOperations deletes finished operations older than before.

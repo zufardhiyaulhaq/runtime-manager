@@ -273,9 +273,7 @@ func (h *harness) argoClient() *argocd.Client {
 // putProject stores a project as if someone made it in ArgoCD.
 func (h *harness) putProject(p argoapi.AppProject) {
 	h.t.Helper()
-	if _, err := h.argoClient().UpsertProject(h.t.Context(), p); err != nil {
-		h.t.Fatal(err)
-	}
+	h.argo.PutProject(p)
 }
 
 func TestAdoptClusterIdempotent(t *testing.T) {
@@ -546,7 +544,7 @@ func TestOnboardRecordLookupFails502(t *testing.T) {
 func TestOnboardRetrySameServerUpserts(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
-	h.argo.FailNext("/api/v1/projects", 500) // after the record was created
+	h.argo.FailNext("POST /api/v1/projects", 500) // after the record was created
 	if r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1")); r.Code != 502 {
 		t.Fatalf("first: %d %s", r.Code, r.Body)
 	}

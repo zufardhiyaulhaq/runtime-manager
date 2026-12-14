@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -455,6 +456,26 @@ func TestApprovedEndpointRunsAfterLongOutage(t *testing.T) {
 	// the cluster lock is free.
 	storetest.Exec(t, h.store, `UPDATE operations SET started_at = now() - interval '1 hour' WHERE id::text = '`+op.ID+`'`)
 	h.startReconciler(config.Reconcile{})
+	h.waitOp(op.ID, store.OpSucceeded)
+}
+
+// The same when the lock is busy at the first passes after the outage.
+func TestApprovedEndpointWaitsForTheLockAfterLongOutage(t *testing.T) {
+	h := gatedCluster(t)
+	op := h.approveEndpoint()
+	storetest.Exec(t, h.store, `UPDATE operations SET started_at = now() - interval '1 hour' WHERE id::text = '`+op.ID+`'`)
+	unlock, err := h.store.LockCluster(context.Background(), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(unlock)
+	defer release()
+	h.startReconciler(config.Reconcile{})
+	eventually(t, 5*time.Second, "a pass finds the lock busy", func() bool { return h.op(op.ID).Message != "" })
+	if got := h.op(op.ID); got.State != store.OpRunning || got.Message != "another operation held the cluster" {
+		t.Fatalf("operation = %s %q, want RUNNING", got.State, got.Message)
+	}
+	release()
 	h.waitOp(op.ID, store.OpSucceeded)
 }
 

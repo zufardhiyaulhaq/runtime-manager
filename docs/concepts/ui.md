@@ -22,5 +22,5 @@ The server checks every call; the UI only hides what would fail.
 
 Login: the UI needs browser login, so set `auth.oidc` and `external_url` (see [Login](../setup/login.md)). `external_url` must be the address people open in the browser. Without `auth.oidc`, the UI says "Browser login is not configured on this server".
 
-These stay API only: login material pasted in the browser (the UI sends refs only), onboarding with `client-cert` or `exec` auth, ArgoCD credentials, delete and drain of an ArgoCD instance, endpoint change, `argocd-auth` changes, import and adopt of addon instances, and namespace edits.
+These stay API only: login material pasted in the browser (the UI sends refs only), onboarding with `client-cert` or `exec` auth, ArgoCD credentials, a change of the url of an ArgoCD instance, its delete and its drain, endpoint change, `argocd-auth` changes, import and adopt of addon instances, and namespace edits.
 

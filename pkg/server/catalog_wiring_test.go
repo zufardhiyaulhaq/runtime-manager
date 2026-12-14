@@ -50,10 +50,17 @@ func TestServerWiresCatalogSources(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	_, list := get("/v1/catalog-sources")
-	items, _ := list["items"].([]any)
-	if len(items) != 1 || items[0].(map[string]any)["revision"] != "r1" || items[0].(map[string]any)["type"] != "mem-catalog" {
-		t.Errorf("catalog sources = %v", list)
+	// The sync writes its status after the addons, so it can come a moment later.
+	for {
+		_, list := get("/v1/catalog-sources")
+		items, _ := list["items"].([]any)
+		if len(items) == 1 && items[0].(map[string]any)["revision"] == "r1" && items[0].(map[string]any)["type"] == "mem-catalog" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("catalog sources = %v", list)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	// The webhook route needs no token and ignores the body.
 	for path, want := range map[string]int{"/v1/catalog-sources/cat1:sync": 202, "/v1/catalog-sources/nope:sync": 404} {

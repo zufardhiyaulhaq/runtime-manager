@@ -35,7 +35,7 @@ func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, g
 		return op, err
 	}
 	action := kind
-	if kind == "offboard" {
+	if kind == approval.KindOffboard {
 		action = Removal(cl)
 	}
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
@@ -111,9 +111,10 @@ type endpointChange struct {
 // ApplyEndpoint starts an approved endpoint change. It is the approval
 // Applier for kind update-endpoint: tx already holds the Operation row lock.
 // The cluster must still be READY and unchanged since the request
-// (params.rv), it may not be adopted, and no other endpoint change of it may
-// be RUNNING. The Operation becomes RUNNING; the reconciler then runs the
-// change (RunEndpoint).
+// (params.rv), it may not be adopted, no other endpoint change of it may be
+// RUNNING, the new URLs must be valid, and no other live cluster may use the new
+// server. The Operation becomes RUNNING, which takes the server; the reconciler
+// then runs the change (RunEndpoint).
 func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Operation) error {
 	var prm endpointRequest
 	if err := json.Unmarshal(op.Params, &prm); err != nil {
@@ -127,12 +128,23 @@ func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Oper
 		return &approval.Refused{Msg: err.Error()}
 	}
 	// The cluster row lock is held, so two approvals cannot both pass here.
-	running, err := tx.RunningClusterOperation(op.Cluster, "update-endpoint")
+	running, err := tx.RunningClusterOperation(op.Cluster, approval.KindUpdateEndpoint)
 	if err != nil {
 		return err
 	}
 	if running != nil {
 		return &approval.Refused{Msg: "another endpoint change of this cluster is running; send this one again when it ends"}
+	}
+	// The URLs too: the request may be from before that check.
+	if err = checkURLs(cur, prm.Request.To); err == nil {
+		err = checkServer(tx, cur, prm.Request.To.Server)
+	}
+	var refused *Error
+	if errors.As(err, &refused) {
+		return &approval.Refused{Msg: refused.Msg}
+	}
+	if err != nil {
+		return err
 	}
 	ok, err := tx.StartWaitingOperation(op.ID, 0)
 	if err != nil {
@@ -149,7 +161,9 @@ func (s *Service) ApplyEndpoint(ctx context.Context, tx *store.Tx, op store.Oper
 // RunEndpoint returns an error that wraps store.ErrBusy, changes nothing, and
 // the next pass tries again. Then it runs the same steps as MoveEndpoint from
 // the login on, to params.request.to, with no login material, and ends the
-// Operation. Any other error means the Operation could not be read or ended.
+// Operation. When the ArgoCD instance has no token, or its url changed meanwhile,
+// it returns an error and the Operation stays RUNNING for the next pass. Any other
+// error means the Operation could not be read or ended.
 func (s *Service) RunEndpoint(ctx context.Context, op store.Operation) error {
 	release, err := s.Store.LockCluster(ctx, op.Cluster)
 	if err != nil {
@@ -159,7 +173,7 @@ func (s *Service) RunEndpoint(ctx context.Context, op store.Operation) error {
 	ctx, cancel := s.detach(ctx)
 	defer cancel()
 	failOp := func(msg string) error {
-		fctx, cancel := finishCtx(ctx)
+		fctx, cancel := s.finishCtx(ctx)
 		defer cancel()
 		return s.Store.FinishOperation(fctx, op.ID, store.OpFailed, msg)
 	}
@@ -187,8 +201,21 @@ func (s *Service) RunEndpoint(ctx context.Context, op store.Operation) error {
 	if cl.Endpoint != prm.Request.From {
 		return failOp("the cluster endpoint changed after the approval; send the change again")
 	}
-	_, _, err = s.runEndpoint(ctx, cur.Actor, cl, prm.Request.To, clusterlogin.Input{}, cur)
+	if err = checkURLs(cl, prm.Request.To); err == nil {
+		err = s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, cl, prm.Request.To.Server) })
+	}
 	var oe *Error
+	if errors.As(err, &oe) {
+		return failOp(oe.Msg)
+	}
+	if err != nil {
+		return err
+	}
+	ac, err := s.argoCD(ctx, cl)
+	if err != nil {
+		return err // no token now: the Operation stays RUNNING and waits for it
+	}
+	_, _, err = s.runEndpoint(ctx, cur.Actor, ac, cl, prm.Request.To, clusterlogin.Input{}, cur)
 	if errors.As(err, &oe) && oe.OperationID != "" {
 		return nil // the Operation holds the failure
 	}

@@ -242,17 +242,56 @@ func TestAdoptPreviousAppInNamespaceStillExistsStops(t *testing.T) {
 	}
 }
 
-// A 403 on the read (our token may not see that Application) goes on as
+// ArgoCD's 403 on the read (our token may not see that Application) goes on as
 // before: the tracking-ids decide.
 func TestAdoptPreviousAppForbiddenGoesOn(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
 	op := startAdoptPrev(h, map[string]any{"replicas": 1}, "old-app")
-	h.argo.FailNext("/api/v1/applications/old-app", 403)
+	h.argo.FailNextWith("/api/v1/applications/old-app", 403, 7)
 	h.startReconciler(config.Reconcile{})
 	sharedPrev(h, "old-app")
 	h.waitOp(op.ID, store.OpSucceeded)
 	if h.argo.Calls("GET /api/v1/applications/old-app") == 0 {
 		t.Error("the previous Application was never read")
+	}
+}
+
+// A 404 or a 403 from a proxy says nothing about the previous Application. It
+// still exists here, so the adopt must find it on a later pass and stop.
+func TestAdoptPreviousAppProxyAnswerIsNoProof(t *testing.T) {
+	for _, code := range []int{403, 404} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			h := newHarness(t)
+			h.ready()
+			h.argo.PutApp(argoapi.Application{Metadata: argoapi.ObjectMeta{Name: "old-app"}, Spec: argoapi.ApplicationSpec{Project: "default"}})
+			op := startAdoptPrev(h, map[string]any{"replicas": 1}, "old-app")
+			h.argo.FailNext("/api/v1/applications/old-app", code)
+			h.startReconciler(config.Reconcile{})
+			sharedPrev(h, "old-app")
+			h.stopped(op, "c1-legacy", "adopt stopped: Application old-app still exists; delete it first")
+			if n := h.argo.Calls("GET /api/v1/applications/old-app"); n < 2 {
+				t.Errorf("%d reads of the previous Application, want the proxy's answer and one more", n)
+			}
+		})
+	}
+}
+
+// A name that no Application can have, such as a whole tracking-id, is not
+// asked for: ArgoCD's gateway has no route for it and answers a plain 404,
+// which would stop the work on every cluster of this ArgoCD.
+func TestAdoptPreviousAppImpossibleName(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	op := startAdoptPrev(h, map[string]any{"replicas": 1}, "old-app:apps/Deployment:demo/legacy")
+	h.argo.ProxyNotFound("/api/v1/applications/old-app:")
+	h.startReconciler(config.Reconcile{})
+	sharedPrev(h, "old-app")
+	h.stopped(op, "c1-legacy", "adopt stopped: "+sharedMsg)
+	if h.argo.Calls("GET /api/v1/applications/c1-legacy") == 0 {
+		t.Error("the Application of the adopt was never read, so this test proves nothing")
+	}
+	if n := h.argo.Calls("GET /api/v1/applications/old-app:apps/Deployment:demo/legacy"); n != 0 {
+		t.Errorf("the impossible name was sent %d times", n)
 	}
 }

@@ -50,8 +50,15 @@ describe('ArgoCD page', () => {
     const second = within(table).getByRole('row', { name: /second/ })
     expect(within(second).getByText('Draining')).toBeInTheDocument()
     expect(within(second).getByText('No credentials')).toBeInTheDocument()
+    const waits = 'Nothing runs on its clusters until an admin sets the token.'
+    expect(within(second).getByText(waits)).toBeInTheDocument()
+    expect(within(main).queryByText(waits)).not.toBeInTheDocument()
     expect(within(second).queryByText('Breaker tripped')).not.toBeInTheDocument()
-    expect(screen.getByText('Set the ArgoCD token through the API.')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Set the ArgoCD token through the API. A change of the URL removes the token, so set it again after that.',
+      ),
+    ).toBeInTheDocument()
   })
 
   it('has no write button for a viewer or an operator', async () => {

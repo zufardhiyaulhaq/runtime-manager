@@ -166,10 +166,17 @@ export default function ArgoCD() {
       id: 'creds',
       header: 'Credentials',
       cell: (i) => (
-        <StatusBadge
-          value={i.has_credentials ? 'ready' : 'missing'}
-          label={i.has_credentials ? 'Credentials set' : 'No credentials'}
-        />
+        <span className="flex flex-col gap-1">
+          <StatusBadge
+            value={i.has_credentials ? 'ready' : 'missing'}
+            label={i.has_credentials ? 'Credentials set' : 'No credentials'}
+          />
+          {!i.has_credentials && (
+            <span className="text-muted-foreground text-xs">
+              Nothing runs on its clusters until an admin sets the token.
+            </span>
+          )}
+        </span>
       ),
     },
     {
@@ -228,7 +235,10 @@ export default function ArgoCD() {
         subtitle={isAdmin ? undefined : 'Read only. Only an admin can change ArgoCD instances.'}
         actions={isAdmin && <Button onClick={() => setCreating(true)}>Create instance</Button>}
       />
-      <p className="text-muted-foreground mb-4 text-sm">Set the ArgoCD token through the API.</p>
+      <p className="text-muted-foreground mb-4 text-sm">
+        Set the ArgoCD token through the API. A change of the URL removes the token, so set it again
+        after that.
+      </p>
       {list.error ? (
         <Problem error={list.error} onRetry={list.refetch} />
       ) : list.isLoading ? (

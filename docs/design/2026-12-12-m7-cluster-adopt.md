@@ -61,7 +61,7 @@ POST /v1/clusters/{c}:adopt?dry_run=true|false         (admin)
 3. Build the cluster labels: start from the record's own labels, then add the request's labels on top (the request wins on a clash). `env` defaults to the record label `env`, and `provider` to the record label `provider`. Then validate the name, env and labels with the same rules as onboard. The labels are copied once, at adopt. runtime-manager does not keep them in step with the record later.
 4. With `dry_run=true`, stop after these checks (and the project check of step 6) and return what would happen: the record, the resulting cluster (name, env, provider, labels), the project name, whether the project exists, and any Applications already in that project.
 5. Write the cluster row with `origin=adopted`, `auth_strategy=external`, empty `auth_config` and `access_config`, state ONBOARDING.
-6. Upsert the AppProject `addons-<c>`. If a project with that name exists and does not have runtime-manager's managed-by label, someone else made it: adopt returns `409` before step 5 and changes nothing.
+6. Upsert the AppProject `addons-<c>`. If a project with that name exists and does not have runtime-manager's managed-by label, someone else made it: adopt returns `409` before step 5 and changes nothing. The check runs again right before the upsert. When it fails there, the cluster stays ONBOARDING and the same call finishes it later.
 7. Set state READY. The trigger emits `cluster.adopted`.
 
 The call is idempotent. On a READY adopted cluster, a call whose given fields (instance, `env`, `provider`, each label) all match the stored cluster returns that cluster, without reading the record again. Any other value returns `409`, as with onboard. A call that failed half-way leaves ONBOARDING, and the same call again finishes it. When that cannot work any more, for example because the record is gone, `DELETE /v1/clusters/{c}` releases the cluster (section 6). `POST /v1/clusters` (onboard) for a name that is adopted returns `409`, and so does adopt for a name that is onboarded, in every state but OFFBOARDED.
@@ -72,8 +72,9 @@ Onboard also returns `409`, and names `:adopt`, when ArgoCD has a record with th
 
 Onboard knows its own records from `record_servers`:
 - The server is added right before ArgoCD is asked to create the record. A lost answer or a crash then does not lose the record.
-- It is removed when ArgoCD itself refused to create a new record there, or when a new list shows no record of this name there. After any other failure it stays. A refused create also removes a server that was in the list before: our record there was gone, so a record that is there now belongs to someone else. A refused change of our own record removes nothing.
+- A server that this call added is removed when ArgoCD itself refused to create a new record there, or when a new list shows no record of this name there. After any other failure it stays. A refused create also removes a server that was in the list before, but not when ArgoCD refused because of the token (`401`, `403`): our record there was gone, so a record that is there now belongs to someone else. A refused change of our own record removes nothing.
 - A retry may use the same server or another one. It replaces the record at its own server and deletes the other records in the list.
+- The list does not say in which ArgoCD the records are. So a change of the `url` of the ArgoCD instance empties it for each onboarding that is not finished, and an onboarding that runs at that time cannot write it again. After a plain rename, the next onboard call answers `409` and names `:adopt`.
 - A refused check also removes the servers where ArgoCD has no record of ours any more, so its advice to adopt is correct.
 
 `GET /v1/clusters` and `GET /v1/clusters/{c}` return `origin`. A list filter `?origin=` is added.
@@ -82,16 +83,17 @@ Onboard knows its own records from `record_servers`:
 
 Migration `0006_cluster_origin.sql`:
 - `clusters.origin text NOT NULL DEFAULT 'onboarded' CHECK (origin IN ('onboarded','adopted'))`
-- `clusters.record_servers text[] NOT NULL DEFAULT '{}'`: the servers at which an onboarding that is not finished made, or may have made, an ArgoCD record. READY clears it. It is the only proof that a record belongs to runtime-manager; `argocd_endpoint` only shows the last attempt. It is internal: not in the API, the events or the audit log. The migration fills it with the server of each cluster that is ONBOARDING at that time.
+- `clusters.record_servers text[] NOT NULL DEFAULT '{}'`: the servers at which runtime-manager made, or may have made, an ArgoCD record for the cluster. It stays filled after READY, so a rotation, a login change, a move, the refresh and an offboard also touch only records at these servers. It is always empty for an adopted cluster, and a new life of an OFFBOARDED cluster starts with an empty list. It is the only proof that a record belongs to runtime-manager; `argocd_endpoint` only shows the last attempt. It is internal: not in the API, the events or the audit log. The migration fills it with the server of each cluster that is ONBOARDING at that time. Migration `0007_record_servers.sql` does the same for each onboarded cluster that is READY or OFFBOARDING.
 - `cluster_event()` is replaced: the type depends on `origin`, and the data gains `origin`.
 
 ## 6. Reconciler and offboard
 
 - `refresh` skips clusters with `origin=adopted`.
 - One check on the origin guards the login and the record. `:rotate-token`, `PUT .../argocd-auth` and `PATCH .../argocd-endpoint` make it first, so a refused call leaves no Operation and no approval request. An approved or running endpoint change makes it again before it starts and ends FAILED. The code that builds a login and the code that writes or deletes a record make it once more.
-- `cluster()`, instance reconcile and the orphan scan are unchanged. They work only through the AppProject and Applications.
+- `cluster()`, instance reconcile and the orphan scan are the same for both origins. They work only through the AppProject and Applications. When the AppProject has no managed-by label they change nothing on that cluster, and they never change or delete an Application without the label.
 - `offboard` for `origin=adopted` is a release. It skips `deleteRecords` and `cleanup`, and it does not read the cluster records, so it works when the owner deleted, renamed or copied the record. The steps for the instances are the same, including the stray-Application check and `?mode=orphan|uninstall`.
-- A release deletes the AppProject only when the project has runtime-manager's managed-by label. A project without it belongs to someone else. It stays, with every Application in it that does not have the label, and the stray check does not count those Applications.
+- A release and an offboard delete the AppProject only when the project has runtime-manager's managed-by label. A project without it belongs to someone else. It stays, with every Application in it that does not have the label, and the stray check does not count those Applications. In a project with the label, an Application without it is a stray, also when it has the name of an instance. Then `?mode=uninstall` also keeps the addons that the instance depends on.
+- With `?mode=uninstall`, the Application of an IMPORTED instance is deleted without cascade. Another tool still owns its objects.
 - A release also works in state ONBOARDING, for an adopt that cannot be finished. It moves the cluster to OFFBOARDING and takes the same steps. The approval gate is for READY clusters only, so it does not apply here. `cluster.released` can then come without a `cluster.adopted` before it. `DELETE` on an ONBOARDING cluster with `origin=onboarded` stays `409`.
 - The Operation kind is `offboard` for both origins. For an adopted cluster the messages, the errors, the approval text and the audit actions (`release-requested`, `release-start`, `release`) say release. The last message says that the ArgoCD record and its login were left as they were.
 
@@ -105,7 +107,7 @@ Migration `0006_cluster_origin.sql`:
 
 | Risk | Answer |
 |---|---|
-| Release deletes something the team owns | It never deletes the record. The AppProject `addons-<c>` is runtime-manager's. Instance Applications are deleted only by the chosen mode. |
+| Release deletes something the team owns | It never deletes the record. The AppProject `addons-<c>` is runtime-manager's. Instance Applications are deleted only by the chosen mode, and an IMPORTED one never with cascade. |
 | An Application the team made in `addons-<c>` | The dry run lists it. The orphan scan reports it. Release refuses while it is there (the existing stray check). The exception is section 6: when the project has no runtime-manager label, the project is the team's, and release leaves it and every Application in it that has no label, and does not count them. |
 | The team edits or deletes the record later | ArgoCD stops reaching the cluster, and instances show it, as with any cluster. runtime-manager does not repair a record it does not own. |
-| Two runtime-manager clusters on one server | Adopt refuses a record whose server another cluster uses. |
+| Two runtime-manager clusters on one server | Adopt refuses a record whose server another cluster uses. Onboard and an endpoint move follow the same rule. |

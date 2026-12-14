@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
@@ -313,5 +316,314 @@ func TestFindProject(t *testing.T) {
 			t.Errorf("a proxy's 404 %s: found %v err %v, want an error", body, found, err)
 		}
 		proxy.Close()
+	}
+}
+
+// answering returns a client of a server that gives every request the same
+// answer. length, when set, is the Content-Length it claims.
+func answering(t *testing.T, code int, body string, length int) *argocd.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if length > 0 {
+			w.Header().Set("Content-Length", strconv.Itoa(length))
+		}
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return argocd.New(adapter.ArgoCDInstance{URL: srv.URL}, nil)
+}
+
+// Which answers say "not found", "ArgoCD failed" and "ArgoCD is not there".
+func TestErrorKinds(t *testing.T) {
+	const front = "argocd: 404 from something in front of ArgoCD: "
+	for _, tc := range []struct {
+		name                          string
+		code                          int
+		body                          string
+		notFound, unavailable, server bool
+		msg                           string
+	}{
+		{"404 HTML", 404, "<html>no route</html>\n", false, true, false, front + "<html>no route</html>"},
+		{"404 empty", 404, "", false, true, false, front},
+		{"404 JSON without a code", 404, `{"message":"no route"}`, false, true, false, front + "no route"},
+		{"404 JSON with the HTTP code", 404, `{"message":"no route","code":404}`, false, true, false, front + "no route"},
+		{"404 with another gRPC code", 404, `{"message":"no route","code":12}`, false, true, false, front + "no route"},
+		{"404 long text", 404, strings.Repeat("é", 300), false, true, false, front + strings.Repeat("é", 200)},
+		{"404 from ArgoCD", 404, `{"error":"gone","message":"gone","code":5}`, true, false, false, "argocd: 404: gone"},
+		{"code 5 without a 404", 400, `{"message":"odd","code":5}`, false, false, false, "argocd: 400: odd"},
+		{"500 from ArgoCD", 500, `{"message":"boom","code":13}`, false, true, true, "argocd: 500: boom"},
+		{"429 from ArgoCD", 429, `{"message":"slow down","code":8}`, false, true, true, "argocd: 429: slow down"},
+		{"500 HTML", 500, "<html>oops</html>", false, true, false, "argocd: 500: <html>oops</html>"},
+		{"502 JSON without a code", 502, `{"message":"bad gateway"}`, false, true, false, "argocd: 502: bad gateway"},
+		{"429 from a proxy", 429, "slow down", false, true, false, "argocd: 429: slow down"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := answering(t, tc.code, tc.body, 0).GetApplication(ctx, "c1-x", "argocd", "addons-c1")
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if got := errors.Is(err, argocd.ErrNotFound); got != tc.notFound {
+				t.Errorf("ErrNotFound = %v, want %v", got, tc.notFound)
+			}
+			if got := errors.Is(err, argocd.ErrUnavailable); got != tc.unavailable {
+				t.Errorf("ErrUnavailable = %v, want %v", got, tc.unavailable)
+			}
+			if got := errors.Is(err, argocd.ErrServer); got != tc.server {
+				t.Errorf("ErrServer = %v, want %v", got, tc.server)
+			}
+			if err.Error() != tc.msg {
+				t.Errorf("message = %q, want %q", err, tc.msg)
+			}
+		})
+	}
+}
+
+// Only ArgoCD's own 403 says that the token may not do this.
+func TestDenied(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		body string
+		want bool
+	}{
+		{403, `{"message":"permission denied","code":7}`, true},
+		{403, `{"message":"blocked"}`, false},
+		{403, "<html>blocked</html>", false},
+		{401, `{"message":"no session","code":16}`, false},
+	} {
+		_, err := answering(t, tc.code, tc.body, 0).GetApplication(ctx, "c1-x", "argocd", "addons-c1")
+		var ae *argocd.Error
+		if !errors.As(err, &ae) || ae.Denied() != tc.want {
+			t.Errorf("%d %s: %v, want Denied %v", tc.code, tc.body, err, tc.want)
+		}
+	}
+}
+
+// A 200 that is not ArgoCD's whole JSON answer is never read as "nothing
+// there" or as "done".
+func TestAnswerMustBeWholeJSON(t *testing.T) {
+	const list = `{"items":[{"name":"c1","server":"https://10.0.0.10:6443"}]}`
+	for _, tc := range []struct {
+		name, body string
+		length     int
+	}{
+		{"empty", "", 0},
+		{"HTML", "<html>sign in</html>", 0},
+		{"lost before the first byte", "", len(list)},
+		{"cut halfway", list[:20], len(list)},
+		{"whole JSON, more announced", list, 2 * len(list)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := answering(t, 200, tc.body, tc.length)
+			_, lerr := c.ListClusters(ctx, "", "")
+			_, aerr := c.ListApplications(ctx, "addons-c1")
+			_, cerr := c.CreateApplication(ctx, app())
+			_, verr := c.Version(ctx)
+			for call, err := range map[string]error{
+				"list clusters": lerr, "list applications": aerr, "create application": cerr, "version": verr,
+				"delete application": c.DeleteApplication(ctx, "c1-x", "argocd", "addons-c1", true),
+				"delete project":     c.DeleteProject(ctx, "addons-c1"),
+				"delete cluster":     c.DeleteClusterByServer(ctx, "https://10.0.0.10:6443"),
+			} {
+				if !errors.Is(err, argocd.ErrUnavailable) || errors.Is(err, argocd.ErrNotFound) {
+					t.Errorf("%s: err = %v, want ErrUnavailable", call, err)
+				}
+			}
+		})
+	}
+}
+
+// The token check needs ArgoCD's answer too: a login page is no proof.
+func TestVersionTokenProofMustBeJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/version" {
+			_, _ = w.Write([]byte(`{"Version":"v3"}`))
+			return
+		}
+		_, _ = w.Write([]byte("<html>sign in</html>"))
+	}))
+	t.Cleanup(srv.Close)
+	if _, err := argocd.New(adapter.ArgoCDInstance{URL: srv.URL}, nil).Version(ctx); !errors.Is(err, argocd.ErrUnavailable) {
+		t.Errorf("err = %v, want ErrUnavailable", err)
+	}
+}
+
+// JSON of another shape is a problem of that one answer, not of ArgoCD.
+func TestAnswerOfAnotherShape(t *testing.T) {
+	_, err := answering(t, 200, `{"items":"x"}`, 0).ListClusters(ctx, "", "")
+	if err == nil || errors.Is(err, argocd.ErrUnavailable) {
+		t.Errorf("err = %v, want an error that is not ErrUnavailable", err)
+	}
+}
+
+// A list without the items key is not ArgoCD's: a proxy may answer {} to
+// everything. ArgoCD sends null for an empty list.
+func TestListNeedsItems(t *testing.T) {
+	for _, tc := range []struct {
+		body  string
+		empty bool
+	}{
+		{`{}`, false}, {`{"message":"ok"}`, false}, {`{"metadata":{}}`, false}, {`null`, false},
+		{`{"items":null}`, true}, {`{"items":[]}`, true},
+	} {
+		c := answering(t, 200, tc.body, 0)
+		recs, cerr := c.ListClusters(ctx, "", "")
+		apps, aerr := c.ListApplications(ctx, "addons-c1")
+		for call, err := range map[string]error{"list clusters": cerr, "list applications": aerr} {
+			if tc.empty && err != nil {
+				t.Errorf("%s %s: err = %v, want an empty list", call, tc.body, err)
+			}
+			if !tc.empty && (!errors.Is(err, argocd.ErrUnavailable) || errors.Is(err, argocd.ErrServer)) {
+				t.Errorf("%s %s: err = %v, want ErrUnavailable and not ErrServer", call, tc.body, err)
+			}
+		}
+		if len(recs) != 0 || len(apps) != 0 {
+			t.Errorf("%s: %d records, %d Applications", tc.body, len(recs), len(apps))
+		}
+		if _, err := c.ManagedResources(ctx, "c1-x", "argocd", "addons-c1"); err != nil {
+			t.Errorf("managed resources %s: %v", tc.body, err)
+		}
+	}
+}
+
+func TestAnswerSize(t *testing.T) {
+	const mib = 1 << 20
+	const list = `{"items":[{"name":"c1","server":"https://10.0.0.10:6443"}]}`
+	got, err := answering(t, 200, strings.Repeat(" ", 17*mib)+list, 0).ListClusters(ctx, "", "")
+	if err != nil || len(got) != 1 {
+		t.Errorf("17 MiB: %d records, err %v", len(got), err)
+	}
+	// The answer is valid JSON up to the limit: it must not be cut there.
+	_, err = answering(t, 200, list+strings.Repeat(" ", 64*mib), 0).ListClusters(ctx, "", "")
+	if err == nil || !strings.Contains(err.Error(), "larger than 64 MiB") {
+		t.Errorf("over the limit: err = %v", err)
+	}
+}
+
+// A server can be a part of the URL of a call. One from an older build may hold
+// a password, so an error of the connection names only the instance.
+func TestConnectionErrorHidesServer(t *testing.T) {
+	c := argocd.New(adapter.ArgoCDInstance{URL: "http://svc:CANARY@127.0.0.1:1/argo"}, nil)
+	const server = "https://svc:CANARY@10.0.0.10:6443"
+	_, lerr := c.ListClusters(t.Context(), "", server)
+	for what, err := range map[string]error{"list": lerr, "delete": c.DeleteClusterByServer(t.Context(), server)} {
+		if !errors.Is(err, argocd.ErrUnavailable) || strings.Contains(err.Error(), "CANARY") || !strings.Contains(err.Error(), "http://127.0.0.1:1/argo") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
+// A connection error names the call, so the reader knows what failed. The 2 calls
+// with the server of a cluster in their URL have a fixed text in its place.
+func TestConnectionErrorNamesCall(t *testing.T) {
+	c := argocd.New(adapter.ArgoCDInstance{URL: "http://svc:CANARY@127.0.0.1:1/argo"}, nil)
+	const base, server = " http://127.0.0.1:1/argo/api/v1/", "https://svc:CANARY@10.0.0.10:6443"
+	_, named := c.ListClusters(t.Context(), "c1", "")
+	_, at := c.ListClusters(t.Context(), "", server)
+	_, create := c.CreateCluster(t.Context(), api.Cluster{Name: "c1", Server: server}, true)
+	_, project := c.GetProject(t.Context(), "addons-c1")
+	_, apps := c.ListApplications(t.Context(), "addons-c1")
+	_, objects := c.ManagedResources(t.Context(), "c1-x", "argocd", "addons-c1")
+	for call, err := range map[string]error{
+		"GET" + base + "clusters: ":                               named,
+		"GET" + base + "clusters (the record of one server): ":    at,
+		"DELETE" + base + "clusters (the record of one server): ": c.DeleteClusterByServer(t.Context(), server),
+		"POST" + base + "clusters: ":                              create,
+		"GET" + base + "projects/addons-c1: ":                     project,
+		"GET" + base + "applications: ":                           apps,
+		"GET" + base + "applications/c1-x/managed-resources: ":    objects,
+	} {
+		if !errors.Is(err, argocd.ErrUnavailable) || !strings.Contains(err.Error(), ": "+call) || strings.Contains(err.Error(), "CANARY") {
+			t.Errorf("err = %v, want %q", err, call)
+		}
+	}
+}
+
+// An instance from before the url was checked can have one that does not parse.
+// Its error names the instance and not the url, which can hold a password.
+func TestBrokenInstanceURL(t *testing.T) {
+	for _, u := range []string{"http://svc:CANARY@argocd.example.com:port", "http://svc:CAN ARY@argocd.example.com", "http://argocd.example.com/%zz?x=CANARY"} {
+		_, err := argocd.New(adapter.ArgoCDInstance{Name: "a1", URL: u}, nil).Version(t.Context())
+		if err == nil || errors.Is(err, argocd.ErrUnavailable) || err.Error() != "argocd: the url of ArgoCD instance a1 is not valid" {
+			t.Errorf("err = %v", err)
+		}
+	}
+}
+
+// No answer in time is its own kind, because ArgoCD may wait for a cluster. It
+// is not one when the caller stopped, or when nothing took the request.
+func TestTimeoutKind(t *testing.T) {
+	hc := &http.Client{Timeout: 50 * time.Millisecond}
+	get := func(ctx context.Context, url string) error {
+		_, err := argocd.New(adapter.ArgoCDInstance{URL: url}, hc).GetApplication(ctx, "c1-x", "argocd", "addons-c1")
+		return err
+	}
+	serve := func(h http.HandlerFunc) string {
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	silent := serve(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	half := serve(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"metadata":`))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	answer := func(code int, body string) string {
+		return serve(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code); _, _ = w.Write([]byte(body)) })
+	}
+	short, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer cancel()
+	for name, tc := range map[string]struct {
+		err             error
+		timeout, server bool
+	}{
+		"no answer":               {get(ctx, silent), true, false},
+		"half an answer":          {get(ctx, half), true, false},
+		"504 from a proxy":        {get(ctx, answer(504, "<html>upstream timed out</html>")), true, false},
+		"504 JSON without a code": {get(ctx, answer(504, `{"message":"timeout"}`)), true, false},
+		"504 from ArgoCD":         {get(ctx, answer(504, `{"message":"timeout","code":4}`)), false, true},
+		"502 from a proxy":        {get(ctx, answer(502, "bad gateway")), false, false},
+		"the caller stopped":      {get(short, silent), false, false},
+		"refused":                 {get(ctx, "http://127.0.0.1:1"), false, false},
+	} {
+		if !errors.Is(tc.err, argocd.ErrUnavailable) {
+			t.Errorf("%s: err = %v, want ErrUnavailable", name, tc.err)
+		}
+		if got := errors.Is(tc.err, argocd.ErrTimeout); got != tc.timeout {
+			t.Errorf("%s: ErrTimeout = %v, want %v (%v)", name, got, tc.timeout, tc.err)
+		}
+		if got := errors.Is(tc.err, argocd.ErrServer); got != tc.server {
+			t.Errorf("%s: ErrServer = %v, want %v", name, got, tc.server)
+		}
+	}
+}
+
+// Only the calls in which ArgoCD can wait for the cluster get the longer time.
+func TestTargetTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := argocd.New(adapter.ArgoCDInstance{URL: srv.URL}, &http.Client{Timeout: 50 * time.Millisecond}).WithTargetTimeout(5 * time.Second)
+	_, create := c.CreateApplication(ctx, app())
+	_, upsert := c.UpsertApplication(ctx, app())
+	_, managed := c.ManagedResources(ctx, "c1-x", "argocd", "addons-c1")
+	for call, err := range map[string]error{"create": create, "upsert": upsert, "managed resources": managed} {
+		if err != nil {
+			t.Errorf("%s: %v", call, err)
+		}
+	}
+	_, get := c.GetApplication(ctx, "c1-x", "argocd", "addons-c1")
+	_, lists := c.ListApplications(ctx, "addons-c1")
+	_, records := c.ListClusters(ctx, "", "")
+	_, project := c.GetProject(ctx, "addons-c1")
+	_, put := c.UpsertProject(ctx, api.AppProject{})
+	for call, err := range map[string]error{"get": get, "list": lists, "records": records, "project": project, "upsert project": put,
+		"delete": c.DeleteApplication(ctx, "c1-x", "argocd", "addons-c1", true)} {
+		if !errors.Is(err, argocd.ErrTimeout) {
+			t.Errorf("%s: err = %v, want ErrTimeout", call, err)
+		}
 	}
 }

@@ -88,6 +88,12 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, r
 	if inst.Status != "active" {
 		return cl, nil, false, fail(http.StatusConflict, "ArgoCD instance %s is %s and takes no new clusters", inst.Name, inst.Status)
 	}
+	// Before the record is read: write checks that the url is still the one
+	// of resolved, so the record is from that ArgoCD too.
+	resolved, err := s.Registry.Get(ctx, inst.Name)
+	if err != nil {
+		return cl, nil, false, fail(http.StatusUnprocessableEntity, "%v", err)
+	}
 	rec, err := s.Find(ctx, inst.Name, name)
 	var ae *Error
 	if errors.As(err, &ae) && ae.Status == http.StatusNotFound && halfAdopted(cur, inst.Name) {
@@ -97,15 +103,11 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, r
 		return cl, nil, false, err
 	}
 	if !rec.Adoptable {
-		return cl, nil, false, fail(http.StatusConflict, "the record %s cannot be adopted: %s", name, rec.Reason)
+		return cl, nil, false, cannotAdopt(name, rec.Reason)
 	}
 	want, err := row(rec, inst.Name, req)
 	if err != nil {
 		return cl, nil, false, err
-	}
-	resolved, err := s.Registry.Get(ctx, inst.Name)
-	if err != nil {
-		return cl, nil, false, fail(http.StatusUnprocessableEntity, "%v", err)
 	}
 	ac := s.NewArgoCD(resolved)
 	exists, err := checkProject(ctx, ac, name)
@@ -118,6 +120,10 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, r
 	}
 	cl, err = s.write(ctx, p, ac, cur, want, rec.ServerVersion)
 	return cl, nil, err == nil, err
+}
+
+func cannotAdopt(name, reason string) error {
+	return fail(http.StatusConflict, "the record %s cannot be adopted: %s", name, reason)
 }
 
 // refuseLive returns a 409 that says why a live cluster cannot be adopted by
@@ -192,21 +198,24 @@ func row(rec Record, instance string, req Request) (store.Cluster, error) {
 	}, nil
 }
 
-// checkProject reports whether the cluster's AppProject exists. One without
-// runtime-manager's label is someone else's: 409.
+// checkProject is onboard.CheckProject with an error of this package.
 func checkProject(ctx context.Context, ac *argocd.Client, cluster string) (bool, error) {
-	name := onboard.ProjectName(cluster)
-	got, found, err := ac.FindProject(ctx, name)
-	if err != nil {
-		return false, fail(http.StatusBadGateway, "ArgoCD project: %v", err)
+	exists, err := onboard.CheckProject(ctx, ac, cluster)
+	return exists, ownErr(err)
+}
+
+// ownErr turns an *onboard.Error or a *clusterlogin.Error into an error of this
+// package.
+func ownErr(err error) error {
+	var oe *onboard.Error
+	var le *clusterlogin.Error
+	switch {
+	case errors.As(err, &oe):
+		return fail(oe.Status, "%s", oe.Msg)
+	case errors.As(err, &le):
+		return fail(le.Status, "%s", le.Msg)
 	}
-	if !found {
-		return false, nil
-	}
-	if !onboard.ManagedByUs(got.Metadata) {
-		return true, fail(http.StatusConflict, "ArgoCD already has a project %s that runtime-manager did not make (no label %s=%s); rename or delete it first", name, onboard.LabelManagedBy, onboard.ManagedBy)
-	}
-	return true, nil
+	return err
 }
 
 func newPlan(ctx context.Context, ac *argocd.Client, rec Record, want store.Cluster, exists bool) (*Plan, error) {
@@ -230,6 +239,15 @@ func newPlan(ctx context.Context, ac *argocd.Client, rec Record, want store.Clus
 func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Client, cur, want store.Cluster, version string) (store.Cluster, error) {
 	var out store.Cluster
 	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
+		// First: after this the instance cannot change its namespace, so ac
+		// stays right for the rest of the call.
+		inst, err := clusterlogin.CheckURL(tx, ac)
+		if err != nil {
+			return ownErr(err)
+		}
+		if inst.Namespace != ac.Instance().Namespace {
+			return fail(http.StatusConflict, "the namespace of ArgoCD instance %s changed during this call: send the call again", inst.Name)
+		}
 		// UpsertCluster replaces any row, so check that it is still the
 		// row the checks ran on. The cluster lock makes a change rare. A
 		// change of record_servers does not move rv, and it may say that an
@@ -240,6 +258,16 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 		}
 		if now.RV != cur.RV || !slices.Equal(now.RecordServers, cur.RecordServers) {
 			return fail(http.StatusConflict, "cluster %s changed during this call; retry", want.Name)
+		}
+		// Again, with the write: the cluster lock does not stop a call for
+		// another name with the same server.
+		err = tx.CheckServer(want.Name, want.ArgoCDInstance, want.Endpoint.Server)
+		var used *store.ServerUsedError
+		if errors.As(err, &used) {
+			return cannotAdopt(want.Name, used.Error())
+		}
+		if err != nil {
+			return err
 		}
 		if out, err = tx.UpsertCluster(want); err != nil {
 			return err
@@ -256,6 +284,10 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 	if err != nil {
 		return out, err
 	}
+	// Again, for a project made since the first check.
+	if _, err := checkProject(ctx, ac, want.Name); err != nil {
+		return out, err
+	}
 	if _, err := ac.UpsertProject(ctx, onboard.Project(want.Name, repos)); err != nil {
 		return out, fail(http.StatusBadGateway, "ArgoCD project upsert: %v", err)
 	}
@@ -265,6 +297,9 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 		}
 	}
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+		if _, err := clusterlogin.CheckURL(tx, ac); err != nil {
+			return ownErr(err)
+		}
 		now, err := tx.GetClusterForUpdate(want.Name)
 		if err != nil {
 			return err

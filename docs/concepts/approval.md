@@ -15,7 +15,21 @@ reconcile:
   orphan_scan_interval: 1h             # default 1h
 ```
 
-The first rule that matches a change picks its gate. An empty list matches everything, and `cluster_selector` needs every label it lists. A rule with `gate: none` means "not gated", so you can exempt a case before a wider rule. A rule that names a gate that is not defined stops the server at start. So does an `http` gate whose `secret_env` variable is empty or unset. Secrets are never in the file: `secret_env` and `token_env` name environment variables.
+The first rule that matches a change picks its gate. An empty list matches everything, and `cluster_selector` needs every label it lists. A rule with `gate: none` means "not gated", so you can exempt a case before a wider rule. A rule that names a gate that is not defined stops the server at start. So does a rule with an unknown kind, and an `http` gate whose `secret_env` variable is empty or unset. Secrets are never in the file: `secret_env` and `token_env` name environment variables.
+
+## The kinds of change
+
+| Kind | The change |
+|---|---|
+| `install` | A new addon instance |
+| `update` | A change of an addon instance |
+| `uninstall` | `DELETE` of an addon instance |
+| `adopt` | `:adopt` of an addon instance |
+| `offboard` | `DELETE` of a cluster: an offboard, or the release of an adopted cluster |
+| `update-endpoint` | `PATCH /v1/clusters/{c}/argocd-endpoint` |
+| `namespace-delete` | `DELETE` of a namespace |
+
+A rule with any other kind stops the server at start, and the error lists the kinds. runtime-manager cannot check `env`, `cluster_selector`, `addons` and `categories` in this way, because clusters and addons can come later. A typing mistake there matches nothing, so the change goes on to the next rule, or runs with no approval. Test a new rule with a change that must wait.
 
 ## The http gate
 

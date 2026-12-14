@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	argoapi "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -195,18 +197,15 @@ func TestRotateFailsKeepsOldToken(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
 	cur := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
+	old := h.tokenSecrets(t)
 	h.argo.RejectServer(argoServer)
 	r := h.do("POST", "/v1/clusters/c1:rotate-token", rotateKubeconfig, "If-Match", etag(cur))
 	if r.Code != 502 {
 		t.Fatalf("rotate: %d %s", r.Code, r.Body)
 	}
 	// The old Secret is still there, and the old token is still in ArgoCD.
-	var hasOld bool
-	for _, n := range h.tokenSecrets(t) {
-		hasOld = hasOld || n == "argocd-manager-token"
-	}
-	if !hasOld {
-		t.Errorf("old Secret was deleted: %v", h.tokenSecrets(t))
+	if len(old) != 1 || !slices.Contains(h.tokenSecrets(t), old[0]) {
+		t.Errorf("old Secret %v was deleted: %v", old, h.tokenSecrets(t))
 	}
 	if got := h.argo.ClustersNamed("c1"); len(got) != 1 || got[0].Config.BearerToken != "jwt-1" {
 		t.Errorf("argocd = %+v", got)
@@ -287,8 +286,9 @@ func TestRotateLeftoverSetsLastError(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
 	cur := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
-	const other = "https://10.9.9.9:6443"
+	const other = "https://10.0.0.99:6443"
 	h.argo.PutCluster(argoapi.Cluster{Name: "c1", Server: other})
+	storetest.Exec(t, h.store, `UPDATE clusters SET record_servers = $1`, []string{argoServer, other}) // from a move
 	h.argo.FailClusterDelete(other)
 	r := h.do("POST", "/v1/clusters/c1:rotate-token", rotateKubeconfig, "If-Match", etag(cur))
 	if r.Code != 200 {

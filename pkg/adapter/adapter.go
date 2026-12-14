@@ -55,8 +55,10 @@ type ClusterAccessProvider interface {
 
 // LoginInput is what a ClusterAuthStrategy gets.
 type LoginInput struct {
-	Cluster     ClusterInfo
-	Kubeconfig  []byte // nil unless NeedsBootstrap
+	Cluster ClusterInfo
+	// Kubeconfig is nil unless NeedsBootstrap. It comes from outside: read it
+	// only with Clientset or RESTConfig of pkg/adapter/kubeconfig.
+	Kubeconfig  []byte
 	Credentials CredentialStore
 	// Material is login material sent with the request (a token, a client
 	// key or cert). It lives in the memory of that request only. It is never
@@ -64,6 +66,13 @@ type LoginInput struct {
 	Material json.RawMessage
 	// CA is the resolved CA PEM. The core sets it.
 	CA []byte
+	// Shared, for Rotate and Cleanup, is why another live cluster may use what
+	// the strategy made on this API server ("cluster c2 ... used the same API
+	// server then"), or "" when none does. While it is set, the strategy
+	// deletes only tokens that it can prove it made for Cluster alone, for
+	// example by a label with the cluster's name. It keeps every other token,
+	// and the account they belong to.
+	Shared string
 }
 
 // ClusterAuthStrategy produces the login material ArgoCD uses for a cluster.
@@ -74,14 +83,19 @@ type ClusterAuthStrategy interface {
 }
 
 // TokenRotator is an optional part of a ClusterAuthStrategy. Rotate makes a
-// new token and returns the login that uses it. finish deletes the old token.
-// The core calls finish only after ArgoCD accepted cfg.
+// new token and returns the login that uses it. The core calls finish only
+// after ArgoCD accepted cfg.
 type TokenRotator interface {
-	Rotate(ctx context.Context, in LoginInput) (cfg argocd.ClusterConfig, finish func(context.Context) error, err error)
+	Rotate(ctx context.Context, in LoginInput) (cfg argocd.ClusterConfig, finish FinishRotation, err error)
 }
 
+// FinishRotation deletes the old tokens of the cluster. kept names those that
+// stay because of LoginInput.Shared, also when err is set.
+type FinishRotation func(ctx context.Context) (kept []string, err error)
+
 // Cleaner is an optional part of a ClusterAuthStrategy. Cleanup removes what
-// the strategy created on the cluster.
+// the strategy created on the cluster. Its error also says what was kept and
+// why, for example because of LoginInput.Shared.
 type Cleaner interface {
 	Cleanup(ctx context.Context, in LoginInput) error
 }

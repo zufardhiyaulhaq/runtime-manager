@@ -50,6 +50,11 @@ func OpenInSchema(ctx context.Context, url, schema string) (*Store, error) {
 	return open(ctx, url, schema)
 }
 
+// minPoolSize is the size of the pool when the URL does not set pool_max_conns
+// and the machine has fewer CPUs. The reconciler holds a connection while it
+// waits for a write to ArgoCD, and the API needs the others.
+const minPoolSize = 20
+
 func open(ctx context.Context, url, schema string) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
@@ -57,6 +62,15 @@ func open(ctx context.Context, url, schema string) (*Store, error) {
 	}
 	if schema != "" {
 		cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	}
+	// pgxpool takes pool_max_conns out of the parameters. pgx itself does not
+	// know it and keeps it, so this tells if the URL sets it.
+	plain, err := pgx.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	if _, set := plain.RuntimeParams["pool_max_conns"]; !set {
+		cfg.MaxConns = max(cfg.MaxConns, minPoolSize)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -69,7 +83,7 @@ func open(ctx context.Context, url, schema string) (*Store, error) {
 		}
 	}
 	lcfg := cfg.Copy()
-	lcfg.MaxConns, lcfg.MinConns = lockPoolSize, 0
+	lcfg.MaxConns, lcfg.MinConns = LockConnections, 0
 	lockPool, err := pgxpool.NewWithConfig(ctx, lcfg)
 	if err != nil {
 		pool.Close()
@@ -86,8 +100,9 @@ const clusterLockClass = 1919773548
 // hash of the schema and the name.
 const clusterLockKey = `1919773548, hashtext(current_schema() || '/' || $1)`
 
-// lockPoolSize is the most cluster operations that run at once per replica.
-const lockPoolSize = 8
+// LockConnections is the most cluster operations that run at once per replica:
+// each one holds a connection of the pool for cluster locks.
+const LockConnections = 8
 
 // lockWait is how long LockCluster waits for a free lock connection.
 const lockWait = 2 * time.Second
@@ -193,7 +208,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return nil
 }
 
-// Migrated reports whether every embedded migration has been applied.
+// Migrated reports whether every embedded migration has been applied. More of them
+// is fine: a later build ran its own. So during a rollout the replicas of this build
+// stay ready, also after the first new one has migrated.
 func (s *Store) Migrated(ctx context.Context) (bool, error) {
 	var n int
 	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n)
@@ -204,7 +221,7 @@ func (s *Store) Migrated(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return n == len(MigrationNames()), nil
+	return n >= len(MigrationNames()), nil
 }
 
 func migrationVersion(name string) (int, error) {

@@ -65,7 +65,8 @@ func (s *Service) inventory(name string) (adapter.ClusterInventory, error) {
 }
 
 // check runs on every cluster an inventory returns. The labels get the same
-// check as the labels of a request.
+// check as the labels of a request. The URLs of the endpoint are checked only
+// where they are new: in the onboarding after Lookup, and in Resync.
 func check(c adapter.InventoryCluster) error {
 	if clusterlogin.TrimServer(c.Endpoint.Server) == "" {
 		return errors.New("it has no endpoint.server")
@@ -73,8 +74,23 @@ func check(c adapter.InventoryCluster) error {
 	return validate.Labels(c.Labels)
 }
 
+// checkListed is check for the entry c of cluster cl in a re-read. The URLs of
+// an endpoint that cl does not use are checked too, because the note about them
+// shows the server. The one that cl uses is not: an older build may have stored
+// it, and the env and labels of cl must still follow the inventory.
+func checkListed(cl store.Cluster, c adapter.InventoryCluster) error {
+	if err := check(c); err != nil || sameEndpoint(cl.Endpoint, c.Endpoint) {
+		return err
+	}
+	if err := validate.Endpoint(clusterlogin.TrimServer(c.Endpoint.Server), c.Endpoint.ProxyURL); err != nil {
+		return fmt.Errorf("endpoint.%w", err)
+	}
+	return nil
+}
+
 // Lookup reads one cluster from inventory inv. An unknown inventory is
 // ErrUnknown; a cluster the inventory does not know is adapter.ErrNotFound.
+// The caller checks the URLs of the endpoint (validate.Endpoint).
 // Any other error means the inventory is down or gave a bad answer, and it
 // names the inventory.
 func (s *Service) Lookup(ctx context.Context, inv, name string) (adapter.InventoryCluster, error) {
@@ -171,7 +187,7 @@ func (s *Service) Resync(ctx context.Context, name string) error {
 			}
 			continue
 		}
-		if err := check(c); err != nil {
+		if err := checkListed(cl, c); err != nil {
 			bad[cl.Name] = err.Error()
 			continue
 		}

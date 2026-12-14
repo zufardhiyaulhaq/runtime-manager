@@ -5,6 +5,7 @@ package argocdfake
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,21 +36,40 @@ type Server struct {
 	managed  map[string][]api.ResourceDiff
 	clusters map[string]api.Cluster // by server, as in ArgoCD
 	projects map[string]api.AppProject
-	deletes  []Delete
-	fail     map[string]int
-	reject   map[string]int
-	queries  map[string]url.Values
-	calls    map[string]int
+	// afterRead holds projects that appear after the next read of their name.
+	afterRead map[string]api.AppProject
+	deletes   []Delete
+	fail      map[string]failure
+	proxy     []string // prefixes a proxy answers with its own 404
+	reject    map[string]int
+	queries   map[string]url.Values
+	calls     map[string]int
 	// Cluster record behaviour.
 	rejectServer     map[string]bool
 	unreachable      map[string]bool
 	failDelete       map[string]int
 	clusterCalls     []string
 	ignoreNameFilter bool
+	hideClusters     bool
 	forbidMissing    bool
 	goneBeforeDelete map[string]bool
 	holdCreate       *hold
 	lostCreate       *lost
+	// broken holds the objects that ArgoCD itself cannot work on, by name.
+	broken map[string]broken
+	// hang holds the objects on which a request gets no answer, with the
+	// method ("" is every one), and hung counts these requests.
+	hang   map[string]string
+	hung   int
+	onHang func()
+	// hidden holds the applications that a list leaves out.
+	hidden map[string]bool
+	// afterList holds applications that change right after the next list.
+	afterList []api.Application
+	// delay is how long every request takes. running and most count the
+	// requests at the same time, and total counts all of them.
+	delay                time.Duration
+	running, most, total int
 	// slowDelete makes a cascade delete keep the application with a
 	// deletionTimestamp, like ArgoCD while its finalizer runs.
 	slowDelete bool
@@ -66,11 +86,22 @@ type lost struct {
 	thenDown bool // the next cluster list fails too
 }
 
+// broken is what Break injects: the answer, for one method or for all ("").
+type broken struct {
+	method     string
+	code, grpc int
+}
+
+// failure is one injected answer. grpc is the gRPC code in its body, 0 for
+// none.
+type failure struct{ code, grpc int }
+
 // New starts a fake that accepts only token.
 func New(token string) *Server {
 	s := &Server{token: token, apps: map[string]api.Application{}, managed: map[string][]api.ResourceDiff{}, clusters: map[string]api.Cluster{},
-		projects: map[string]api.AppProject{}, fail: map[string]int{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{},
-		rejectServer: map[string]bool{}, unreachable: map[string]bool{}, failDelete: map[string]int{}, goneBeforeDelete: map[string]bool{}}
+		projects: map[string]api.AppProject{}, afterRead: map[string]api.AppProject{}, fail: map[string]failure{}, reject: map[string]int{}, queries: map[string]url.Values{}, calls: map[string]int{},
+		rejectServer: map[string]bool{}, unreachable: map[string]bool{}, failDelete: map[string]int{}, goneBeforeDelete: map[string]bool{},
+		broken: map[string]broken{}, hang: map[string]string{}, hidden: map[string]bool{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -80,10 +111,144 @@ func (s *Server) Close()      { s.srv.Close() }
 
 // FailNext makes the next request whose path starts with prefix return code.
 // A prefix with a method ("POST /api/v1/projects") fails only that method.
-func (s *Server) FailNext(prefix string, code int) {
+// The body is JSON without a gRPC code, as a gateway in front of ArgoCD may
+// answer.
+func (s *Server) FailNext(prefix string, code int) { s.FailNextWith(prefix, code, 0) }
+
+// FailNextWith is FailNext with the gRPC code that ArgoCD puts in its own
+// errors: 5 not found (404), 7 permission denied (403), 13 internal (500).
+func (s *Server) FailNextWith(prefix string, code, grpc int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.fail[prefix] = code
+	s.fail[prefix] = failure{code: code, grpc: grpc}
+}
+
+// Break makes every request about one object fail with code, until Mend, as
+// ArgoCD does when it cannot work on that object: its own error body with the
+// gRPC code grpc. method "" is every method. The name is the one in the path or
+// in the body of a create. Some calls have their own: "list:<project>" is the
+// application list, "managed-resources:<application>" that call, and
+// "record:<server>" the cluster list of one server. The text of the error is
+// different each time, like one that has a source port in it.
+func (s *Server) Break(method, name string, code, grpc int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.broken[name] = broken{method: method, code: code, grpc: grpc}
+}
+
+// Hang makes every request about one object get no answer until the client goes
+// away, as ArgoCD does while it waits for a cluster that drops packets. Nothing
+// is saved. The names are those of Break, and "*" is every request.
+func (s *Server) Hang(method, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hang[name] = method
+}
+
+// OnHang makes every request that Hang holds call f when it arrives.
+func (s *Server) OnHang(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onHang = f
+}
+
+// Hung returns how many requests Hang held.
+func (s *Server) Hung() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hung
+}
+
+// Mend undoes Break and Hang.
+func (s *Server) Mend(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.broken, name)
+	delete(s.hang, name)
+}
+
+// about returns the name that Break uses for a request. It leaves the body as
+// it was.
+func about(r *http.Request) string {
+	if r.Method == http.MethodPost {
+		raw, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		var b struct {
+			Name     string `json:"name"` // a cluster record
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Project api.AppProject `json:"project"`
+		}
+		_ = json.Unmarshal(raw, &b)
+		return b.Name + b.Metadata.Name + b.Project.Metadata.Name
+	}
+	if p := r.URL.Query().Get("projects"); p != "" {
+		return "list:" + p
+	}
+	if server := r.URL.Query().Get("server"); server != "" {
+		return "record:" + server
+	}
+	seg := strings.Split(r.URL.Path, "/") // /api/v1/<kind>/<name>
+	if len(seg) == 6 && seg[5] == "managed-resources" {
+		return seg[5] + ":" + seg[4]
+	}
+	if len(seg) > 4 {
+		return seg[4]
+	}
+	return ""
+}
+
+// Hide makes every application list leave the named application out, as
+// ArgoCD does for a token that may not see it. A read by name still finds it.
+func (s *Server) Hide(app string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hidden[app] = true
+}
+
+// PutAppAfterList stores a right after the next application list, as if someone
+// changed it between 2 calls of the client.
+func (s *Server) PutAppAfterList(a api.Application) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.afterList = append(s.afterList, a)
+}
+
+// Delay makes every request take d. Requests at the same time do not wait for
+// each other.
+func (s *Server) Delay(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.delay = d
+}
+
+// Total returns how many requests came, and the most of them at the same time.
+func (s *Server) Total() (total, most int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.total, s.most
+}
+
+// ProxyNotFound makes every request whose path starts with prefix answer an
+// HTML 404, as an ingress does that lost its route to ArgoCD. "/" is every
+// request. Nothing reaches ArgoCD until EndProxyNotFound. A prefix with a
+// method works as in FailNext.
+func (s *Server) ProxyNotFound(prefix string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.proxy = append(s.proxy, prefix)
+}
+
+// EndProxyNotFound ends every ProxyNotFound.
+func (s *Server) EndProxyNotFound() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.proxy = nil
+}
+
+func matches(r *http.Request, prefix string) bool {
+	return strings.HasPrefix(r.URL.Path, prefix) || strings.HasPrefix(r.Method+" "+r.URL.Path, prefix)
 }
 
 // RejectApp makes every create or update of the named application return
@@ -204,6 +369,14 @@ func (s *Server) IgnoreNameFilter() {
 	s.ignoreNameFilter = true
 }
 
+// HideClusters makes every cluster list answer 200 without any record while
+// hide is true. ArgoCD does that for a token that may not read them.
+func (s *Server) HideClusters(hide bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hideClusters = hide
+}
+
 // HoldNextClusterCreate makes the next cluster create wait, after it arrived
 // and before it is saved, until release is called. entered is closed when it
 // arrived. The create is saved after release even if the caller went away,
@@ -269,6 +442,28 @@ func (s *Server) PutApp(a api.Application) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.apps[a.Metadata.Name] = a
+}
+
+// PutProject stores a project as if someone else created or edited it.
+func (s *Server) PutProject(p api.AppProject) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.projects[p.Metadata.Name] = p
+}
+
+// PutProjectAfterRead stores p right after the next read of a project with its
+// name, as if someone else made it between 2 calls of the client.
+func (s *Server) PutProjectAfterRead(p api.AppProject) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.afterRead[p.Metadata.Name] = p
+}
+
+// RemoveProject removes a project as if someone else deleted it.
+func (s *Server) RemoveProject(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.projects, name)
 }
 
 // RemoveApp removes an application as if someone else deleted it. It is not
@@ -393,7 +588,7 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 		}
 		items := []api.Cluster{}
 		for _, c := range s.clusters {
-			if (name == "" || c.Name == name) && (server == "" || c.Server == server) {
+			if !s.hideClusters && (name == "" || c.Name == name) && (server == "" || c.Server == server) {
 				items = append(items, redact(c))
 			}
 		}
@@ -433,7 +628,7 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 		if l := s.lostCreate; l != nil {
 			s.lostCreate = nil
 			if l.thenDown {
-				s.fail["GET /api/v1/clusters"] = http.StatusServiceUnavailable
+				s.fail["GET /api/v1/clusters"] = failure{code: http.StatusServiceUnavailable}
 			}
 			w.WriteHeader(l.code)
 			_, _ = io.WriteString(w, l.body)
@@ -479,6 +674,39 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.total++
+	s.running++
+	s.most = max(s.most, s.running)
+	delay := s.delay
+	held := false
+	for _, name := range []string{about(r), "*"} {
+		if method, ok := s.hang[name]; ok && (method == "" || method == r.Method) {
+			held = true
+		}
+	}
+	if held {
+		s.hung++
+		s.calls[r.Method+" "+r.URL.Path]++
+	}
+	onHang := s.onHang
+	s.mu.Unlock()
+	if held {
+		if onHang != nil {
+			onHang()
+		}
+		<-r.Context().Done()
+		s.mu.Lock()
+		s.running--
+		s.mu.Unlock()
+		return
+	}
+	time.Sleep(delay)
+	defer func() { // runs after the unlock below
+		s.mu.Lock()
+		s.running--
+		s.mu.Unlock()
+	}()
 	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/clusters" {
 		s.mu.Lock()
 		h := s.holdCreate
@@ -504,10 +732,29 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		s.clusterCalls = append(s.clusterCalls, call)
 	}
-	for prefix, code := range s.fail {
-		if strings.HasPrefix(r.URL.Path, prefix) || strings.HasPrefix(r.Method+" "+r.URL.Path, prefix) {
+	for _, prefix := range s.proxy {
+		if matches(r, prefix) {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, "<html><body><h1>404 Not Found</h1></body></html>")
+			return
+		}
+	}
+	for prefix, f := range s.fail {
+		if matches(r, prefix) {
 			delete(s.fail, prefix)
-			writeJSON(w, code, map[string]any{"message": "injected failure"})
+			body := map[string]any{"message": "injected failure"}
+			if f.grpc != 0 {
+				body["code"] = f.grpc
+			}
+			writeJSON(w, f.code, body)
+			return
+		}
+	}
+	if name := about(r); name != "" {
+		if b, ok := s.broken[name]; ok && (b.method == "" || b.method == r.Method) {
+			msg := fmt.Sprintf("cannot work on %s: read tcp 10.0.0.9:%d->10.0.0.10:6443: i/o timeout (fake)", name, 40000+s.total)
+			writeJSON(w, b.code, map[string]any{"error": msg, "message": msg, "code": b.grpc})
 			return
 		}
 	}
@@ -534,13 +781,29 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/v1/projects" && r.Method == http.MethodPost:
 		var body struct {
 			Project api.AppProject `json:"project"`
+			Upsert  bool           `json:"upsert"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		s.projects[body.Project.Metadata.Name] = body.Project
-		writeJSON(w, 200, body.Project)
+		p := body.Project
+		if old, ok := s.projects[p.Metadata.Name]; ok {
+			if !body.Upsert && !reflect.DeepEqual(old.Spec, p.Spec) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"message": "existing project spec is different, use upsert flag to force update", "code": 3})
+				return
+			}
+			// Like ArgoCD: an upsert replaces the spec and keeps the
+			// metadata, so it never adds a label.
+			old.Spec = p.Spec
+			p = old
+		}
+		s.projects[p.Metadata.Name] = p
+		writeJSON(w, 200, p)
 	case strings.HasPrefix(path, "/api/v1/projects/"):
 		name := strings.TrimPrefix(path, "/api/v1/projects/")
 		p, ok := s.projects[name]
+		if later, found := s.afterRead[name]; found && r.Method == http.MethodGet {
+			delete(s.afterRead, name)
+			s.projects[name] = later
+		}
 		if !ok {
 			notFound(w, "project")
 			return
@@ -575,10 +838,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		proj := r.URL.Query().Get("projects")
 		var items []api.Application
 		for _, a := range s.apps {
-			if proj == "" || a.Spec.Project == proj {
+			if !s.hidden[a.Metadata.Name] && (proj == "" || a.Spec.Project == proj) {
 				items = append(items, a)
 			}
 		}
+		for _, a := range s.afterList {
+			s.apps[a.Metadata.Name] = a
+		}
+		s.afterList = nil
 		writeJSON(w, 200, map[string]any{"items": items})
 	case strings.HasPrefix(path, "/api/v1/applications/") && strings.HasSuffix(path, "/managed-resources") && r.Method == http.MethodGet:
 		name := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/applications/"), "/managed-resources")

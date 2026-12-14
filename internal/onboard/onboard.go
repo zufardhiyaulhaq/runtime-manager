@@ -11,11 +11,9 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
-
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
@@ -24,6 +22,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/kubeconfig"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -219,11 +218,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	// Check auth.config before step 0 stores it: a secret put in a field
 	// the strategy does not know is refused here, never stored.
 	if err := s.Login.ValidateConfig(req.Auth.Strategy, req.Auth.Config); err != nil {
-		var le *clusterlogin.Error
-		if errors.As(err, &le) {
-			return store.Cluster{}, false, fail(le.Status, "%s", le.Msg)
-		}
-		return store.Cluster{}, false, err
+		return store.Cluster{}, false, loginErr(err)
 	}
 	inst, err := s.Store.GetArgoCDInstance(ctx, req.ArgoCDInstance)
 	if errors.Is(err, store.ErrNotFound) {
@@ -248,9 +243,9 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	}
 	defer unlock()
 
-	// Before the row is written: a record in ArgoCD that is not ours is 409
-	// and leaves nothing behind.
-	if err := s.checkRecords(ctx, want, inst); err != nil {
+	// Before the row is written: a bad URL is 422, a record or a project in
+	// ArgoCD that is not ours is 409, and both leave nothing behind.
+	if err := s.checkStart(ctx, want, inst); err != nil {
 		return store.Cluster{}, false, err
 	}
 
@@ -259,7 +254,14 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	// is in record_servers, which step 0 does not change.
 	var row store.Cluster
 	done := false
-	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+	err = s.Store.InTx(ctx, func(tx *store.Tx) (err error) {
+		// First: after this the instance cannot change its namespace, so what
+		// the rest of the call reads of it stays true. Its url can change, and
+		// argoCD checks that.
+		inst, err = tx.ShareArgoCDInstance(req.ArgoCDInstance)
+		if err != nil {
+			return err
+		}
 		cur, err := tx.GetClusterForUpdate(req.Name)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -295,6 +297,11 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		if inst.Status != "active" {
 			return fail(http.StatusConflict, "ArgoCD instance %s is %s and takes no new clusters", inst.Name, inst.Status)
 		}
+		// Again, with the write: the cluster lock does not stop a call for
+		// another name with the same server.
+		if err := checkServer(tx, cur, want); err != nil {
+			return err
+		}
 		row, err = tx.UpsertCluster(want)
 		if err != nil {
 			return err
@@ -320,12 +327,8 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		in.Kubeconfig = kc
 	}
 	login, err := s.Login.Login(ctx, row, row.Endpoint, in)
-	var le *clusterlogin.Error
-	switch {
-	case errors.As(err, &le):
-		return row, false, fail(le.Status, "%s", le.Msg)
-	case err != nil:
-		return row, false, err
+	if err != nil {
+		return row, false, loginErr(err)
 	}
 	// ArgoCD reports a cluster's version only once it has Applications on
 	// it, so read it now when we hold a kubeconfig. Best effort: the
@@ -341,17 +344,23 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 			}
 		}
 	}
-	resolved, err := s.Registry.Get(ctx, req.ArgoCDInstance)
+	// inst and row are from one transaction, so the record_servers of row are in
+	// the ArgoCD of ac.
+	ac, err := s.argoCD(ctx, inst)
 	if err != nil {
-		return row, false, fail(http.StatusUnprocessableEntity, "%v", err)
+		return row, false, err
 	}
-	ac := s.NewArgoCD(resolved)
-	// The push checks the records again, for one made since checkRecords.
-	if err := clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, s.mine(ctx, row)); err != nil {
+	// The push checks the records again, for one made since checkStart.
+	if err := clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, clusterlogin.MineOfOnboarding(ctx, s.Store, ac, row)); err != nil {
 		return row, false, recordErr(err)
 	}
 	repos, err := s.Store.CatalogRepoURLs(ctx)
 	if err != nil {
+		return row, false, err
+	}
+	// Again, for a project made since checkStart: the login above can take
+	// minutes.
+	if _, err := CheckProject(ctx, ac, req.Name); err != nil {
 		return row, false, err
 	}
 	if _, err := ac.UpsertProject(ctx, Project(req.Name, repos)); err != nil {
@@ -363,6 +372,9 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	created := false
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
 		created = false
+		if _, err := clusterlogin.CheckURL(tx, ac); err != nil {
+			return loginErr(err)
+		}
 		cur, err := tx.GetClusterForUpdate(req.Name)
 		if err != nil {
 			return err
@@ -379,6 +391,11 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		if cur.State != store.ClusterOnboarding {
 			return fail(http.StatusConflict, "cluster %s is %s", req.Name, cur.State)
 		}
+		if !slices.Contains(cur.RecordServers, row.Endpoint.Server) {
+			// The push added it. Only a url that changed, and then changed back,
+			// takes it out. Without it, nothing knows that the record is ours.
+			return loginErr(clusterlogin.URLChanged(req.ArgoCDInstance))
+		}
 		if _, err := tx.SetClusterLogin(req.Name, row.Endpoint, row.AuthConfig, login.RefsHash); err != nil {
 			return err
 		}
@@ -392,23 +409,34 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	return row, err == nil && created, err
 }
 
-// saveTimeout bounds one write of record_servers. It has its own deadline: the
-// push may have used up the one of the call, and the write after it decides
-// whether a retry knows its own record.
-const saveTimeout = 10 * time.Second
+// argoCD is a client for inst with its token, or an *Error: 422 without a token, and
+// 409 when the url changed since inst was read.
+func (s *Service) argoCD(ctx context.Context, inst store.ArgoCDInstance) (*argocd.Client, error) {
+	resolved, err := s.Registry.Get(ctx, inst.Name)
+	if err != nil {
+		return nil, fail(http.StatusUnprocessableEntity, "%v", err)
+	}
+	if !inst.SameURL(resolved.URL) {
+		return nil, loginErr(clusterlogin.URLChanged(inst.Name))
+	}
+	return s.NewArgoCD(resolved), nil
+}
 
-// mine is what the row cur says about the ArgoCD records of its onboarding.
-func (s *Service) mine(ctx context.Context, cur store.Cluster) *clusterlogin.Mine {
-	return &clusterlogin.Mine{Servers: cur.RecordServers, Save: func(servers []string) error {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
-		defer cancel()
-		return s.Store.SetRecordServers(ctx, cur.Name, servers)
-	}}
+// loginErr turns a *clusterlogin.Error into an error of this package.
+func loginErr(err error) error {
+	var le *clusterlogin.Error
+	if errors.As(err, &le) {
+		return fail(le.Status, "%s", le.Msg)
+	}
+	return err
 }
 
 // recordErr maps an error of CheckNew or PushNew.
 func recordErr(err error) error {
+	var le *clusterlogin.Error
 	switch {
+	case errors.As(err, &le): // the url of the ArgoCD changed
+		return loginErr(le)
 	case errors.Is(err, clusterlogin.ErrSave):
 		return err
 	case errors.Is(err, clusterlogin.ErrServerTaken), errors.Is(err, clusterlogin.ErrNameTaken):
@@ -417,11 +445,29 @@ func recordErr(err error) error {
 	return fail(http.StatusBadGateway, "ArgoCD cluster record: %v", err)
 }
 
-// checkRecords refuses, with 409, an onboarding that would touch an ArgoCD
-// record it did not make. It asks ArgoCD only when step 0 is about to start
-// an attempt; step 0 decides every other case by itself. The caller holds the
-// cluster lock.
-func (s *Service) checkRecords(ctx context.Context, want store.Cluster, inst store.ArgoCDInstance) error {
+// checkServer refuses, with 409, the server of want when another live cluster
+// uses it. cur is the row now. A half-done onboarding that may have a record at
+// the server has the server already, so its retry always goes on.
+func checkServer(tx *store.Tx, cur, want store.Cluster) error {
+	if cur.State == store.ClusterOnboarding && cur.Origin == store.OriginOnboarded && cur.ArgoCDInstance == want.ArgoCDInstance &&
+		slices.Contains(cur.RecordServers, want.Endpoint.Server) {
+		return nil
+	}
+	err := tx.CheckServer(want.Name, want.ArgoCDInstance, want.Endpoint.Server)
+	var used *store.ServerUsedError
+	if errors.As(err, &used) {
+		return fail(http.StatusConflict, "%v", used)
+	}
+	return err
+}
+
+// checkStart refuses, with 422, an onboarding to an endpoint with a URL that is
+// not valid, and with 409 one that would touch an ArgoCD record or an AppProject
+// that runtime-manager did not make, or whose server another live cluster uses.
+// It looks only when step 0 is about to start an attempt; step 0 decides every
+// other case by itself, and none of them stores another endpoint. The caller
+// holds the cluster lock.
+func (s *Service) checkStart(ctx context.Context, want store.Cluster, inst store.ArgoCDInstance) error {
 	cur, err := s.Store.GetCluster(ctx, want.Name)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -431,14 +477,25 @@ func (s *Service) checkRecords(ctx context.Context, want store.Cluster, inst sto
 	if !starts || inst.Status != "active" {
 		return nil
 	}
-	resolved, err := s.Registry.Get(ctx, want.ArgoCDInstance)
-	if err != nil {
-		return fail(http.StatusUnprocessableEntity, "%v", err)
+	if err := validate.Endpoint(want.Endpoint.Server, want.Endpoint.ProxyURL); err != nil {
+		from := ""
+		if want.InventorySource != Builtin {
+			from = "inventory " + want.InventorySource + ": "
+		}
+		return fail(http.StatusUnprocessableEntity, "%sargocd_endpoint.%v", from, err)
 	}
-	if err := clusterlogin.CheckNew(ctx, s.NewArgoCD(resolved), want.Name, want.Endpoint.Server, s.mine(ctx, cur)); err != nil {
+	if err := s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, cur, want) }); err != nil {
+		return err
+	}
+	ac, err := s.argoCD(ctx, inst)
+	if err != nil {
+		return err
+	}
+	if err := clusterlogin.CheckNew(ctx, ac, want.Name, want.Endpoint.Server, clusterlogin.MineOfOnboarding(ctx, s.Store, ac, cur)); err != nil {
 		return recordErr(err)
 	}
-	return nil
+	_, err = CheckProject(ctx, ac, want.Name)
+	return err
 }
 
 // LabelManagedBy with the value ManagedBy is on every ArgoCD object that
@@ -450,6 +507,21 @@ const (
 
 // ManagedByUs reports whether an ArgoCD object carries runtime-manager's label.
 func ManagedByUs(o api.ObjectMeta) bool { return o.Labels[LabelManagedBy] == ManagedBy }
+
+// CheckProject reports whether the cluster's AppProject exists. One without
+// runtime-manager's label is someone else's: an *Error with 409. ArgoCD keeps
+// the labels of a project when it is upserted, so the label proves who made it.
+func CheckProject(ctx context.Context, ac *argocd.Client, cluster string) (exists bool, err error) {
+	name := ProjectName(cluster)
+	got, found, err := ac.FindProject(ctx, name)
+	if err != nil {
+		return false, fail(http.StatusBadGateway, "ArgoCD project: %v", err)
+	}
+	if found && !ManagedByUs(got.Metadata) {
+		return true, fail(http.StatusConflict, "ArgoCD already has a project %s that runtime-manager did not make (no label %s=%s); rename or delete it first, or add the label if it is runtime-manager's", name, LabelManagedBy, ManagedBy)
+	}
+	return found, nil
+}
 
 // Project is the AppProject of a cluster: this cluster is the only
 // destination and the catalog repos are the only sources.
@@ -469,13 +541,8 @@ func Project(cluster string, repos []string) api.AppProject {
 }
 
 // KubeVersionFromKubeconfig reads the API server version as "major.minor".
-func KubeVersionFromKubeconfig(ctx context.Context, kubeconfig []byte) (string, error) {
-	cfg, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
-	if err != nil {
-		return "", err
-	}
-	cfg.Timeout = 10 * time.Second
-	cs, err := kubernetes.NewForConfig(cfg)
+func KubeVersionFromKubeconfig(ctx context.Context, kc []byte) (string, error) {
+	cs, err := kubeconfig.Clientset(kc, 10*time.Second)
 	if err != nil {
 		return "", err
 	}

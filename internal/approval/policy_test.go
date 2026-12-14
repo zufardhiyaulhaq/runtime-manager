@@ -109,3 +109,33 @@ func TestPolicyUnknownGateFailsStart(t *testing.T) {
 		t.Errorf("gate none must always be known: %v", err)
 	}
 }
+
+// A wrong kind would match nothing, so the change would run with no approval.
+func TestPolicyUnknownKindFailsStart(t *testing.T) {
+	for _, kind := range []string{"upgrade", "Install", "install ", ""} {
+		_, err := approval.NewPolicy([]config.ApprovalRule{{Gate: "a"}, {Kinds: []string{"install", kind}, Gate: "a"}}, gates("a"))
+		want := `approval: rule 1: unknown kind "` + kind + `"; use one of install, update, uninstall, adopt, offboard, update-endpoint, namespace-delete`
+		if err == nil || err.Error() != want {
+			t.Errorf("err = %v\nwant %s", err, want)
+		}
+	}
+	// A rule that exempts a change is checked too.
+	if _, err := approval.NewPolicy([]config.ApprovalRule{{Kinds: []string{"delete"}, Gate: "none"}}, nil); err == nil {
+		t.Error("gate none with an unknown kind starts")
+	}
+	if _, err := approval.NewPolicy([]config.ApprovalRule{{Kinds: approval.Kinds, Gate: "a"}}, gates("a")); err != nil {
+		t.Errorf("all known kinds: %v", err)
+	}
+}
+
+// Code that asks for a gate with a kind that no rule can name must not get
+// "not gated".
+func TestPolicyGateForUnlistedKindPanics(t *testing.T) {
+	p, _ := approval.NewPolicy([]config.ApprovalRule{{Kinds: []string{"install"}, Gate: "a"}}, gates("a"))
+	defer func() {
+		if recover() == nil {
+			t.Error("no panic")
+		}
+	}()
+	p.GateFor(approval.Subject{Kind: "new-kind"})
+}

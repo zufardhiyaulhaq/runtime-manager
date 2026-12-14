@@ -80,21 +80,34 @@ func (h *harness) cascadeAddons(names ...string) {
 	}
 }
 
+// tripWhilePaced waits until the offboard id, with a limit of 3, sent 2 cascade
+// deletes and waits for the next minute. Then something else trips the breaker.
+func (h *harness) tripWhilePaced(id string) {
+	h.t.Helper()
+	eventually(h.t, 5*time.Second, "the offboard is paced", func() bool {
+		return strings.HasSuffix(h.op(id).Message, " Applications, at most 3 each minute")
+	})
+	if err := h.store.TripDeleteBreaker(context.Background(), "a1", "tripped by the test"); err != nil {
+		h.t.Fatal(err)
+	}
+	eventually(h.t, 5*time.Second, "breaker message", func() bool { return h.op(id).Message == breakerMsg })
+	time.Sleep(300 * time.Millisecond) // more passes send nothing
+	if d := h.argo.Deletes(); len(d) != 2 {
+		h.t.Fatalf("deletes before the reset = %+v, want 2", d)
+	}
+}
+
 func TestBreakerTripsMidOffboardThenResumes(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
-	names := []string{"d1", "d2", "d3", "d4", "d5"}
+	names := []string{"d1", "d2", "d3", "d4"}
 	h.cascadeAddons(names...)
 	h.startReconciler(config.Reconcile{MaxCascadeDeletesPerMinute: 3})
 	for _, n := range names {
 		h.install(n, true)
 	}
 	id := h.offboardOp(h.offboard("c1", "uninstall"))
-	eventually(t, 5*time.Second, "breaker message", func() bool { return h.op(id).Message == breakerMsg })
-	time.Sleep(300 * time.Millisecond) // more passes send nothing
-	if d := h.argo.Deletes(); len(d) != 3 {
-		t.Fatalf("deletes before the reset = %+v, want 3", d)
-	}
+	h.tripWhilePaced(id)
 	if o := h.op(id); o.State != store.OpRunning {
 		t.Fatalf("offboard = %s %q, want RUNNING", o.State, o.Message)
 	}
@@ -129,7 +142,7 @@ func TestBreakerTripsMidOffboardThenResumes(t *testing.T) {
 func TestSlowDeleteNotCountedAgain(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
-	names := []string{"d1", "d2", "d3", "d4", "d5"}
+	names := []string{"d1", "d2", "d3", "d4"}
 	h.cascadeAddons(names...)
 	h.argo.SlowCascadeDelete()
 	h.startReconciler(config.Reconcile{MaxCascadeDeletesPerMinute: 3})
@@ -137,24 +150,20 @@ func TestSlowDeleteNotCountedAgain(t *testing.T) {
 		h.install(n, true)
 	}
 	id := h.offboardOp(h.offboard("c1", "uninstall"))
-	eventually(t, 5*time.Second, "breaker message", func() bool { return h.op(id).Message == breakerMsg })
-	time.Sleep(300 * time.Millisecond) // more passes send nothing
-	if d := h.argo.Deletes(); len(d) != 3 {
-		t.Fatalf("deletes before the reset = %+v, want 3", d)
-	}
+	h.tripWhilePaced(id)
 	deleting := 0
 	for _, a := range h.argo.Apps() {
 		if a.Metadata.DeletionTimestamp != nil {
 			deleting++
 		}
 	}
-	if deleting != 3 {
-		t.Fatalf("applications being deleted = %d, want 3", deleting)
+	if deleting != 2 {
+		t.Fatalf("applications being deleted = %d, want 2", deleting)
 	}
 	if r := h.do("POST", "/v1/argocd-instances/a1:reset-delete-breaker", nil); r.Code != 200 {
 		t.Fatalf("reset: %d %s", r.Code, r.Body)
 	}
-	eventually(t, 5*time.Second, "5 deletes", func() bool { return len(h.argo.Deletes()) >= 5 })
+	eventually(t, 5*time.Second, "4 deletes", func() bool { return len(h.argo.Deletes()) >= 4 })
 	time.Sleep(400 * time.Millisecond) // more passes send nothing
 	if a, _ := h.store.GetArgoCDInstance(context.Background(), "a1"); a.DeleteBreakerTrippedAt != nil {
 		t.Errorf("breaker tripped again: %s", a.DeleteBreakerMessage)

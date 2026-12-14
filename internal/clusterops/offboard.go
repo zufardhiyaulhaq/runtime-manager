@@ -94,7 +94,7 @@ func (s *Service) Offboard(ctx context.Context, p adapter.Principal, cluster str
 	default:
 		return op, fail(http.StatusConflict, "cluster %s is %s; offboarding needs a READY cluster", cluster, cl.State)
 	}
-	if gate := s.gateFor("offboard", cl); gate != "" && cl.State == store.ClusterReady {
+	if gate := s.gateFor(approval.KindOffboard, cl); gate != "" && cl.State == store.ClusterReady {
 		// As in MoveEndpoint: once the lock is held, the caller going away
 		// does not stop the request or the gate call.
 		dctx, cancel := s.detach(ctx)
@@ -104,7 +104,7 @@ func (s *Service) Offboard(ctx context.Context, p adapter.Principal, cluster str
 		if adopted {
 			summary += "; its ArgoCD cluster record and login stay"
 		}
-		op, err := s.requestGated(dctx, p, "offboard", gate, cl, params, params.Request)
+		op, err := s.requestGated(dctx, p, approval.KindOffboard, gate, cl, params, params.Request)
 		if err != nil {
 			return op, err
 		}
@@ -121,7 +121,7 @@ func (s *Service) Offboard(ctx context.Context, p adapter.Principal, cluster str
 			return store.ErrConflict
 		}
 		if cur.State == store.ClusterOffboarding {
-			running, err := tx.RunningClusterOperation(cluster, "offboard")
+			running, err := tx.RunningClusterOperation(cluster, approval.KindOffboard)
 			if err != nil {
 				return err
 			}
@@ -137,7 +137,7 @@ func (s *Service) Offboard(ctx context.Context, p adapter.Principal, cluster str
 				return nil
 			}
 		}
-		op, err = startOffboard(tx, p.Subject, cur, store.Operation{Kind: "offboard", Cluster: cluster, Actor: p.Subject, Params: params})
+		op, err = startOffboard(tx, p.Subject, cur, store.Operation{Kind: approval.KindOffboard, Cluster: cluster, Actor: p.Subject, Params: params})
 		return err
 	})
 	return op, err
@@ -192,13 +192,13 @@ func startOffboard(tx *store.Tx, actor string, cur store.Cluster, op store.Opera
 // cluster. Both offboard paths hold the cluster lock, so RunEndpoint is not in
 // the middle of one.
 func endClusterChanges(tx *store.Tx, cluster, msg string) error {
-	if err := tx.FinishClusterOperations(cluster, "update-endpoint", store.OpFailed, msg); err != nil {
+	if err := tx.FinishClusterOperations(cluster, approval.KindUpdateEndpoint, store.OpFailed, msg); err != nil {
 		return err
 	}
-	if err := tx.FinishWaitingClusterOperations(cluster, "update-endpoint", store.OpFailed, msg); err != nil {
+	if err := tx.FinishWaitingClusterOperations(cluster, approval.KindUpdateEndpoint, store.OpFailed, msg); err != nil {
 		return err
 	}
-	return tx.FinishWaitingClusterOperations(cluster, "namespace-delete", store.OpFailed, msg)
+	return tx.FinishWaitingClusterOperations(cluster, approval.KindNamespaceDelete, store.OpFailed, msg)
 }
 
 // ApplyOffboard starts an approved offboard. It is the approval Applier for

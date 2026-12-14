@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -33,22 +35,23 @@ const maxAdoptDiffs = 5
 // imported handles an IMPORTED row. Unless an adopt Operation runs for its
 // current generation, the reconciler only keeps its Application (when there
 // is one) from auto-syncing.
-func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance) error {
+func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, w *clusterWork) error {
 	op, err := m.d.Store.RunningOperation(ctx, cl.Name, i.Instance)
 	if err != nil {
 		return err
 	}
-	if op == nil || op.Kind != "adopt" || op.TargetGeneration != i.Generation {
-		return m.keepManual(ctx, c, inst, cl, i)
+	if op == nil || op.Kind != approval.KindAdopt || op.TargetGeneration != i.Generation {
+		return m.keepManual(ctx, c, inst, cl, i, w)
 	}
 	spanOperation(ctx, op)
-	err = m.adopt(ctx, c, inst, cl, i, op)
+	err = m.adopt(ctx, c, inst, cl, i, op, w)
 	if err == nil || workerWide(err) {
 		return err
 	}
-	// ArgoCD refused this one object: show it on the Operation and let it
-	// time out, but keep going with the other instances.
-	if perr := m.progress(ctx, op, "ArgoCD refused the change", err.Error()); perr != nil {
+	// ArgoCD refused this one object, or it is not ours: show it on the
+	// Operation and let it time out, but keep going with the other instances.
+	msg, cause := refusal(err)
+	if perr := m.progress(ctx, op, msg, cause); perr != nil {
 		return perr
 	}
 	return err
@@ -71,13 +74,17 @@ func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.A
 //  5. Clean: turn auto-sync on and make the row MANAGED. Any difference: the
 //     Operation FAILED, the row stays IMPORTED, the Application stays as it
 //     is with auto-sync off.
-func (m *Manager) adopt(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation) error {
+func (m *Manager) adopt(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation, w *clusterWork) error {
 	desired, _, _, err := m.d.Instances.Desired(ctx, cl, i, inst.Namespace)
 	if err != nil {
 		return m.progress(ctx, op, err.Error(), "")
 	}
 	manual := withoutAutoSync(desired)
-	live, wrote, ok, err := m.writeApp(ctx, c, inst, cl, manual)
+	// No list here: auto-sync goes on because of this status, so it is read now.
+	live, wrote, ok, err := m.writeApp(ctx, c, inst, cl, manual, w, nil)
+	if serr := m.showForeignApp(ctx, cl, i, err); serr != nil {
+		return serr
+	}
 	if err != nil || !ok {
 		return err
 	}
@@ -98,7 +105,11 @@ func (m *Manager) adopt(ctx context.Context, c *argocd.Client, inst adapter.Argo
 	var items []api.ResourceDiff
 	listObjects := func() (bool, error) {
 		var err error
-		if items, err = c.ManagedResources(ctx, desired.Metadata.Name, inst.Namespace, onboard.ProjectName(cl.Name)); err != nil {
+		err = m.targetCall(ctx, c, w, func() (err error) {
+			items, err = c.ManagedResources(ctx, desired.Metadata.Name, inst.Namespace, w.project)
+			return err
+		})
+		if err != nil {
 			return false, err
 		}
 		if len(items) == 0 {
@@ -151,7 +162,7 @@ func (m *Manager) adopt(ctx context.Context, c *argocd.Client, inst adapter.Argo
 			return m.d.Store.FinishOperation(ctx, op.ID, store.OpFailed, msg)
 		}
 	}
-	return m.adopted(ctx, c, cl, i, op, desired, st)
+	return m.targetCall(ctx, c, w, func() error { return m.adopted(ctx, c, cl, i, op, desired, st) })
 }
 
 // adopted turns auto-sync on and makes the row MANAGED. One transaction
@@ -223,20 +234,25 @@ func previousApplications(op *store.Operation) []string {
 
 // previousExists reads a previous Application with our client. The name has
 // the tracking-id form: "<name>", or "<namespace>_<name>" for an Application
-// outside ArgoCD's own namespace (a Kubernetes name has no "_"). A 404 or a
-// 403 (our token may not read it) is "not found"; any other error is
-// returned, so the next pass tries again.
+// outside ArgoCD's own namespace (a Kubernetes name has no "_"). ArgoCD's own
+// 404 or 403 (our token may not read it) is "not found". Any other error, also
+// a 404 or a 403 from a proxy, is returned, so the next pass tries again. A
+// name that no Kubernetes object can have does not exist. It is not sent:
+// ArgoCD's gateway may have no route for it, and answers as a proxy does.
 func previousExists(ctx context.Context, c *argocd.Client, name string) (bool, error) {
 	appNS, app, ok := strings.Cut(name, "_")
 	if !ok {
 		appNS, app = "", name
+	}
+	if len(validation.IsDNS1123Subdomain(app)) > 0 {
+		return false, nil
 	}
 	_, err := c.GetApplication(ctx, app, appNS, "")
 	var ae *argocd.Error
 	switch {
 	case err == nil:
 		return true, nil
-	case errors.Is(err, argocd.ErrNotFound), errors.As(err, &ae) && ae.Status == http.StatusForbidden:
+	case errors.Is(err, argocd.ErrNotFound), errors.As(err, &ae) && ae.Denied():
 		return false, nil
 	}
 	return false, err
@@ -315,16 +331,25 @@ func currentComparison(sync api.SyncStatus, spec api.ApplicationSpec) bool {
 // keepManual turns auto-sync off on the Application of an IMPORTED row that
 // no adopt is working on. It is on only when an adopt's last write reached
 // ArgoCD but not the database. It writes nothing when there is no
-// Application, and never deletes.
-func (m *Manager) keepManual(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance) error {
-	live, err := c.GetApplication(ctx, cl.Name+"-"+i.Instance, inst.Namespace, onboard.ProjectName(cl.Name))
+// Application or when the Application is not ours, and never deletes.
+func (m *Manager) keepManual(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, w *clusterWork) error {
+	name := cl.Name + "-" + i.Instance
+	live, found := w.apps[name]
+	var err error
+	if !found || autoSyncs(live) {
+		live, err = c.GetApplication(ctx, name, inst.Namespace, onboard.ProjectName(cl.Name))
+	}
 	if errors.Is(err, argocd.ErrNotFound) {
-		return nil
+		return m.showForeignApp(ctx, cl, i, nil)
 	}
 	if err != nil {
 		return err
 	}
-	if live.Spec.SyncPolicy == nil || live.Spec.SyncPolicy.Automated == nil {
+	foreign := checkApp(live)
+	if err := m.showForeignApp(ctx, cl, i, foreign); err != nil || foreign != nil {
+		return errors.Join(foreign, err)
+	}
+	if !autoSyncs(live) {
 		return nil
 	}
 	// The row's own spec, without auto-sync. When the row cannot be built
@@ -335,11 +360,17 @@ func (m *Manager) keepManual(ctx context.Context, c *argocd.Client, inst adapter
 		manual = desired
 	}
 	manual = withoutAutoSync(manual)
-	_, err = m.d.Store.IfClusterReady(ctx, cl.Name, func() error {
-		_, err := c.UpsertApplication(ctx, manual)
+	return m.targetCall(ctx, c, w, func() error {
+		_, err := m.d.Store.IfClusterReady(ctx, cl.Name, func() error {
+			_, err := c.UpsertApplication(ctx, manual)
+			return err
+		})
 		return err
 	})
-	return err
+}
+
+func autoSyncs(app api.Application) bool {
+	return app.Spec.SyncPolicy != nil && app.Spec.SyncPolicy.Automated != nil
 }
 
 // withoutAutoSync returns a copy of app with no automated sync. The sync

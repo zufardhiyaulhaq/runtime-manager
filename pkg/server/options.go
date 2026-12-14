@@ -32,6 +32,9 @@ type options struct {
 	// oidcRetry is the wait between failed discovery attempts; 0 is the
 	// provider's default. Only tests set it.
 	oidcRetry time.Duration
+	// timeouts are the connection limits of both listeners; nil is
+	// defaultTimeouts. Only tests set it.
+	timeouts *timeouts
 }
 
 // WithCredentialStore adds a store for its ref scheme. Same scheme as the

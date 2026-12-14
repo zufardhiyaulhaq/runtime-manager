@@ -194,19 +194,18 @@ func (h *harness) decide(state adapter.ApprovalState, msg string) {
 
 // fillTokens plays the token controller: it fills every token Secret on get.
 func fillTokens(cs *fake.Clientset, token string) {
-	var n int32
+	var n atomic.Int32
 	cs.PrependReactor("get", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
-		atomic.AddInt32(&n, 1)
 		obj, err := cs.Tracker().Get(corev1.SchemeGroupVersion.WithResource("secrets"), a.GetNamespace(), a.(k8stesting.GetAction).GetName())
 		if err != nil {
 			return true, nil, err
 		}
 		s := obj.(*corev1.Secret).DeepCopy()
 		if len(s.Data["token"]) == 0 {
-			// The first Secret of a ServiceAccount has the plain token; the
-			// Secrets a rotation adds get their name in it, so tests can tell them apart.
+			// The first Secret has the plain token; the later ones have their
+			// name in it, so tests can tell them apart.
 			tok := token
-			if strings.Contains(s.Name, "-token-") {
+			if n.Add(1) > 1 {
 				tok = token + "-" + s.Name
 			}
 			s.Data = map[string][]byte{"token": []byte(tok), "ca.crt": []byte("cluster-ca")}

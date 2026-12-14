@@ -24,6 +24,9 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      # A stopping pod lets running calls end for up to 75 seconds: one that
+      # already changed ArgoCD must still save that in the database.
+      terminationGracePeriodSeconds: 90
       serviceAccountName: {{ include "runtime-manager.serviceAccountName" . }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:

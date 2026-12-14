@@ -48,7 +48,8 @@ import (
 )
 
 // Run starts the API, the ops endpoints and the reconciler, and blocks until
-// ctx ends. Then it drains HTTP for up to 30 s and releases the leader lock.
+// ctx ends. Then it stops the reconciler, which also gives the leader lock back,
+// and lets running HTTP calls end for up to shutdownDrain.
 func Run(ctx context.Context, configPath string, opts ...Option) error {
 	var o options
 	for _, opt := range opts {
@@ -185,8 +186,10 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	}
 
 	reg := registry.NewBuiltin(st, creds)
-	hc := &http.Client{Transport: rmotel.Transport(nil), Timeout: 30 * time.Second}
-	newArgo := func(i adapter.ArgoCDInstance) *argocd.Client { return argocd.New(i, hc) }
+	hc := &http.Client{Transport: rmotel.Transport(nil), Timeout: argoCDTimeout}
+	newArgo := func(i adapter.ArgoCDInstance) *argocd.Client {
+		return argocd.New(i, hc).WithTargetTimeout(argocd.TargetTimeout)
+	}
 	inst := &instances.Service{Store: st, Drivers: drivers, Authorizer: authz,
 		AppNamespace: func(ctx context.Context, name string) (string, error) {
 			i, err := st.GetArgoCDInstance(ctx, name)
@@ -202,9 +205,9 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	appr := &approval.Service{Store: st, Policy: policy, Gates: gates, Authz: authz,
 		CallbackBase: cfg.Approval.CallbackBaseURL, Log: log,
 		Appliers: map[string]approval.Applier{
-			"install": inst.Apply, "update": inst.Apply, "uninstall": inst.Apply, "adopt": inst.Apply,
-			"offboard": cops.ApplyOffboard, "update-endpoint": cops.ApplyEndpoint,
-			"namespace-delete": nss.ApplyDelete,
+			approval.KindInstall: inst.Apply, approval.KindUpdate: inst.Apply, approval.KindUninstall: inst.Apply, approval.KindAdopt: inst.Apply,
+			approval.KindOffboard: cops.ApplyOffboard, approval.KindUpdateEndpoint: cops.ApplyEndpoint,
+			approval.KindNamespaceDelete: nss.ApplyDelete,
 		}}
 	inst.Approval, cops.Approval, nss.Approval = appr, appr, appr
 
@@ -236,8 +239,12 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	}
 	// Only the API listener is traced; the ops listener (probes, metrics)
 	// is not.
-	apiSrv := &http.Server{Handler: rmotel.Handler(uiMux), ReadHeaderTimeout: 10 * time.Second}
-	opsSrv := &http.Server{Handler: opsH, ReadHeaderTimeout: 10 * time.Second}
+	limits := defaultTimeouts
+	if o.timeouts != nil {
+		limits = *o.timeouts
+	}
+	apiSrv := newHTTPServer(rmotel.Handler(uiMux), limits)
+	opsSrv := newHTTPServer(opsH, limits)
 
 	rctx, rcancel := context.WithCancel(context.Background())
 	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: clusterLogin, NewArgoCD: newArgo,
@@ -253,6 +260,9 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		rdeps.Sessions, rdeps.SessionIdle = st, cfg.Auth.OIDC.SessionIdleTimeout
 	}
 	mgr := reconcile.New(rdeps)
+	// The reconciler has its own context: it stops before the running calls end.
+	mctx, mcancel := context.WithCancel(rctx)
+	defer mcancel()
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	if lp != nil {
@@ -263,7 +273,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		go func() { defer wg.Done(); lp.provider.Run(rctx) }()
 	}
 	wg.Add(3)
-	go func() { defer wg.Done(); _ = mgr.Run(rctx) }()
+	go func() { defer wg.Done(); _ = mgr.Run(mctx) }()
 	go func() { defer wg.Done(); errs <- serve(apiSrv, apiL) }()
 	go func() { defer wg.Done(); errs <- serve(opsSrv, opsL) }()
 	log.Info("runtime-manager started", "api", apiL.Addr().String(), "ops", opsL.Addr().String())
@@ -273,7 +283,10 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	case <-ctx.Done():
 	case runErr = <-errs:
 	}
-	sctx, scancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// First the reconciler: it can hold the row of a cluster while ArgoCD works on
+	// an Application, and a running call can wait for that row.
+	mcancel()
+	sctx, scancel := context.WithTimeout(context.Background(), shutdownDrain)
 	defer scancel()
 	_ = apiSrv.Shutdown(sctx)
 	_ = opsSrv.Shutdown(sctx)
@@ -283,6 +296,31 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		return fmt.Errorf("server: %w", runErr)
 	}
 	return nil
+}
+
+// timeouts limit how long a client can hold a connection without a full
+// request.
+type timeouts struct{ header, read, idle time.Duration }
+
+// shutdownDrain is how long running calls have to end at the stop. A call that
+// already changed ArgoCD must still save the row, and can wait for it. The chart
+// gives the pod more time than this (terminationGracePeriodSeconds).
+const shutdownDrain = clusterlogin.RowTimeout + 15*time.Second
+
+// argoCDTimeout is how long a call to ArgoCD may take. The calls in which ArgoCD
+// can wait for a target cluster get argocd.TargetTimeout. Only the reconciler
+// makes them, but it holds the cluster row during a create or an upsert. So while
+// a cluster does not answer, a request that changes the row (an endpoint change,
+// a rotation, an offboard) can wait that long too.
+const argoCDTimeout = 30 * time.Second
+
+var defaultTimeouts = timeouts{header: 10 * time.Second, read: 30 * time.Second, idle: 2 * time.Minute}
+
+// newHTTPServer has no WriteTimeout: an onboard call can take more than 2 minutes
+// before it answers. read ends with the request body, so it does not cut such a
+// call.
+func newHTTPServer(h http.Handler, t timeouts) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: t.header, ReadTimeout: t.read, IdleTimeout: t.idle}
 }
 
 func serve(s *http.Server, l net.Listener) error {

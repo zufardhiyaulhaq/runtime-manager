@@ -551,3 +551,21 @@ func TestExternalURLDropsDefaultPort(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigClusterConcurrency(t *testing.T) {
+	baseEnv(t)
+	c, err := Load(writeFile(t, "{}\n"))
+	if err != nil || c.Reconcile.ClusterConcurrency != 10 {
+		t.Errorf("default = %d, err %v, want 10", c.Reconcile.ClusterConcurrency, err)
+	}
+	c, err = Load(writeFile(t, "reconcile: {cluster_concurrency: 1}\n"))
+	if err != nil || c.Reconcile.ClusterConcurrency != 1 {
+		t.Errorf("set to 1 = %d, err %v", c.Reconcile.ClusterConcurrency, err)
+	}
+	for _, v := range []string{"0", "-1"} {
+		_, err := Load(writeFile(t, "reconcile: {cluster_concurrency: "+v+"}\n"))
+		if err == nil || !strings.Contains(err.Error(), "reconcile.cluster_concurrency must be at least 1") {
+			t.Errorf("%s: err = %v", v, err)
+		}
+	}
+}

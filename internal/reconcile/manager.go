@@ -102,8 +102,14 @@ type Manager struct {
 	d      Deps
 	leader atomic.Bool
 
-	// mu guards breakers: the delete breaker window of each ArgoCD
-	// instance, kept in leader memory (see deleteApp).
+	// workers is how many ArgoCD instances have a worker (see clusterLimit).
+	workers atomic.Int32
+	// pushes has one element for each cluster lock that a worker holds or is
+	// about to take (see pushSlots).
+	pushes chan struct{}
+
+	// mu guards the map breakers, not what is in it: the delete breaker
+	// window of each ArgoCD instance, kept in leader memory (see deleteApp).
 	mu       sync.Mutex
 	breakers map[string]*breaker
 
@@ -111,6 +117,29 @@ type Manager struct {
 	// cluster, kept in leader memory (see orphans).
 	scanMu sync.Mutex
 	scans  map[string]time.Time
+
+	// recordMu guards recordChecks: the time of the last check for other
+	// ArgoCD records with the name of each cluster, kept in leader memory (see
+	// checkRecords).
+	recordMu     sync.Mutex
+	recordChecks map[string]time.Time
+
+	// errMu guards errTimes: when the text of an ArgoCD failure was last
+	// written on each row, kept in leader memory (see steadyError).
+	errMu    sync.Mutex
+	errTimes map[string]time.Time
+
+	// lateAnswer is the constant of that name; tests change it.
+	lateAnswer time.Duration
+	// stopMu guards stoppedAt: the instance at which the calls of a cluster
+	// stopped in the last pass, kept in leader memory (see firstStep).
+	stopMu    sync.Mutex
+	stoppedAt map[string]stop
+
+	// deletedMu guards deleted: what the running offboard of each cluster began
+	// to delete, kept in leader memory (see firstDelete).
+	deletedMu sync.Mutex
+	deleted   map[string]offboardDeletes
 }
 
 // New returns a Manager.
@@ -151,7 +180,11 @@ func New(d Deps) *Manager {
 	if d.Config.OrphanScanInterval <= 0 {
 		d.Config.OrphanScanInterval = time.Hour
 	}
-	return &Manager{d: d, breakers: map[string]*breaker{}, scans: map[string]time.Time{}}
+	if d.Config.ClusterConcurrency <= 0 {
+		d.Config.ClusterConcurrency = 10
+	}
+	return &Manager{d: d, breakers: map[string]*breaker{}, scans: map[string]time.Time{}, recordChecks: map[string]time.Time{}, errTimes: map[string]time.Time{},
+		pushes: make(chan struct{}, maxAllPushes), lateAnswer: lateAnswer, stoppedAt: map[string]stop{}, deleted: map[string]offboardDeletes{}}
 }
 
 // IsLeader reports whether this replica runs the workers now.
@@ -199,6 +232,7 @@ func (m *Manager) tryLead(ctx context.Context) error {
 type worker struct {
 	wake   chan struct{}
 	cancel context.CancelFunc
+	done   chan struct{} // closed when its last pass ended
 }
 
 func (w *worker) poke() {
@@ -279,6 +313,9 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 	}
 
 	workers := map[string]*worker{}
+	// stopped holds the last worker of an instance that has none now. Its
+	// last pass may still end while the instance comes back.
+	stopped := map[string]*worker{}
 	syncWorkers := func() {
 		// List may return the instances it could resolve together with an
 		// error for the others. Start what it returned; stop nothing on an
@@ -287,6 +324,10 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 		if err != nil {
 			m.d.Logger.Warn("reconciler: list ArgoCD instances", "err", err)
 		}
+		// An instance without a token is not in the list, so it has no worker.
+		if err := m.d.Store.NoteMissingTokens(lctx); err != nil && lctx.Err() == nil {
+			m.d.Logger.Warn("reconciler: note the missing tokens", "err", err)
+		}
 		seen := map[string]bool{}
 		for _, inst := range list {
 			seen[inst.Name] = true
@@ -294,17 +335,28 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 				continue
 			}
 			wctx, wcancel := context.WithCancel(lctx)
-			w := &worker{wake: make(chan struct{}, 1), cancel: wcancel}
+			w := &worker{wake: make(chan struct{}, 1), cancel: wcancel, done: make(chan struct{})}
 			workers[inst.Name] = w
+			old := stopped[inst.Name]
+			delete(stopped, inst.Name)
 			wg.Add(1)
-			go func(name string) { defer wg.Done(); m.runWorker(wctx, name, w.wake) }(inst.Name)
+			go func(name string) {
+				defer wg.Done()
+				defer close(w.done)
+				if old != nil {
+					<-old.done // 2 passes of one instance never overlap
+				}
+				m.runWorker(wctx, name, w.wake)
+			}(inst.Name)
 		}
 		for name, w := range workers {
 			if err == nil && !seen[name] {
 				w.cancel()
 				delete(workers, name)
+				stopped[name] = w
 			}
 		}
+		m.workers.Store(int32(len(workers)))
 	}
 	wakeAll := func() {
 		for _, w := range workers {

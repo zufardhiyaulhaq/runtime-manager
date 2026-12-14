@@ -50,7 +50,12 @@ type env struct {
 
 func newEnv(t *testing.T, cfg config.Reconcile) *env {
 	t.Helper()
-	st := storetest.New(t)
+	return newEnvIn(t, storetest.New(t), cfg)
+}
+
+// newEnvIn is newEnv in a store that is migrated and empty.
+func newEnvIn(t *testing.T, st *store.Store, cfg config.Reconcile) *env {
+	t.Helper()
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	creds, err := db.New(st.Pool(), key)
@@ -267,21 +272,6 @@ func TestOperationTimeout(t *testing.T) {
 	}
 }
 
-func TestTimeoutCountsFromStartedAt(t *testing.T) {
-	e := newEnv(t, config.Reconcile{OperationTimeout: 5 * time.Minute})
-	e.addon("a", "cascade")
-	op := e.put("a", nil)
-	// Created 20 minutes ago, started 1 minute ago: not timed out.
-	storetest.Exec(t, e.store, `UPDATE operations SET created_at = now() - interval '20 minutes', started_at = now() - interval '1 minute' WHERE id::text = $1`, op.ID)
-	e.start()
-	waitFor(t, 3*time.Second, "application", func() bool { _, ok := e.app("c1-a"); return ok })
-	e.argo.SetStatus("c1-a", api.ApplicationStatus{Health: api.HealthStatus{Status: "Degraded", Message: "image pull failed"}})
-	time.Sleep(1500 * time.Millisecond)
-	if got := e.op(op.ID); got.State != store.OpRunning {
-		t.Errorf("state = %s (%s), want RUNNING", got.State, got.Message)
-	}
-}
-
 func TestDriftRewritesApplication(t *testing.T) {
 	e := newEnv(t, config.Reconcile{})
 	e.addon("a", "cascade")
@@ -327,6 +317,78 @@ func TestUninstallCascadeAndOrphan(t *testing.T) {
 	i, _ := e.store.GetInstance(bg, "c1", "a")
 	if i.State != store.StateDisabled || i.Desired {
 		t.Errorf("instance = %+v", i)
+	}
+}
+
+// A 404 from something in front of ArgoCD does not finish an uninstall.
+func TestUninstallWaitsForProxy404(t *testing.T) {
+	for _, tc := range []struct{ name, prefix, call string }{
+		{"every call", "/", "GET /api/v1/clusters"},
+		{"application", "/api/v1/applications/", "GET /api/v1/applications/c1-a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, config.Reconcile{})
+			e.addon("a", "cascade")
+			install := e.put("a", nil)
+			e.start()
+			waitFor(t, 3*time.Second, "application", func() bool { _, ok := e.app("c1-a"); return ok })
+			e.healthy("c1-a")
+			waitFor(t, 3*time.Second, "installed", func() bool { return e.op(install.ID).State == store.OpSucceeded })
+
+			e.argo.ProxyNotFound(tc.prefix)
+			i, _ := e.store.GetInstance(bg, "c1", "a")
+			_, op, err := e.svc.Delete(bg, admin, "c1", "a", i.RV)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := e.argo.Calls(tc.call)
+			waitFor(t, 5*time.Second, "3 passes", func() bool {
+				return e.argo.Calls(tc.call) >= start+3 || e.op(op.ID).State != store.OpRunning
+			})
+			if got := e.op(op.ID); got.State != store.OpRunning {
+				t.Errorf("operation = %s %q, want RUNNING", got.State, got.Message)
+			}
+			if _, ok := e.app("c1-a"); !ok || len(e.argo.Deletes()) != 0 {
+				t.Errorf("application there %v, deletes %v", ok, e.argo.Deletes())
+			}
+
+			e.argo.EndProxyNotFound()
+			waitFor(t, 5*time.Second, "uninstall SUCCEEDED", func() bool { return e.op(op.ID).State == store.OpSucceeded })
+			if _, ok := e.app("c1-a"); ok || len(e.argo.Deletes()) != 1 {
+				t.Errorf("application there %v, deletes %v, want it gone after 1 delete", ok, e.argo.Deletes())
+			}
+		})
+	}
+}
+
+// logLines is a log writer that the manager and the test share.
+type logLines struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logLines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logLines) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// A 404 on the record list is an error, not "no record yet".
+func TestRecordList404IsAnError(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	logs := &logLines{}
+	e.deps.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	e.argo.FailNextWith("GET /api/v1/clusters", http.StatusNotFound, 5)
+	e.start()
+	waitFor(t, 3*time.Second, "2 passes", func() bool { return e.argo.Calls("GET /api/v1/projects/addons-c1") >= 2 })
+	if got := logs.String(); !strings.Contains(got, "404: injected failure") {
+		t.Errorf("the failed list is not reported: %q", got)
 	}
 }
 
@@ -427,7 +489,9 @@ func TestPurgeOldOperations(t *testing.T) {
 }
 
 func TestVersionReadUsesList(t *testing.T) {
-	e := newEnv(t, config.Reconcile{})
+	// The check for other records with the name reads the whole list, once for
+	// all clusters. It runs in the first pass and is not due again here.
+	e := newEnv(t, config.Reconcile{CredentialRefresh: time.Hour})
 	const server = "https://10.0.0.10:6443"
 	storetest.Exec(t, e.store, `UPDATE clusters SET argocd_endpoint = $1 WHERE name = 'c1'`, `{"server":"`+server+`"}`)
 	e.argo.PutCluster(api.Cluster{Name: "c1", Server: server})
@@ -442,7 +506,7 @@ func TestVersionReadUsesList(t *testing.T) {
 		return c.K8sVersion == "1.31"
 	})
 	calls := e.argo.ClusterCalls()
-	list := false
+	list, whole := false, 0
 	for _, c := range calls {
 		// A list filtered by server: the server is the record key, so
 		// ArgoCD returns at most one record.
@@ -450,7 +514,7 @@ func TestVersionReadUsesList(t *testing.T) {
 			list = true
 		}
 		if c == "GET /api/v1/clusters" {
-			t.Errorf("the whole list was read for one cluster's version: %v", calls)
+			whole++
 		}
 		if strings.HasPrefix(c, "GET /api/v1/clusters/") {
 			t.Errorf("GET by name sent: %s", c)
@@ -458,6 +522,9 @@ func TestVersionReadUsesList(t *testing.T) {
 	}
 	if !list {
 		t.Errorf("no cluster list by server; calls = %v", calls)
+	}
+	if whole > 1 {
+		t.Errorf("the whole list was read for one cluster's version: %v", calls)
 	}
 }
 

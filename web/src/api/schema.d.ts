@@ -35,6 +35,7 @@ export interface paths {
         delete: operations["deleteArgoCDInstance"];
         options?: never;
         head?: never;
+        /** @description Changes url, namespace or status. A new url removes the stored token (has_credentials becomes false), so the token never goes to a url that it was not checked against; a '/' at the end is no change. Until PUT credentials, no call goes to ArgoCD for this instance: its running Operations wait, and a call that needs ArgoCD answers 422. The namespace cannot change while the instance has a cluster that is not OFFBOARDED: 409 with the number of these clusters. 412 when the instance changed since If-Match. */
         patch: operations["updateArgoCDInstance"];
         trace?: never;
     };
@@ -67,7 +68,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description Stores the ArgoCD token after a test call. The token is never returned. */
+        /** @description Stores the ArgoCD token after a test call. The token is never returned. 422 when ArgoCD refuses it. When the instance has clusters that are READY or OFFBOARDING, the token must see the record of at least one of them in ArgoCD, with its name and server. If it does not, the answer is 409: the url can be the one of another ArgoCD, the token may not read clusters, or the records were deleted. For a record at https://kubernetes.default.svc the project addons-(cluster) with the runtime-manager label must be there too, because every ArgoCD can have a record at that server. 502 when ArgoCD fails. 412 when the instance changed during the call. A call that answers a 4xx or a 502 changed nothing. After a 500 the new token may be stored: send the call again. A stored token changes the ETag of the instance. */
         put: operations["putArgoCDCredentials"];
         post?: never;
         delete?: never;
@@ -85,7 +86,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** @description Lists the cluster records of this ArgoCD instance that no live runtime-manager cluster of the instance owns. A record that cannot be adopted has adoptable false and a reason. It never returns the record's login or labels. 502 when ArgoCD fails or refuses the token. */
+        /** @description Lists the cluster records of this ArgoCD instance that no live runtime-manager cluster of the instance owns. A record that cannot be adopted has adoptable false and a reason. It never returns the record's login or labels, and it shows a server without its user, password, query and fragment. 502 when ArgoCD fails or refuses the token. */
         get: operations["listUnmanagedClusters"];
         put?: never;
         post?: never;
@@ -212,7 +213,7 @@ export interface paths {
         };
         get: operations["listClusters"];
         put?: never;
-        /** @description Onboards a cluster. Idempotent; the same request on a READY cluster returns 200. The call that makes the cluster READY also installs every addon whose install_selector matches the cluster labels, in depends_on order. Onboarding does not fail because of an install: the result of each one is in auto_installs. A repeat call installs nothing and returns an empty list. Returns 409 when another cluster already has an ArgoCD record at the same server, when ArgoCD already has a record with this name at any server (onboarding never replaces or deletes a record it did not create; use :adopt for such a record), when the name is adopted, or when another call for this cluster is running. Only the records of earlier failed attempts of this onboarding are replaced or deleted. The records are checked before the cluster is stored, so a refused call leaves nothing behind. An onboarding that failed is finished by a call with the same or another server, or, when it made no ArgoCD record, by :adopt. A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does. With inventory set, env, provider, labels and argocd_endpoint come from that inventory before anything is stored: an inventory that is not configured, or that does not know the cluster, is 422; an inventory that is down or gives a bad answer (another name, bad labels, no endpoint server) is 502 and no row is written. A later request may move a READY cluster to another inventory, or bring newer env, provider and labels from its inventory, when its endpoint and login are the same; the move is audited (set-inventory) and answers 200. */
+        /** @description Onboards a cluster. Idempotent; the same request on a READY cluster returns 200. The call that makes the cluster READY also installs every addon whose install_selector matches the cluster labels, in depends_on order. Onboarding does not fail because of an install: the result of each one is in auto_installs. A repeat call installs nothing and returns an empty list. Returns 409 when another live cluster uses the same server, in any ArgoCD instance (https://kubernetes.default.svc is compared only within one instance), when another cluster already has an ArgoCD record at the same server, when ArgoCD already has a record with this name at any server (onboarding never replaces or deletes a record it did not create; use :adopt for such a record), when a project addons-<cluster> exists that runtime-manager did not make (it has no runtime-manager label), when the name is adopted, or when another call for this cluster is running. Only the records of earlier failed attempts of this onboarding are replaced or deleted. The records and the project are checked before the cluster is stored, so a refused call leaves nothing behind. An onboarding that failed is finished by a call with the same or another server, or, when it made no ArgoCD record, by :adopt. A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does. With inventory set, env, provider, labels and argocd_endpoint come from that inventory before anything is stored: an inventory that is not configured, or that does not know the cluster, is 422; an inventory that is down or gives a bad answer (another name, bad labels, no endpoint server) is 502 and no row is written. A later request may move a READY cluster to another inventory, or bring newer env, provider and labels from its inventory, when its endpoint and login are the same; the move is audited (set-inventory) and answers 200. */
         post: operations["onboardCluster"];
         delete?: never;
         options?: never;
@@ -232,7 +233,7 @@ export interface paths {
         get: operations["getCluster"];
         put?: never;
         post?: never;
-        /** @description Offboards an onboarded cluster, or releases an adopted one, as an Operation of kind offboard. A READY cluster becomes OFFBOARDING and its instances are disabled; the reconciler then deletes the Applications, the AppProject and every ArgoCD cluster record of the cluster, removes the ServiceAccount when the access provider still gives a kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default) deletes every Application without cascade, so all objects stay on the cluster. mode=uninstall removes each instance with its addon's uninstall_policy, dependents first. Namespaces always stay. On an OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts a new one when the last one failed. Other states return 409. Applications in the project that no instance owns are never deleted; the offboard waits until they are gone. When an approval rule matches a READY cluster, the cluster does not change: the 202 Operation is WAITING_APPROVAL, and the offboard starts only when the gate approves it. A release does the same steps, but it never reads, changes or deletes an ArgoCD cluster record, and it touches nothing that the login uses on the cluster: both belong to the record's owner, and the final message says so. It deletes the AppProject only when the project has runtime-manager's label. An adopted cluster can also be released while it is ONBOARDING, for an adopt that cannot be finished, for example because its record is gone; this needs no record and no approval. After a release the name can be adopted again. It can be onboarded only after the owner deletes the record in ArgoCD. */
+        /** @description Offboards an onboarded cluster, or releases an adopted one, as an Operation of kind offboard. A READY cluster becomes OFFBOARDING and its instances are disabled; the reconciler then deletes the Applications, the AppProject and the ArgoCD cluster records that runtime-manager made (a record of someone else with the cluster's name stays, and the final message says where it is), removes the ServiceAccount when the access provider still gives a kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default) deletes every Application without cascade, so all objects stay on the cluster. mode=uninstall removes each instance with its addon's uninstall_policy, dependents first; the Application of an IMPORTED instance goes without cascade in both modes. Namespaces always stay. The AppProject is deleted only when it has runtime-manager's label; a project without it stays, and the final message says so. On an OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts a new one when the last one failed. Other states return 409. Applications that no instance owns, or that have no runtime-manager label, are never deleted; when the project has the label, the offboard waits until they are gone. When an approval rule matches a READY cluster, the cluster does not change: the 202 Operation is WAITING_APPROVAL, and the offboard starts only when the gate approves it. A release does the same steps, but it never reads, changes or deletes an ArgoCD cluster record, and it touches nothing that the login uses on the cluster: both belong to the record's owner, and the final message says so. An adopted cluster can also be released while it is ONBOARDING, for an adopt that cannot be finished, for example because its record is gone; this needs no record and no approval. After a release the name can be adopted again. It can be onboarded only after the owner deletes the record in ArgoCD. */
         delete: operations["offboardCluster"];
         options?: never;
         head?: never;
@@ -249,7 +250,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description Changes how ArgoCD logs in to a READY cluster and pushes the new login. A new config replaces the stored auth config. Material and kubeconfig are used in memory only. Returns 409 for a strategy that rotates its own token (use :rotate-token), for a cluster that is not READY, and for an adopted cluster: its ArgoCD login belongs to the record's owner. */
+        /** @description Changes how ArgoCD logs in to a READY cluster and pushes the new login. A new config replaces the stored auth config. Material and kubeconfig are used in memory only. An ArgoCD record with the cluster's name that runtime-manager did not make stays: at the cluster's own server it is 409, at another server the call works and last_error says where the record is. Returns 409 for a strategy that rotates its own token (use :rotate-token), for a cluster that is not READY, and for an adopted cluster: its ArgoCD login belongs to the record's owner. */
         put: operations["putArgoCDAuth"];
         post?: never;
         delete?: never;
@@ -273,7 +274,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** @description Changes the server URL, CA, TLS server name or proxy of a READY cluster, as an Operation of kind update-endpoint. Each field named in argocd_endpoint replaces the current one; an empty object changes nothing and still runs the whole flow. ArgoCD checks the new server before it saves, so a server it cannot reach changes nothing (502, the Operation ends FAILED). A server that another cluster uses is 409. An adopted cluster is 409 too, and no Operation is made: its ArgoCD record belongs to someone else. When the new record is saved but an old record of this cluster could not be deleted, the cluster moves to the new endpoint, the Operation ends FAILED, and the call returns 502 with operation_id: send the same PATCH again to finish the cleanup. Material and kubeconfig are used in memory only. A trailing '/' on server is removed, as ArgoCD does. When an approval rule matches, the answer is 202 with the cluster, unchanged, and the WAITING_APPROVAL Operation; the reconciler runs the change once the gate approves it. A gated change runs later, so it must log in from refs only: material or access.kubeconfig in the body is 422. */
+        /** @description Changes the server URL, CA, TLS server name or proxy of a READY cluster, as an Operation of kind update-endpoint. Each field named in argocd_endpoint replaces the current one; an empty object changes nothing and still runs the whole flow. ArgoCD checks the new server before it saves, so a server it cannot reach changes nothing (502, the Operation ends FAILED). A server that another live cluster uses, or moves to now, is 409 and no Operation is made. This is checked again when a gated change is approved and when it runs: then the Operation ends FAILED. A server that has an ArgoCD record with another name, or one with this cluster's name that runtime-manager did not make, is 409, and the Operation ends FAILED. A record with this cluster's name that someone else has at any other server stays: the Operation is SUCCEEDED, and last_error says where the record is. An adopted cluster is 409 too, and no Operation is made: its ArgoCD record belongs to someone else. When the new record is saved but an old one that runtime-manager made could not be deleted, the cluster moves to the new endpoint, the Operation ends FAILED, and the call returns 502 with operation_id: send the same PATCH again to finish the cleanup. Material and kubeconfig are used in memory only. A trailing '/' on server is removed, as ArgoCD does. When an approval rule matches, the answer is 202 with the cluster, unchanged, and the WAITING_APPROVAL Operation; the reconciler runs the change once the gate approves it. A gated change runs later, so it must log in from refs only: material or access.kubeconfig in the body is 422. */
         patch: operations["patchArgoCDEndpoint"];
         trace?: never;
     };
@@ -288,7 +289,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Makes a new token on the cluster, pushes it to ArgoCD, and only then deletes the old tokens. If ArgoCD refuses the new token the old one stays valid and the call returns 502; retry it. Returns 409 for a strategy without token rotation, for a cluster that is not READY, and for an adopted cluster: its ArgoCD login belongs to the record's owner. */
+        /** @description Makes a new token on the cluster, pushes it to ArgoCD, and only then deletes the old tokens. If ArgoCD refuses the new token the old one stays valid and the call returns 502; retry it. When another live cluster uses the same server (only a database from an older build has this), an old token Secret without the label runtime-manager.io/token-cluster is kept, because the other cluster may log in with it. The answer is 200, and last_error has a note that names it. An ArgoCD record with the cluster's name that runtime-manager did not make is handled as in putArgoCDAuth. Returns 409 for a strategy without token rotation, for a cluster that is not READY, and for an adopted cluster: its ArgoCD login belongs to the record's owner. */
         post: operations["rotateClusterToken"];
         delete?: never;
         options?: never;
@@ -775,15 +776,19 @@ export interface components {
         };
         ArgoCDInstance: components["schemas"]["Timestamps"] & {
             name: string;
-            /** Format: uri */
+            /**
+             * Format: uri
+             * @description http or https URL; a path is allowed. A user, a password, a query or a fragment is 422. A change removes the stored token.
+             */
             url: string;
             /**
-             * @description Where its Applications live
+             * @description Where its Applications live. It cannot change while a cluster uses the instance.
              * @default argocd
              */
             namespace: string;
             /** @enum {string} */
             status?: "active" | "draining";
+            /** @description false: no token is stored, and nothing runs on its clusters until PUT credentials. */
             readonly has_credentials?: boolean;
             /** Format: date-time */
             readonly delete_breaker_tripped_at?: string | null;
@@ -844,13 +849,17 @@ export interface components {
             readonly source?: string;
         };
         Endpoint: {
-            /** Format: uri */
+            /**
+             * Format: uri
+             * @description http or https URL; a path is allowed. A user, a password, a query or a fragment is 422.
+             */
             server: string;
             /** @description Base64 PEM. Set ca_data or ca_ref, not both. */
             ca_data?: string;
             /** @description Credential ref to the CA PEM, for example k8s-secret://ns/name/ca.crt. Set ca_data or ca_ref, not both. */
             ca_ref?: string;
             server_name?: string;
+            /** @description http, https or socks5 URL. A user, a password, a query or a fragment is 422. */
             proxy_url?: string;
             client_cert_ref?: string;
         };
@@ -881,7 +890,7 @@ export interface components {
             access?: {
                 /** @default inline */
                 provider: string;
-                /** @description Base64 kubeconfig; used in memory only, never stored */
+                /** @description Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422. */
                 kubeconfig?: string;
                 kubeconfig_ref?: string;
             };
@@ -917,7 +926,7 @@ export interface components {
             /** @description Login material for this request only. It is never stored, logged or returned. */
             material?: Record<string, never>;
             access?: {
-                /** @description Base64 kubeconfig; used in memory only, never stored */
+                /** @description Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422. */
                 kubeconfig?: string;
             };
         };
@@ -946,6 +955,7 @@ export interface components {
             /** @enum {string} */
             state?: "ONBOARDING" | "READY" | "OFFBOARDING" | "OFFBOARDED";
             k8s_version?: string;
+            /** @description The last problem of the cluster. A text that starts with "note: " is not an error: a call worked, and the text says what is left to do */
             last_error?: string;
         };
         ClusterOnboarded: components["schemas"]["Cluster"] & {
@@ -2022,13 +2032,17 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    /** @description The fields to replace. The other fields keep their value. */
+                    /** @description The fields to replace. The other fields keep their value. When anything changes, the URLs of the whole result are checked (422). */
                     argocd_endpoint: {
-                        /** Format: uri */
+                        /**
+                         * Format: uri
+                         * @description http or https URL; a path is allowed. A user, a password, a query or a fragment is 422.
+                         */
                         server?: string;
                         ca_data?: string;
                         ca_ref?: string;
                         server_name?: string;
+                        /** @description http, https or socks5 URL. A user, a password, a query or a fragment is 422. */
                         proxy_url?: string;
                         client_cert_ref?: string;
                     };
@@ -2037,7 +2051,7 @@ export interface operations {
                         [key: string]: unknown;
                     };
                     access?: {
-                        /** @description Base64 kubeconfig; used in memory only, never stored */
+                        /** @description Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422. */
                         kubeconfig?: string;
                     };
                 };
@@ -2066,7 +2080,7 @@ export interface operations {
             content: {
                 "application/json": {
                     access?: {
-                        /** @description Base64 kubeconfig; used in memory only, never stored */
+                        /** @description Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422. */
                         kubeconfig?: string;
                     };
                 };

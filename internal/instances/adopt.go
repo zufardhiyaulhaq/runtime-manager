@@ -83,14 +83,14 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, cluster, name 
 	if pl.existing.RV != ifMatch {
 		return nil, store.ErrConflict
 	}
-	if gate := s.gateFor(false, "adopt", pl.cluster, pl.addon); gate != "" {
+	if gate := s.gateFor(false, approval.KindAdopt, pl.cluster, pl.addon); gate != "" {
 		summary := fmt.Sprintf("adopt %s %s (instance %s) on cluster %s", pl.addon.Name, pl.version.Version, name, cluster)
 		params := map[string]any{"request": req, "freeform_role": s.Authorizer.Allow(p, adapter.ActionFreeform)}
 		if prev := ar.PreviousApplications; len(prev) > 0 {
 			summary += ", after removing " + strings.Join(prev, ", ")
 			params["previous_applications"] = prev
 		}
-		return s.requestGated(ctx, p, "adopt", gate, cluster, name, pl.existing, params, "", summary)
+		return s.requestGated(ctx, p, approval.KindAdopt, gate, cluster, name, pl.existing, params, "", summary)
 	}
 	var params json.RawMessage
 	if len(ar.PreviousApplications) > 0 {
@@ -100,11 +100,11 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, cluster, name 
 	}
 	var op store.Operation
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
-		inst, err := s.commitPut(tx, p.Subject, "adopt", pl, "")
+		inst, err := s.commitPut(tx, p.Subject, approval.KindAdopt, pl, "")
 		if err != nil {
 			return err
 		}
-		op, err = tx.CreateOperation(store.Operation{Kind: "adopt", Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, Actor: p.Subject, Params: params})
+		op, err = tx.CreateOperation(store.Operation{Kind: approval.KindAdopt, Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, Actor: p.Subject, Params: params})
 		return err
 	})
 	if err != nil {
@@ -155,6 +155,6 @@ func (s *Service) applyAdopt(ctx context.Context, tx *store.Tx, op store.Operati
 	if pl.existing.RV != want.RV {
 		return 0, &approval.Refused{Msg: changedWhileWaiting}
 	}
-	inst, err := s.commitPut(tx, op.Actor, "adopt", pl, op.ID)
+	inst, err := s.commitPut(tx, op.Actor, approval.KindAdopt, pl, op.ID)
 	return inst.Generation, err
 }

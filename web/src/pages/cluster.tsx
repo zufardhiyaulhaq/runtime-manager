@@ -30,6 +30,9 @@ const TABS = [
   ['orphans', 'Orphans'],
 ] as const
 
+// The API puts this before a last_error that is not an error.
+const NOTE = 'note: '
+
 export default function Cluster() {
   const { c = '' } = useParams()
   const { data: me } = useMe()
@@ -162,7 +165,11 @@ export default function Cluster() {
             call again, or release the cluster and adopt it again.
           </p>
         )}
-        {cluster.last_error && <Problem error={new Error(cluster.last_error)} />}
+        {cluster.last_error?.startsWith(NOTE) ? (
+          <p className="text-muted-foreground">{cluster.last_error.slice(NOTE.length)}</p>
+        ) : (
+          cluster.last_error && <Problem error={new Error(cluster.last_error)} />
+        )}
         {isAdmin && noRv && <p role="alert">{RELOAD}</p>}
         {rotated && <p role="status">Token rotated.</p>}
       </div>
