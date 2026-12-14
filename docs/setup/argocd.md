@@ -15,7 +15,11 @@ p, role:runtime-manager, applications, *, addons-*/*, allow
 g, runtime-manager, role:runtime-manager
 ```
 
-The account also needs an API key: `accounts.runtime-manager: apiKey` in `argocd-cm`.
+The account also needs an API key: `accounts.runtime-manager: apiKey` in `argocd-cm`. Then an ArgoCD admin makes the token:
+
+```console
+argocd account generate-token --account runtime-manager
+```
 
 Why each part is needed:
 

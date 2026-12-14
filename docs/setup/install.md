@@ -2,11 +2,13 @@
 
 This guide installs runtime-manager in a Kubernetes cluster with the Helm chart. Replace `X.Y.Z` with the release you want (see the [releases page](https://github.com/zufardhiyaulhaq/runtime-manager/releases)). The image tag is `vX.Y.Z`, and the chart version is `X.Y.Z`.
 
+Before the first release there is no chart repository and no image. Then follow the same steps, but [install from a clone](#install-from-a-clone) in step 4.
+
 ## Before you start
 
 | You need | Notes |
 |---|---|
-| A Kubernetes cluster and `helm` 3 | Any cluster. It runs runtime-manager only. It need not be a cluster that you manage addons on. |
+| A Kubernetes cluster, `kubectl` and `helm` 3 | Any cluster. It runs runtime-manager only. It need not be a cluster that you manage addons on. |
 | PostgreSQL 17 | Tested with 17. It is not part of the chart. |
 | One or more ArgoCD instances | Tested with ArgoCD v3.6.6. |
 | An ArgoCD token | With [these permissions](argocd.md). |
@@ -32,7 +34,7 @@ To change the 20, add `pool_max_conns` to `DATABASE_URL`, for example `?sslmode=
 
 ## 2. Create the Secret
 
-The pod reads every key of this Secret as an env var. Keep a copy of `RUNTIME_MANAGER_DB_KEY`: the credentials in the database cannot be read without it. The commands below write the Secret to an env file and read the database password from a prompt, so the password is not in your shell history. They need `openssl` and [`jq`](https://jqlang.org). When the password is empty or `jq` is missing, they print a message and create no Secret.
+The pod reads every key of this Secret as an env var. The commands below write the Secret to an env file and read the database password from a prompt, so the password is not in your shell history. They need `openssl` and [`jq`](https://jqlang.org). When the password is empty or `jq` is missing, they print a message and create no Secret.
 
 If you write `DATABASE_URL` in another way, percent-encode every special character of the user and the password, for example `%2F` for `/`. The pod does not start with a URL that it cannot use. The error names the setting and does not show the URL.
 
@@ -41,7 +43,7 @@ kubectl create namespace runtime-manager
 printf 'Database password: '; IFS= read -rs DB_PASSWORD; echo
 ```
 
-Type the password at the prompt. Then run the next block. It percent-encodes the password for the URL and creates the Secret from the file `runtime-manager.env`.
+Type the password at the prompt. Then run the next block. It percent-encodes the password for the URL and creates the Secret from the file `runtime-manager.env`. It also makes a new DB key. For a database that runtime-manager used before, such as a restored backup, first replace `$(openssl rand -base64 32)` in the block with the key that you saved.
 
 ```console
 DB_PASSWORD_URL=$(DB_PASSWORD="$DB_PASSWORD" jq -rn 'env.DB_PASSWORD|@uri')
@@ -60,7 +62,17 @@ fi
 unset DB_PASSWORD DB_PASSWORD_URL
 ```
 
-The file `runtime-manager.env` holds the database password, the DB key and the admin token. Keep it out of git. Copy the value of `RUNTIME_MANAGER_DB_KEY` to a safe place, such as a password manager: without this key, the credentials in the database cannot be read, also after you restore a backup. Then delete the file. No later step needs it.
+Now copy the DB key to a safe place, such as a password manager. Read it from the Secret, because that is the key that the pods use:
+
+```console
+kubectl -n runtime-manager get secret runtime-manager-env -o jsonpath='{.data.RUNTIME_MANAGER_DB_KEY}' | base64 -d; echo
+```
+
+If `kubectl` said `already exists` before, the Secret did not change, and the new key in the file is not in use.
+
+Without the right key, runtime-manager cannot read the ArgoCD tokens in the database, also after you restore a backup. It starts and is Ready, but API calls that need ArgoCD answer `422` with `wrong key?`, and nothing runs on the clusters of that ArgoCD. Put the right key back in the Secret and restart the pods, or [set each ArgoCD token again](argocd.md#set-or-change-the-token).
+
+Then delete the file. It holds the database password, the DB key and the admin token, and no later step needs it. Until then, keep it out of git.
 
 ```console
 rm runtime-manager.env
@@ -113,7 +125,7 @@ Wait for the pods:
 kubectl -n runtime-manager rollout status deploy/runtime-manager
 ```
 
-To reach the service from your computer:
+To reach the service from your computer, run this in a second terminal. It must run during the next steps:
 
 ```console
 kubectl -n runtime-manager port-forward svc/runtime-manager 8080:8080
@@ -137,11 +149,16 @@ curl -X PUT http://localhost:8080/v1/argocd-instances/main/credentials \
   -d '{"token": "ARGOCD_API_TOKEN"}'
 ```
 
+[ArgoCD permissions](argocd.md) says how to make the token. When this ArgoCD does not run in the namespace `argocd`, add `"namespace"` to the first call.
+
 The service tests the token with a call to ArgoCD before it stores it. The token is never returned. A later change of the `url` removes it: see [Move an ArgoCD to a new URL](argocd.md#move-an-argocd-to-a-new-url).
 
 ## 6. Log in and look around
 
-Open `http://localhost:8080`. With static tokens only, use the API. With OIDC, the UI shows a login button. Check that the service is ready:
+- **With static tokens only,** use the API. The page at `http://localhost:8080` says that browser login is not configured.
+- **With `config.auth.oidc`,** open the address in `config.external_url`. The browser goes to your provider at once: there is no login button. Another address does not work, because the provider sends the browser back to `external_url`.
+
+Check that the service is ready. Run the first command in a terminal of its own:
 
 ```console
 kubectl -n runtime-manager port-forward deploy/runtime-manager 9090:9090
@@ -171,6 +188,22 @@ scripts/verify-image.sh ghcr.io/zufardhiyaulhaq/runtime-manager:vX.Y.Z
 
 The image runs as user 65532 (distroless, non-root). It serves the API and the UI on port 8080, and `/healthz`, `/readyz` and `/metrics` on port 9090.
 
-## Other ways to run it
+## Install from a clone
 
-The chart is the supported way. You can also build the binary with `make build` and run `./bin/runtime-manager -config config.yaml`. Set `DATABASE_URL` and `RUNTIME_MANAGER_DB_KEY` in its environment.
+This builds the image on your computer. It needs Docker and a registry that your cluster can pull from. `make docker` builds for the platform of your computer, so the nodes must have the same one.
+
+```console
+git clone https://github.com/zufardhiyaulhaq/runtime-manager
+cd runtime-manager
+make docker VERSION=dev
+docker tag runtime-manager:dev registry.example.com/runtime-manager:dev
+docker push registry.example.com/runtime-manager:dev
+helm install runtime-manager charts/runtime-manager -n runtime-manager -f values.yaml \
+  --set image.repository=registry.example.com/runtime-manager --set image.tag=dev
+```
+
+Do steps 1 to 3 first, and give the path of your `values.yaml`. For a later `helm upgrade`, use the same chart path and the same `--set` options.
+
+## Run the binary
+
+The chart is the supported way. You can also build the binary with `make build`, which needs Go 1.26 and Node 24, and run `./bin/runtime-manager -config config.yaml`. Set `DATABASE_URL`, `RUNTIME_MANAGER_DB_KEY` and every env var that the config names in its environment.
