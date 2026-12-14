@@ -28,7 +28,7 @@ config:
       namespaces: [runtime-manager-kubeconfigs]
 ```
 
-Then upgrade the release and create the Secret in the `runtime-manager-kubeconfigs` namespace. If you [installed from a clone](../setup/install.md#install-from-a-clone), use the chart path and the `--set` options of your install. The ref `k8s-secret://<namespace>/<name>/<key>` of the next step points to it:
+Then upgrade the release and create the Secret in the `runtime-manager-kubeconfigs` namespace. If you [installed from a clone](../setup/install.md#install-from-a-clone), use the chart path and the `--set` options of your last install or upgrade, with the same tag. The ref `k8s-secret://<namespace>/<name>/<key>` of the next step points to it:
 
 ```console
 helm upgrade runtime-manager runtime-manager/runtime-manager \

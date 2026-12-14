@@ -289,6 +289,9 @@ paths:
     delete:
       operationId: deleteOverlay
       tags: [catalog]
+      description: >-
+        Refused with 409 while the overlay matches a cluster with an installed instance of its addon, and while a
+        catalog source owns the addon. To take an overlay away from running addons, first change its selector.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       responses:
         "204": {description: Deleted}
@@ -1014,8 +1017,8 @@ components:
     OwnedByCatalog:
       description: >
         The addon is owned by a configured catalog source, or the write conflicts in another way (an addon with
-        instances, a concurrent change). For an owned addon the detail reads "addon <name> is owned by catalog
-        source <source>; change it in git". Change it in the source instead. 2 deletes on an owned addon are
+        instances, an overlay in use, a concurrent change). For an owned addon the detail reads "addon <name> is
+        owned by catalog source <source>; change it in git". Change it in the source instead. 2 deletes on an owned addon are
         allowed when no instance uses what they delete: a version whose status is missing, and the addon when
         all its versions are missing. An addon of a source that is no longer configured is released: the API
         may change it, and the first write sets its source to api.

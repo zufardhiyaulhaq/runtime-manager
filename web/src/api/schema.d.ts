@@ -198,6 +198,7 @@ export interface paths {
         get: operations["getOverlay"];
         put?: never;
         post?: never;
+        /** @description Refused with 409 while the overlay matches a cluster with an installed instance of its addon, and while a catalog source owns the addon. To take an overlay away from running addons, first change its selector. */
         delete: operations["deleteOverlay"];
         options?: never;
         head?: never;
@@ -1203,7 +1204,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description The addon is owned by a configured catalog source, or the write conflicts in another way (an addon with instances, a concurrent change). For an owned addon the detail reads "addon <name> is owned by catalog source <source>; change it in git". Change it in the source instead. 2 deletes on an owned addon are allowed when no instance uses what they delete: a version whose status is missing, and the addon when all its versions are missing. An addon of a source that is no longer configured is released: the API may change it, and the first write sets its source to api. Catalog writes answer in this order: 404, then 409, then 412 (stale If-Match), then 422 (invalid body). */
+        /** @description The addon is owned by a configured catalog source, or the write conflicts in another way (an addon with instances, an overlay in use, a concurrent change). For an owned addon the detail reads "addon <name> is owned by catalog source <source>; change it in git". Change it in the source instead. 2 deletes on an owned addon are allowed when no instance uses what they delete: a version whose status is missing, and the addon when all its versions are missing. An addon of a source that is no longer configured is released: the API may change it, and the first write sets its source to api. Catalog writes answer in this order: 404, then 409, then 412 (stale If-Match), then 422 (invalid body). */
         OwnedByCatalog: {
             headers: {
                 [name: string]: unknown;

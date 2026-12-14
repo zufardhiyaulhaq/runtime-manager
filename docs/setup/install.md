@@ -195,14 +195,39 @@ This builds the image on your computer. It needs Docker and a registry that your
 ```console
 git clone https://github.com/zufardhiyaulhaq/runtime-manager
 cd runtime-manager
-make docker VERSION=dev
-docker tag runtime-manager:dev registry.example.com/runtime-manager:dev
-docker push registry.example.com/runtime-manager:dev
+TAG=$(git rev-parse --short HEAD)
+make docker VERSION=$TAG
+docker tag runtime-manager:$TAG registry.example.com/runtime-manager:$TAG
+docker push registry.example.com/runtime-manager:$TAG
 helm install runtime-manager charts/runtime-manager -n runtime-manager -f values.yaml \
-  --set image.repository=registry.example.com/runtime-manager --set image.tag=dev
+  --set image.repository=registry.example.com/runtime-manager --set image.tag=$TAG
 ```
 
-Do steps 1 to 3 first, and give the path of your `values.yaml`. For a later `helm upgrade`, use the same chart path and the same `--set` options.
+Do steps 1 to 3 first, and give the path of your `values.yaml`. The tag is the commit, so each build has its own. Never use a tag for a second build: Helm then sees no change, and the nodes keep the image that they have.
+
+### Upgrade from a clone
+
+Read [Upgrading](../upgrading.md#changes-on-main-before-010) and back up the database first. Then run this in the clone:
+
+```console
+git pull
+TAG=$(git rev-parse --short HEAD)
+make docker VERSION=$TAG
+docker tag runtime-manager:$TAG registry.example.com/runtime-manager:$TAG
+docker push registry.example.com/runtime-manager:$TAG
+helm upgrade runtime-manager charts/runtime-manager -n runtime-manager -f values.yaml \
+  --set image.repository=registry.example.com/runtime-manager --set image.tag=$TAG
+```
+
+Check that the new build runs. Every pod must have the new tag and be ready:
+
+```console
+kubectl -n runtime-manager rollout status deploy/runtime-manager
+kubectl -n runtime-manager get pods \
+  -o 'custom-columns=POD:.metadata.name,IMAGE:.spec.containers[0].image,READY:.status.containerStatuses[0].ready'
+```
+
+When you change only your `values.yaml`, build nothing. Run the `helm upgrade` from the same commit, with the tag that runs now. `helm get values runtime-manager -n runtime-manager` shows it.
 
 ## Run the binary
 
