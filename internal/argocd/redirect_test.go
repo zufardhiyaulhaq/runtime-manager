@@ -140,6 +140,63 @@ func TestRedirectKeepsThePathAndQuery(t *testing.T) {
 	}
 }
 
+// ArgoCD deletes the objects of an Application too when the delete has no cascade. So
+// a redirect that drops or changes the query is refused, at every hop.
+func TestRedirectThatChangesTheQuery(t *testing.T) {
+	for name, tc := range map[string]struct {
+		query string // of the Location
+		ok    bool
+	}{
+		"dropped":                {"", false},
+		"cascade dropped":        {"?appNamespace=argocd&project=addons-c1", false},
+		"cascade changed":        {"?appNamespace=argocd&cascade=true&project=addons-c1", false},
+		"cascade a second time":  {"?appNamespace=argocd&cascade=true&cascade=false&project=addons-c1", false},
+		"project changed":        {"?appNamespace=argocd&cascade=false&project=CANARY", false},
+		"more":                   {"?appNamespace=argocd&cascade=false&project=addons-c1&token=CANARY", false},
+		"not valid":              {"?appNamespace=argocd&cascade=false&project=addons-c1&x=%zz", false},
+		"as argocd-server":       {"?appNamespace=argocd&cascade=false&project=addons-c1", true},
+		"another order and form": {"?project=addons%2Dc1&cascade=%66alse&appNamespace=argocd", true},
+	} {
+		for hops, before := range map[string]int{"first hop": 0, "second hop": 1} {
+			t.Run(name+", "+hops, func(t *testing.T) {
+				_, f := client(t, "fake-token")
+				f.PutApp(app())
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Location", f.URL()+r.URL.Path+tc.query)
+					w.WriteHeader(http.StatusTemporaryRedirect)
+				}))
+				defer srv.Close()
+				at := srv.URL
+				if before == 1 {
+					first := argocdfake.Redirect(307, srv.URL)
+					defer first.Close()
+					at = first.URL
+				}
+				c := argocd.New(adapter.ArgoCDInstance{URL: at, Token: "fake-token"}, nil)
+				for client, c := range map[string]*argocd.Client{"plain": c, "with a target timeout": c.WithTargetTimeout(5 * time.Second)} {
+					f.PutApp(app())
+					n, _ := f.Total()
+					err := c.DeleteApplication(ctx, "c1-x", "argocd", "addons-c1", false)
+					after, _ := f.Total()
+					if tc.ok {
+						if d := f.Deletes(); err != nil || len(f.Apps()) != 0 || len(d) == 0 || d[len(d)-1].Cascade {
+							t.Errorf("%s: %v, deletes %+v, want one without cascade", client, err, d)
+						}
+						continue
+					}
+					if after != n || len(f.Apps()) != 1 {
+						t.Errorf("%s: ArgoCD got %d requests and has %d Applications, want 0 and 1", client, after-n, len(f.Apps()))
+					}
+					want := "ArgoCD answered with a redirect to " + f.URL() + "/api/v1/applications/c1-x: set the url of the ArgoCD instance to the address that answers"
+					if !errors.Is(err, argocd.ErrUnavailable) || !strings.HasSuffix(err.Error(), want) || strings.Contains(err.Error(), "CANARY") || strings.Contains(err.Error(), "cascade") {
+						t.Errorf("%s: err = %v, want %q", client, err, want)
+					}
+				}
+			})
+		}
+	}
+}
+
 // A redirect to another path goes there, as its Location says.
 func TestRedirectToAnotherPath(t *testing.T) {
 	for _, to := range []string{"/other", "/other%2Fpath", "/api/v1/clusters/https:%2F%2F10.0.0.99:6443", "/api/v1/clusters/https://10.0.0.10:6443/more"} {

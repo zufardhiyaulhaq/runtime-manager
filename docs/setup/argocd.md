@@ -37,7 +37,7 @@ A proxy or an ingress between runtime-manager and ArgoCD must pass `%2F` in path
 
 ### Redirects
 
-The `url` of an ArgoCD instance must be the address that answers. runtime-manager follows a redirect only when it is a `307` or a `308` to the same host name, at most 3 in a row, and never from `https` to `http`. argocd-server itself sends such a `307` from `http` to `https`. Its address has the path without the encoding (`/` in place of `%2F`), and with `--rootpath` also the root path in front. runtime-manager sends the path with its encoding again, so a delete of a cluster record works there too.
+The `url` of an ArgoCD instance must be the address that answers. runtime-manager follows a redirect only when it is a `307` or a `308` to the same host name, at most 3 in a row, never from `https` to `http`, and only when the query stays the same. argocd-server itself sends such a `307` from `http` to `https`. Its address has the path without the encoding (`/` in place of `%2F`), and with `--rootpath` also the root path in front. runtime-manager sends the path with its encoding again, so a delete of a cluster record works there too.
 
 Every other redirect is an error, for example a `301` from a load balancer or a `302` to a login page: `ArgoCD answered with a redirect to https://argocd.example.com/api/version: set the url of the ArgoCD instance to the address that answers`. After a `301` or a `302`, a create would arrive as a read, and ArgoCD would save nothing. Another host must not get the token.
 

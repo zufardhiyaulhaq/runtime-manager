@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -140,8 +142,10 @@ const maxRedirects = 3
 // followRedirect follows a 307 or a 308 to the same host name, as argocd-server
 // sends from http to https: these keep the method and the body. After every other
 // redirect Go sends a GET in place of a POST or a DELETE, and its answer looks like
-// a success. Another host, or http after https, must not get the token. do makes an
-// error of a redirect that is not followed.
+// a success. Another host, or http after https, must not get the token. The query
+// must stay the one of the first request: without cascade=false, the delete of an
+// Application also deletes its objects on the cluster. do makes an error of a
+// redirect that is not followed.
 //
 // argocd-server writes the decoded path in its Location. The server of a cluster
 // record is in a path as https%3A%2F%2F..., and ArgoCD cannot route it without the
@@ -150,13 +154,22 @@ const maxRedirects = 3
 func followRedirect(req *http.Request, via []*http.Request) error {
 	from, code := via[len(via)-1].URL, req.Response.StatusCode
 	if (code == http.StatusTemporaryRedirect || code == http.StatusPermanentRedirect) && len(via) <= maxRedirects &&
-		strings.EqualFold(req.URL.Hostname(), from.Hostname()) && (req.URL.Scheme == "https" || req.URL.Scheme == from.Scheme) {
+		strings.EqualFold(req.URL.Hostname(), from.Hostname()) && (req.URL.Scheme == "https" || req.URL.Scheme == from.Scheme) &&
+		sameQuery(req.URL, via[0].URL) {
 		if root, same := strings.CutSuffix(req.URL.Path, from.Path); same {
 			req.URL.RawPath = (&url.URL{Path: root}).EscapedPath() + from.EscapedPath()
 		}
 		return nil
 	}
 	return http.ErrUseLastResponse
+}
+
+// sameQuery reports whether a and b have the same query values. The order of the keys
+// and the encoding can differ. A query that is not valid is never the same.
+func sameQuery(a, b *url.URL) bool {
+	qa, erra := url.ParseQuery(a.RawQuery)
+	qb, errb := url.ParseQuery(b.RawQuery)
+	return erra == nil && errb == nil && maps.EqualFunc(qa, qb, slices.Equal)
 }
 
 // checkedLocation takes a Location that is not a valid URL out of an answer. The
