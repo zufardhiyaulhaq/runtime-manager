@@ -4,13 +4,24 @@ The service has a web UI at `/` when it is built with it (`make build`; a plain 
 
 | Page | What it does |
 |---|---|
-| Overview (`/`) | Counts of clusters, instances and operations, the last operations and the last audit rows. |
+| Overview (`/`) | Counts of clusters, instances and operations, the last operations and the last audit rows. Instances are counted by health. When runtime-manager cannot read the state of an instance, for example because its ArgoCD is down, it counts as **Unknown**. Uninstalled instances are not counted. |
 | Clusters (`/clusters`) | The list of clusters, with an **Origin** filter (all, onboarded, adopted) and an `adopted` badge on adopted clusters. Admins onboard a cluster here, from an inventory or by hand with credential refs, and a link leads to the Adopt page. |
 | Adopt clusters (`/admin/adopt`) | Pick an ArgoCD instance to see its cluster records that runtime-manager does not manage. The list reads ArgoCD again every 60 seconds. A record that cannot be adopted shows the reason. An admin presses **Adopt** on a row, fills in env, provider and labels (all optional, they default to the record), and presses **Preview**. The preview shows the result of a dry run: the env, provider, labels, the project and the Applications already in it. **Adopt** is on only after a preview that matches the form. The ArgoCD page has a link to this page for each instance. Other roles see the list and no button. |
 | Cluster (`/clusters/<c>`) | Tabs: Instances, Namespaces (read only), Capabilities, Operations, Activity, Orphans. Operators install and uninstall here. When an [automatic install](clusters.md#automatic-installs) failed, the page shows the addon and the reason, and operators get a link to its install page. Admins rotate the token and offboard. An adopted cluster has the `adopted` badge. Its page has no Rotate token, endpoint or login action, and the delete button is named **Release**. While an onboarding or an adopt is not finished, the page says so, and the delete button works. |
-| Install (`/clusters/<c>/install`, `/clusters/<c>/instances/<n>`) | A form made from the version's values schema. Preview shows the merged values, the ArgoCD Application and the Secrets it needs. The same page upgrades an instance and changes its values. |
+| Install (`/clusters/<c>/install`, `/clusters/<c>/instances/<n>`) | A form made from the version's values schema. Preview shows the merged values, the ArgoCD Application and the Secrets it needs. The same page upgrades an instance and changes its values. See [the install page](#the-install-page). |
 | Operations (`/operations`, `/operations/<id>`) | The operations, with filters. One operation shows its state, gate and message. A waiting one can be cancelled. |
 | Admin: Catalog, ArgoCD, Sources (`/admin/...`) | Admins change the addons that came from the API (git addons are read only), add an ArgoCD instance, reset its delete breaker, and see the catalog sources and inventories. |
+
+When the state of an instance is **Unknown**, its health shows as **Unknown** too. The API still has the last health that ArgoCD gave, and that can be old.
+
+## The install page
+
+- **Versions** are in semver order, the newest first. Versions that are not semver come last. A new install starts on the default version, or on the newest release when there is no default.
+- **An instance stays on its version.** When its version takes no changes any more (deprecated, blocked or missing), the page starts on the default version. Without a default version nothing is picked, and you pick one. The button names every move, for example **Update to v1.15.0** or **Downgrade to v1.13.0**, and a note shows both versions.
+- **The state, the health, the last error and the warnings** of an instance are read again every 10 seconds. The form is not touched. When somebody else changes the instance, a note says so and **Update** is off. **Reload** gets the new values and version. What you typed stays on top of them.
+- **A version with a required value that has no default** opens with the missing field marked. **Install** and **Update** are off until a **Preview** of the same values is valid.
+
+## Roles
 
 Roles come from `auth.roles`, as for the API:
 
@@ -19,6 +30,8 @@ Roles come from `auth.roles`, as for the API:
 - **admin** gets everything, and the Admin section.
 
 The server checks every call; the UI only hides what would fail.
+
+## Login and limits
 
 Login: the UI needs browser login, so set `auth.oidc` and `external_url` (see [Login](../setup/login.md)). `external_url` must be the address people open in the browser. Without `auth.oidc`, the UI says "Browser login is not configured on this server".
 

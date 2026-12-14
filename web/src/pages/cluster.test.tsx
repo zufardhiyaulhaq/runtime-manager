@@ -161,6 +161,15 @@ describe('Cluster header', () => {
 })
 
 describe('Cluster tabs', () => {
+  it('shows the health as unknown when the state is unknown', async () => {
+    show(['viewer'], { instances: [{ ...instance('cm-a'), state: 'UNKNOWN' }, instance('cm-b')] })
+    const table = await screen.findByRole('table', { name: 'Instances' })
+    const row = (n: string) => within(table).getByRole('link', { name: n }).closest('tr')!
+    expect(within(row('cm-a')).getAllByText('Unknown')).toHaveLength(2)
+    expect(within(row('cm-a')).queryByText('Healthy')).not.toBeInTheDocument()
+    expect(within(row('cm-b')).getByText('Healthy')).toBeInTheDocument()
+  })
+
   it('lists instances first and loads more', async () => {
     show(['viewer'], { next: 'p2' })
     const user = userEvent.setup()

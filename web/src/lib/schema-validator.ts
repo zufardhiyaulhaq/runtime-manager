@@ -1,6 +1,7 @@
 import { Validator, type OutputUnit, type Schema, type SchemaDraft } from '@cfworker/json-schema'
 import {
   toErrorSchema,
+  type ErrorSchema,
   type RJSFSchema,
   type RJSFValidationError,
   type ValidationData,
@@ -114,6 +115,26 @@ export function schemaHints(schema: object, values: Values): string[] {
     )
   } catch {
     return []
+  }
+}
+
+const MISSING = /required property "(.*)"/
+
+// schemaErrors gives the problems of values for the form, each on its own field.
+// The checker reports a missing value on its parent, and here it is on the field
+// that the user must fill. Like schemaHints, it is empty when the schema cannot
+// be used.
+export function schemaErrors(schema: object, values: Values): ErrorSchema<Values> {
+  try {
+    return toErrorSchema<Values>(
+      check(schema, values).map((i) => {
+        const missing = i.keyword === 'required' ? MISSING.exec(i.message)?.[1] : undefined
+        if (missing === undefined) return toRjsf(i)
+        return toRjsf({ ...i, path: [...i.path, missing], message: 'This value is missing.' })
+      }),
+    )
+  } catch {
+    return {}
   }
 }
 

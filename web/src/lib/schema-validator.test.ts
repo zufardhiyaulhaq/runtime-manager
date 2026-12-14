@@ -1,6 +1,6 @@
 import type { RJSFSchema } from '@rjsf/utils'
 import { describe, expect, it } from 'vitest'
-import { schemaHints, schemaProblem, validator } from './schema-validator'
+import { schemaErrors, schemaHints, schemaProblem, validator } from './schema-validator'
 import type { Values } from './values-diff'
 
 // rjsf checks parts of the values too, such as one number.
@@ -94,5 +94,30 @@ describe('validator', () => {
     expect((errorSchema as Record<string, { __errors?: string[] }>).replicas?.__errors).toEqual([
       '0 is less than 1.',
     ])
+  })
+})
+
+describe('schemaErrors', () => {
+  const needs = {
+    type: 'object',
+    required: ['id'],
+    properties: {
+      id: { type: 'string' },
+      size: { type: 'integer', minimum: 1 },
+      auth: { type: 'object', required: ['user'], properties: { user: { type: 'string' } } },
+    },
+  }
+
+  it('puts a missing value on its own field, and other problems on theirs', () => {
+    expect(schemaErrors(needs, { size: 0, auth: {} })).toMatchObject({
+      id: { __errors: ['This value is missing.'] },
+      size: { __errors: ['0 is less than 1.'] },
+      auth: { user: { __errors: ['This value is missing.'] } },
+    })
+  })
+
+  it('is empty for valid values, and for a schema that cannot be used', () => {
+    expect(schemaErrors(needs, { id: 'x' })).toEqual({})
+    expect(schemaErrors({ $ref: '#/nope' }, {})).toEqual({})
   })
 })

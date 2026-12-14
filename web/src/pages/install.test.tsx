@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { Link, Route, Routes, useLocation, useParams } from 'react-router'
@@ -14,6 +14,7 @@ vi.mock('../api/redirect', () => ({ redirectToLogin: vi.fn() }))
 const loginAs = useUser
 
 afterEach(() => {
+  vi.useRealTimers()
   sessionStorage.clear()
   vi.mocked(redirectToLogin).mockClear()
 })
@@ -108,6 +109,8 @@ function refuse(list: unknown[], body: Body): Response | undefined {
 
 function mock(o: Opts = {}) {
   const previews: Body[] = []
+  // invalidAllowed has one entry for each preview: whether it sent allow_invalid=true.
+  const invalidAllowed: boolean[] = []
   const previewNames: string[] = []
   const puts: Put[] = []
   const list = o.versions ?? VERSIONS
@@ -127,6 +130,7 @@ function mock(o: Opts = {}) {
     http.post('/v1/clusters/c1/instances/:n\\:preview', async ({ request, params }) => {
       const body = (await request.json()) as Body
       previews.push(body)
+      invalidAllowed.push(new URL(request.url).searchParams.get('allow_invalid') === 'true')
       previewNames.push(String(params.n))
       const refused = refuse(list, body)
       if (refused) return refused
@@ -160,7 +164,7 @@ function mock(o: Opts = {}) {
       )
     }),
   )
-  return { previews, previewNames, puts }
+  return { previews, previewNames, invalidAllowed, puts }
 }
 
 function OperationPage() {
@@ -181,6 +185,10 @@ function show(roles: Role[], route = '/clusters/c1/install', opts: Opts = {}) {
       <Route path="/clusters/:c/install" element={<Install />} />
       <Route path="/clusters/:c/instances/:n" element={<Install />} />
       <Route path="/operations/:id" element={<OperationPage />} />
+      <Route
+        path="/clusters/:c"
+        element={<Link to="/clusters/c1/instances/podinfo">Open the instance</Link>}
+      />
     </Routes>,
     route,
   )
@@ -588,7 +596,9 @@ describe('Update an existing instance', () => {
     expect(within(versions).queryByRole('radio', { name: /^1\.0\.0/ })).not.toBeInTheDocument()
     expect(within(versions).getByRole('radio', { name: /^1\.1\.0/ })).toBeChecked()
     expect(
-      screen.getByText('Version 0.9.0 takes no changes. Pick a version to change values.'),
+      screen.getByText(
+        'Version 0.9.0 takes no changes. Update moves the instance from 0.9.0 to 1.1.0.',
+      ),
     ).toBeInTheDocument()
     expect(await screen.findByLabelText('Replicas')).toHaveValue(1)
     expect(previews.every((p) => p.version === '1.1.0')).toBe(true)
@@ -605,14 +615,16 @@ describe('Update an existing instance', () => {
     expect(within(versions).getByText('Deprecated')).toBeInTheDocument()
     expect(within(versions).getByRole('radio', { name: /^1\.1\.0/ })).toBeChecked()
     expect(
-      screen.getByText('Version 1.0.0 takes no changes. Pick a version to change values.'),
+      screen.getByText(
+        'Version 1.0.0 takes no changes. Update moves the instance from 1.0.0 to 1.1.0.',
+      ),
     ).toBeInTheDocument()
 
     const user = userEvent.setup()
     const replicas = await screen.findByLabelText('Replicas')
     expect(replicas).toHaveValue(3)
     expect(replicas).toBeEnabled()
-    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await user.click(screen.getByRole('button', { name: 'Update to 1.1.0' }))
     expect(await screen.findByText('operation op-9')).toBeInTheDocument()
     expect(previews.some((p) => p.version === '1.0.0')).toBe(false)
     expect(puts[0]?.ifMatch).toBe('"5"')
@@ -649,7 +661,7 @@ describe('Update an existing instance', () => {
     await user.click(screen.getByRole('radio', { name: /^1\.2\.0/ }))
     await waitFor(() => expect(screen.getByLabelText('Tag')).toHaveValue('v2'))
     expect(screen.getByLabelText('Replicas')).toHaveValue(1)
-    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await user.click(screen.getByRole('button', { name: 'Update to 1.2.0' }))
     expect(await screen.findByText('operation op-9')).toBeInTheDocument()
     expect(puts[0]?.ifMatch).toBe('"5"')
     expect(puts[0]?.body).toEqual({
@@ -824,7 +836,7 @@ describe('Fix round 1', () => {
     await screen.findByLabelText('Replicas')
     await user.click(screen.getByRole('radio', { name: /^1\.2\.0/ }))
     await waitFor(() => expect(screen.getByLabelText('Tag')).toHaveValue('v2'))
-    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await user.click(screen.getByRole('button', { name: 'Update to 1.2.0' }))
     expect(await screen.findByText('operation op-9')).toBeInTheDocument()
     expect(puts[0]?.ifMatch).toBe('"5"')
     const before = gets
@@ -967,5 +979,453 @@ describe('Fix round 1', () => {
     expect(await screen.findByText('version 1.2.0 cannot be read')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled()
+  })
+})
+
+describe('The state of the instance', () => {
+  const route = '/clusters/c1/instances/podinfo'
+  const CHANGED = /^The instance changed after you opened this page/
+
+  // live serves the instance from a row that a test can change while the page is open.
+  function live() {
+    const row = { instance: instance as Record<string, unknown>, rv: 5, gets: 0, fail: false }
+    server.use(
+      http.get('/v1/clusters/c1/instances/podinfo', () => {
+        row.gets++
+        if (row.fail) {
+          return HttpResponse.json(
+            { title: 'x', status: 500, detail: 'no database' },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json(row.instance, { headers: { ETag: `"${row.rv}"` } })
+      }),
+    )
+    return row
+  }
+  const nextPoll = () => act(() => vi.advanceTimersByTimeAsync(10_100))
+  const clock = () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    return userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+  }
+
+  it('shows no old health when the state is unknown', async () => {
+    show(['viewer'], route, { instance: { ...instance, state: 'UNKNOWN', health: 'Healthy' } })
+    await screen.findByLabelText('Replicas')
+    expect(screen.queryByText('Healthy')).not.toBeInTheDocument()
+    expect(screen.getAllByText('Unknown')).toHaveLength(2)
+  })
+
+  it('follows the state, health, last error and warnings, and leaves the form alone', async () => {
+    const user = clock()
+    const { puts } = show(['operator'], route)
+    const row = live()
+    await setReplicas(user, '7')
+    const input = screen.getByLabelText('Replicas')
+    expect(input).toHaveFocus()
+    expect(screen.getByText('Healthy')).toBeInTheDocument()
+
+    row.instance = {
+      ...instance,
+      state: 'APPLYING',
+      health: 'Degraded',
+      last_error: 'image not found',
+      warnings: ['the chart is old'],
+    }
+    await nextPoll()
+    expect(await screen.findByText('Degraded')).toBeInTheDocument()
+    expect(screen.getByText('Applying')).toBeInTheDocument()
+    expect(screen.getByText('image not found')).toBeInTheDocument()
+    expect(screen.getByText('the chart is old')).toBeInTheDocument()
+    expect(screen.queryByText('Healthy')).not.toBeInTheDocument()
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument()
+    // The same input, not a new one, with what the user typed.
+    expect(screen.getByLabelText('Replicas')).toBe(input)
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue(7)
+
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await screen.findByText('operation op-9')
+    expect(puts[0]?.ifMatch).toBe('"5"')
+    expect(puts[0]?.body.values).toEqual({ replicas: 7 })
+  })
+
+  it('keeps the form and says so when a poll fails', async () => {
+    const user = clock()
+    show(['operator'], route)
+    const row = live()
+    await setReplicas(user, '7')
+    row.fail = true
+    // The test client does not retry.
+    await nextPoll()
+    expect(await screen.findByText('no database')).toBeInTheDocument()
+    expect(screen.getByLabelText('Replicas')).toHaveValue(7)
+    row.fail = false
+    await nextPoll()
+    await waitFor(() => expect(screen.queryByText('no database')).not.toBeInTheDocument())
+  })
+
+  it('reloads a change of somebody else under what the user typed', async () => {
+    const user = clock()
+    const { puts } = show(['operator'], route)
+    const row = live()
+    row.instance = { ...instance, values: { replicas: 1, image: { tag: 'v5' } } }
+    await setReplicas(user, '7')
+
+    row.instance = { ...instance, values: { replicas: 1, debug: true, image: { tag: 'v9' } } }
+    row.rv = 6
+    await nextPoll()
+    const note = await screen.findByText(CHANGED)
+    expect(note.closest('[role="status"]')).not.toBeNull()
+    // Nothing moved yet, and nothing can be sent.
+    expect(screen.getByLabelText('Replicas')).toHaveValue(7)
+    expect(screen.getByLabelText('Tag')).toHaveValue('v5')
+    expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(screen.getByLabelText('Tag')).toHaveValue('v9'))
+    expect(screen.getByLabelText('Replicas')).toHaveValue(7)
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await screen.findByText('operation op-9')
+    expect(puts[0]?.ifMatch).toBe('"6"')
+    expect(puts[0]?.body.values).toEqual({ replicas: 7, debug: true, image: { tag: 'v9' } })
+  })
+
+  it('offers the reload right after a 412', async () => {
+    show(['operator'], route, {
+      put: () => HttpResponse.json({ title: 'x', status: 412, detail: 'rv' }, { status: 412 }),
+    })
+    const row = live()
+    const user = userEvent.setup()
+    await setReplicas(user, '7')
+    row.instance = { ...instance, values: { replicas: 2 } }
+    row.rv = 6
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    expect(await screen.findByText('Someone else changed this. Reload.')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled())
+    expect(screen.queryByText('Someone else changed this. Reload.')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Replicas')).toHaveValue(7)
+  })
+
+  it('reloads the version too, unless the user picked one', async () => {
+    const user = clock()
+    show(['operator'], route)
+    const row = live()
+    await screen.findByLabelText('Replicas')
+    row.instance = { ...instance, version: '1.2.0' }
+    row.rv = 6
+    await nextPoll()
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: /^1\.2\.0/ })).toBeChecked())
+    expect(screen.getByRole('button', { name: 'Update' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('radio', { name: /^1\.1\.0/ }))
+    row.instance = { ...instance, version: '1.2.0', values: { replicas: 4 } }
+    row.rv = 7
+    await nextPoll()
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(4))
+    expect(screen.getByRole('radio', { name: /^1\.1\.0/ })).toBeChecked()
+  })
+
+  it('keeps the text of the YAML box on a reload, and asks', async () => {
+    const user = clock()
+    show(['operator'], route, { versions: [version('1.1.0', 'default', {})] })
+    const row = live()
+    await waitFor(() => expect(screen.getByLabelText('Values (YAML)')).toBeEnabled())
+    const box = screen.getByLabelText('Values (YAML)')
+    await user.clear(box)
+    await user.paste('replicas: 7 # mine\n')
+    row.instance = { ...instance, values: { replicas: 2 } }
+    row.rv = 6
+    await nextPoll()
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+    expect(await screen.findByText(/This instance changed since you started/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Values (YAML)')).toHaveValue('replicas: 7 # mine\n')
+    expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled()
+  })
+
+  it('shows a viewer the note and the new values, with no write button', async () => {
+    const user = clock()
+    show(['viewer'], route)
+    const row = live()
+    expect(await screen.findByLabelText('Replicas')).toHaveValue(1)
+    row.instance = { ...instance, values: { replicas: 4 } }
+    row.rv = 6
+    await nextPoll()
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(4))
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('does not take the own save of the user for a change of somebody else', async () => {
+    const user = clock()
+    show(['operator'], route)
+    const row = live()
+    await setReplicas(user, '7')
+    let answer = () => {}
+    server.use(
+      http.put('/v1/clusters/c1/instances/podinfo', async () => {
+        // The server saved the change, and its answer takes longer than a poll.
+        row.instance = { ...instance, values: { replicas: 7 }, state: 'APPLYING' }
+        row.rv = 6
+        await new Promise<void>((done) => (answer = done))
+        return HttpResponse.json({ instance: row.instance, operation: { id: 'op-9' } })
+      }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await nextPoll()
+    expect(await screen.findByText('Applying')).toBeInTheDocument()
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument()
+    answer()
+    expect(await screen.findByText('operation op-9')).toBeInTheDocument()
+  })
+
+  it('reads the instance again on the next visit', async () => {
+    const user = userEvent.setup()
+    show(['operator'], route)
+    const row = live()
+    await screen.findByLabelText('Replicas')
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await screen.findByText('operation op-9')
+    await user.click(screen.getByRole('link', { name: 'Back to the instance' }))
+    await screen.findByLabelText('Replicas')
+    // This visit leaves the page without a write.
+    await user.click(screen.getByRole('link', { name: 'c1' }))
+    row.instance = { ...instance, values: { replicas: 4 }, health: 'Degraded' }
+    row.rv = 6
+    await user.click(await screen.findByRole('link', { name: 'Open the instance' }))
+    expect(await screen.findByText('Degraded')).toBeInTheDocument()
+    expect(await screen.findByLabelText('Replicas')).toHaveValue(4)
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument()
+  })
+})
+
+describe('The version of an existing instance', () => {
+  const route = '/clusters/c1/instances/podinfo'
+  const on = (v: string) => ({ instance: { ...instance, version: v } })
+  const noDefault = [
+    version('v1.13.0', 'available'),
+    version('v1.14.0', 'deprecated'),
+    version('v1.15.0', 'available'),
+    version('v1.9.0', 'available'),
+  ]
+  const order = async () =>
+    within(await screen.findByRole('radiogroup', { name: 'Version' }))
+      .getAllByRole('radio')
+      .map((r) => r.getAttribute('value'))
+
+  it('picks nothing when the version takes no changes and there is no default', async () => {
+    const { previews } = show(['operator'], route, { versions: noDefault, ...on('v1.14.0') })
+    expect(await order()).toEqual(['v1.15.0', 'v1.14.0', 'v1.13.0', 'v1.9.0'])
+    for (const r of screen.getAllByRole('radio')) expect(r).not.toBeChecked()
+    expect(
+      screen.getByText('Version v1.14.0 takes no changes. Pick a version to change values.'),
+    ).toBeInTheDocument()
+    const replicas = await screen.findByLabelText('Replicas')
+    expect(replicas).toHaveValue(1)
+    expect(replicas).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled()
+    expect(previews).toHaveLength(0)
+  })
+
+  it('names the move on the button and in the note', async () => {
+    const { puts } = show(['operator'], route, { versions: noDefault, ...on('v1.14.0') })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('radio', { name: /^v1\.15\.0/ }))
+    const up = await screen.findByRole('button', { name: 'Update to v1.15.0' })
+    expect(
+      screen.getByText(
+        'Version v1.14.0 takes no changes. Update moves the instance from v1.14.0 to v1.15.0.',
+      ),
+    ).toBeInTheDocument()
+    await waitFor(() => expect(up).toBeEnabled())
+
+    await user.click(screen.getByRole('radio', { name: /^v1\.9\.0/ }))
+    const down = await screen.findByRole('button', { name: 'Downgrade to v1.9.0' })
+    expect(
+      screen.getByText(
+        'Version v1.14.0 takes no changes. Downgrade moves the instance from v1.14.0 to v1.9.0, an older version.',
+      ),
+    ).toHaveAttribute('role', 'status')
+    await waitFor(() => expect(down).toBeEnabled())
+    await user.click(down)
+    await screen.findByText('operation op-9')
+    expect(puts[0]?.body.version).toBe('v1.9.0')
+  })
+
+  it('says Update with no version when the version stays', async () => {
+    show(['operator'], route, { versions: noDefault, ...on('v1.13.0') })
+    expect(await screen.findByRole('radio', { name: /^v1\.13\.0/ })).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Update' })).toBeInTheDocument()
+    expect(screen.queryByText(/moves the instance/)).not.toBeInTheDocument()
+  })
+
+  it('stays on its version when the version of a draft is gone', async () => {
+    sessionStorage.setItem(
+      `rm-draft:${route}`,
+      JSON.stringify({
+        addon: 'podinfo',
+        version: '0.5.0',
+        name: null,
+        diff: { replicas: 7 },
+        freeform: '',
+        etag: '"5"',
+      }),
+    )
+    show(['operator'], route, on('1.2.0'))
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(7))
+    expect(screen.getByRole('radio', { name: /^1\.2\.0/ })).toBeChecked()
+  })
+})
+
+describe('The version of a new install', () => {
+  it('is the newest release when there is no default', async () => {
+    show(['operator'], '/clusters/c1/install', {
+      versions: [
+        version('1.10.0', 'available'),
+        version('1.9.0', 'available'),
+        version('2.0.0-rc.1', 'available'),
+      ],
+    })
+    await pickAddon(userEvent.setup())
+    const versions = await screen.findByRole('radiogroup', { name: 'Version' })
+    expect(
+      within(versions)
+        .getAllByRole('radio')
+        .map((r) => r.getAttribute('value')),
+    ).toEqual(['2.0.0-rc.1', '1.10.0', '1.9.0'])
+    expect(within(versions).getByRole('radio', { name: /^1\.10\.0/ })).toBeChecked()
+  })
+})
+
+describe('A schema with a required key and no default', () => {
+  const needs = {
+    type: 'object',
+    required: ['clusterID'],
+    properties: {
+      clusterID: { type: 'string', title: 'Cluster ID' },
+      replicas: { type: 'integer', title: 'Replicas' },
+    },
+  }
+  const missing = "values: values do not match the schema: at '': missing property 'clusterID'"
+  const MARK = 'This value is missing.'
+
+  // It answers as the API does: 422 for values without the key, and 200 with
+  // values_error when allow_invalid is on.
+  const needsKey = (o: Opts = {}) => {
+    const calls: { allowed: boolean[] } = { allowed: [] }
+    return {
+      calls,
+      opts: {
+        versions: [version('1.1.0', 'default', needs)],
+        ...o,
+      } as Opts,
+      use() {
+        server.use(
+          http.post('/v1/clusters/c1/instances/:n\\:preview', async ({ request }) => {
+            const allowed = new URL(request.url).searchParams.get('allow_invalid') === 'true'
+            calls.allowed.push(allowed)
+            const values = ((await request.json()) as Body).values ?? {}
+            const bad = typeof values.clusterID !== 'string'
+            if (bad && !allowed) {
+              return HttpResponse.json(
+                { title: 'x', status: 422, detail: missing },
+                { status: 422 },
+              )
+            }
+            return HttpResponse.json({
+              values: { replicas: 1, ...values },
+              application: {},
+              ...(bad ? { values_error: missing } : {}),
+            })
+          }),
+        )
+      },
+    }
+  }
+
+  it('opens the form, marks the field, and installs after a valid preview', async () => {
+    const s = needsKey()
+    const { puts } = show(['operator'], '/clusters/c1/install', s.opts)
+    s.use()
+    const user = userEvent.setup()
+    await pickAddon(user)
+    const field = await screen.findByLabelText(/^Cluster ID/)
+    expect(field).toBeEnabled()
+    expect(s.calls.allowed).toEqual([true])
+    expect(screen.getByText(MARK)).toBeInTheDocument()
+    expect(field.getAttribute('aria-describedby')).toContain(
+      screen.getByText(MARK).parentElement!.id,
+    )
+    expect(screen.getByText(/missing property 'clusterID'/)).toBeInTheDocument()
+    const install = screen.getByRole('button', { name: 'Install' })
+    expect(install).toBeDisabled()
+
+    // A preview that is not valid does not open Install.
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(missing)
+    expect(install).toBeDisabled()
+
+    await user.type(field, 'abc')
+    expect(screen.queryByText(MARK)).not.toBeInTheDocument()
+    expect(install).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    await waitFor(() => expect(install).toBeEnabled())
+    expect(s.calls.allowed).toEqual([true, false, false])
+    expect(screen.queryByText(/missing property 'clusterID'/)).not.toBeInTheDocument()
+
+    // Other values need a new preview.
+    await user.type(field, 'd')
+    expect(install).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    await waitFor(() => expect(install).toBeEnabled())
+    await user.click(install)
+    await screen.findByText('operation op-9')
+    expect(puts[0]?.body.values).toEqual({ clusterID: 'abcd' })
+  })
+
+  it('needs a new preview when the name changes', async () => {
+    const s = needsKey()
+    show(['operator'], '/clusters/c1/install', s.opts)
+    s.use()
+    const user = userEvent.setup()
+    await pickAddon(user)
+    await user.type(await screen.findByLabelText(/^Cluster ID/), 'abc')
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    const install = screen.getByRole('button', { name: 'Install' })
+    await waitFor(() => expect(install).toBeEnabled())
+    await user.type(screen.getByLabelText('Name'), '-two')
+    expect(install).toBeDisabled()
+  })
+
+  it('changes an instance that has the key', async () => {
+    const s = needsKey({ instance: { ...instance, values: { clusterID: 'abc' } } })
+    const { puts } = show(['operator'], '/clusters/c1/instances/podinfo', s.opts)
+    s.use()
+    const user = userEvent.setup()
+    expect(await screen.findByLabelText(/^Cluster ID/)).toHaveValue('abc')
+    expect(screen.queryByText(MARK)).not.toBeInTheDocument()
+    await setReplicas(user, '3')
+    expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await screen.findByText('operation op-9')
+    expect(puts[0]?.body.values).toEqual({ clusterID: 'abc', replicas: 3 })
+  })
+
+  it('asks for no preview when the base is valid', async () => {
+    const { invalidAllowed } = show(['operator'])
+    await pickAddon(userEvent.setup())
+    await screen.findByLabelText('Replicas')
+    expect(invalidAllowed).toEqual([true])
+    expect(screen.getByRole('button', { name: 'Install' })).toBeEnabled()
   })
 })
