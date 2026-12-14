@@ -31,7 +31,7 @@ The same holds for the AppProject. When ArgoCD already has a project `addons-<cl
 
 An onboarding that cannot be finished, for example with the wrong name or the wrong ArgoCD instance, can be [removed](#remove-an-onboarding-that-is-not-finished).
 
-**One API server belongs to one live cluster.** Onboard, adopt and a move of the address answer `409` when another cluster uses the server: `server https://10.0.0.11:6443 is already used by cluster prod-eu-1 of ArgoCD instance main`. This also holds for clusters of 2 ArgoCD instances, because both would use the same ServiceAccount on the cluster. To move a cluster to another ArgoCD instance, [offboard](#offboard) it with `mode=orphan` first, then onboard it there. An `OFFBOARDED` cluster does not hold its server, and neither does a failed onboarding that made no ArgoCD record. If the cluster that the `409` names is `ONBOARDING`, its onboarding runs now, or it failed after it may have made a record. Wait for the call that runs, or [remove that onboarding](#remove-an-onboarding-that-is-not-finished). A `READY` cluster can also hold a server that is not its current one, after a move that was cut. The `409` says so, and the `last_error` of that cluster names the calls that [free the server](#argocd-cluster-records). Every ArgoCD uses `https://kubernetes.default.svc` for the cluster it runs in, so this address is compared only within one ArgoCD instance.
+**One API server belongs to one live cluster.** Onboard, adopt and a move of the address answer `409` when another cluster uses the server: `server https://10.0.0.11:6443 is already used by cluster prod-eu-1 of ArgoCD instance main`. This also holds for clusters of 2 ArgoCD instances, because both would use the same ServiceAccount on the cluster. To move a cluster to another ArgoCD instance, [offboard](#offboard) it with `mode=orphan` first, then onboard it there. An `OFFBOARDED` cluster does not hold its server, and neither does a failed onboarding that made no ArgoCD record. If the cluster that the `409` names is `ONBOARDING`, its onboarding runs now, or it failed after it may have made a record. Wait for the call that runs, or [remove that onboarding](#remove-an-onboarding-that-is-not-finished). A `READY` cluster can also hold a server that is not its current one, after a move that was cut. The `409` says so and names the call that [frees the server](#argocd-cluster-records). Every ArgoCD uses `https://kubernetes.default.svc` for the cluster it runs in, so this address is compared only within one ArgoCD instance.
 
 runtime-manager compares the address, not the cluster behind it. So 2 separate runtime-manager installs, or 2 URLs of one API server, can still register a cluster twice. [Rotate and offboard](#the-serviceaccount-on-the-cluster) are safe then when the 2 cluster names are different and each cluster logs in with a token Secret that has its own name in the label `runtime-manager.io/token-cluster`. A cluster from an older build gets such a Secret with its first rotation.
 
@@ -79,7 +79,7 @@ ArgoCD can refuse Applications that use a name with 2 records. Delete or rename 
 | No new record | The call answers `502`, the cluster keeps its address, and runtime-manager makes no claim on the new one. If ArgoCD saves the record later, it counts as the record of someone else. runtime-manager does not delete it, and `last_error` says where it is. If nobody else uses it, delete it in ArgoCD by its server. |
 | Nothing, because the list fails too | The call answers `502`, the cluster keeps its address, and the new server stays reserved for this cluster. The same happens when runtime-manager stops during a move. The Operation then ends `FAILED`. |
 
-While a server is reserved, no other cluster can use it. An onboarding there answers `409`. It says that this is not the current server of the cluster, and it points to the `last_error` of that cluster. This `last_error` starts with `cluster record:` and says one of these:
+While a server is reserved, no other cluster can use it. An onboarding there answers `409`. It says that this is not the current server of the cluster, and it names the call that frees the server: `PATCH /v1/clusters/<c>/argocd-endpoint` with an empty `argocd_endpoint`. The `last_error` of that cluster says more, when no other error is shown there. It starts with `cluster record:` and says one of these:
 
 - ArgoCD has a second record of the cluster at the reserved server. ArgoCD can refuse Applications of the cluster until only one record is left.
 - ArgoCD shows no record there.
@@ -90,7 +90,7 @@ In both cases, one of these calls deletes the record that is not used and frees 
 - Rotate the token, or send the login again with `PUT argocd-auth` when the login has no rotation. The cluster stays at its old address.
 - The same `PATCH argocd-endpoint` as before, when the cluster must move. The cluster then uses the new address, and its old server is free.
 
-When the text starts with `cluster record: the list of servers`, no move was cut. An older build moved the cluster and did not store its new server. The calls above then answer `409`. Use [the repair of the list of servers](../upgrading.md#repair-the-list-of-servers).
+When the text starts with `cluster record: the list of servers`, no move was cut. An older build moved the cluster and did not store its new server. The calls above then answer `409`, and the `409` of the onboarding names the repair. Use [the repair of the list of servers](../upgrading.md#repair-the-list-of-servers).
 
 runtime-manager looks in every pass (`reconcile.interval`) while a server is reserved. So the message comes after about one interval, and not after `reconcile.credential_refresh`.
 
@@ -241,7 +241,7 @@ The call is safe to repeat. On a `READY` adopted cluster, a call with the same v
 | Status | When |
 |---|---|
 | `404` | The ArgoCD instance has no record with this name. |
-| `409` | More than one record has the name. The record is not adoptable (see above). The instance is not active. The cluster is onboarded, or OFFBOARDING. A project `addons-<cluster>` exists that runtime-manager did not make (it has no runtime-manager label). This is checked again right before the project is written. Another call for this cluster runs. |
+| `409` | More than one record has the name. The record is not adoptable (see above). The instance is not active. The cluster is onboarded, or `OFFBOARDING`. If its last offboard or release failed, send `DELETE /v1/clusters/<c>` again. A project `addons-<cluster>` exists that runtime-manager did not make (it has no runtime-manager label). This is checked again right before the project is written. Another call for this cluster runs. |
 | `422` | The name or a label is not valid, the instance is unknown, or no `env` is found. |
 | `502` | ArgoCD fails. |
 

@@ -132,7 +132,7 @@ type Mine struct {
 	// cluster is not the one of the push any more.
 	Save func(servers []string) error
 	// Check refuses when the cluster is not the one of the push any more. Push calls
-	// it before each delete. It only reads the row, so it does not wait for a lock.
+	// it before each delete, and a rotation before it deletes the old tokens. It only reads the row, so it does not wait for a lock.
 	Check func() error
 }
 

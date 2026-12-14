@@ -345,7 +345,13 @@ func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster strin
 	}
 	// ArgoCD has the new token, so the old ones are dead weight. A failure
 	// here must not hide that the rotation worked: save first, report after.
-	kept, finishErr := finish(ctx)
+	// But first look if the cluster is still the one of this call: the Secrets with
+	// its name can be those of a new cluster. Then save says so.
+	var kept []string
+	finishErr := clusterlogin.MineOf(ctx, s.Store, cl).Check()
+	if finishErr == nil {
+		kept, finishErr = finish(ctx)
+	}
 	msg := keptNote(kept, shared)
 	if pushErr != "" { // an error, so it goes first and the prefix goes
 		msg = strings.TrimSuffix(pushErr+"; "+strings.TrimPrefix(msg, store.NotePrefix), "; ")

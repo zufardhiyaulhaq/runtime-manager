@@ -165,7 +165,8 @@ func TestServerUsedText(t *testing.T) {
 	for name, tc := range map[string]struct{ state, server, want string }{
 		"current":                {store.ClusterReady, srv, used},
 		"current, not finished":  {store.ClusterOnboarding, srv, used + "; c1 is still ONBOARDING: if you do not need it, remove it with DELETE /v1/clusters/c1"},
-		"reserved":               {store.ClusterReady, other, used + "; it is not the current server of c1, but it stays reserved for it: the last_error of c1 says why, and how to free it"},
+		"reserved":               {store.ClusterReady, other, used + "; it is not the current server of c1, but c1 can have an ArgoCD record there: to free it, send PATCH /v1/clusters/c1/argocd-endpoint with an empty argocd_endpoint"},
+		"list of an older build": {"older", other, used + "; it is not the current server of c1, but the list of servers of c1 (record_servers) has it and not the current one: docs/upgrading.md has the repair (record_servers)"},
 		"unfinished onboarding":  {store.ClusterOnboarding, other, used + "; its onboarding did not finish, and it can have an ArgoCD record there: send the onboard call of c1 again, or remove the cluster with DELETE /v1/clusters/c1; the server is free when one of them is done"},
 		"offboarding":            {store.ClusterOffboarding, other, used + "; c1 is being offboarded: the server is free when that ends"},
 		"a move that runs there": {"move", other, used + "; an endpoint change of c1 to this server runs now"},
@@ -173,6 +174,9 @@ func TestServerUsedText(t *testing.T) {
 		s := serverStore(t)
 		err := s.InTx(t.Context(), func(tx *store.Tx) error {
 			state := tc.state
+			if state == "older" {
+				state = store.ClusterReady
+			}
 			if state == "move" {
 				state = store.ClusterReady
 				if _, err := tx.CreateOperation(store.Operation{Kind: "update-endpoint", Cluster: "c1", Params: []byte(`{"to": {"server": "` + srv + `"}}`)}); err != nil {
@@ -184,7 +188,11 @@ func TestServerUsedText(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		storetest.Exec(t, s, `UPDATE clusters SET record_servers = $1`, []string{srv})
+		records := []string{srv, tc.server}
+		if tc.state == "older" {
+			records = []string{srv}
+		}
+		storetest.Exec(t, s, `UPDATE clusters SET record_servers = $1`, records)
 		if err := checkServer(s, "c2", "a2", srv); err == nil || err.Error() != tc.want {
 			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		}

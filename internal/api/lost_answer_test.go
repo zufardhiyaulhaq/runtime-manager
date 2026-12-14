@@ -303,7 +303,10 @@ func reservedMsg(login string) string {
 	return "cluster record: an endpoint change to " + newServer + " did not finish, and ArgoCD shows no record there; the server stays reserved for this cluster, because ArgoCD can still save a record there; to free it, send PATCH argocd-endpoint (an empty argocd_endpoint is fine), or " + login + approvalNote
 }
 
-const reservedHint = "; it is not the current server of c1, but it stays reserved for it: the last_error of c1 says why, and how to free it"
+const (
+	reservedHint = "; it is not the current server of c1, but c1 can have an ArgoCD record there: to free it, send PATCH /v1/clusters/c1/argocd-endpoint with an empty argocd_endpoint"
+	repairHint   = "; it is not the current server of c1, but the list of servers of c1 (record_servers) has it and not the current one: docs/upgrading.md has the repair (record_servers)"
+)
 
 // A server that a cut move reserved is free again after each call that last_error
 // names.
@@ -351,6 +354,9 @@ func TestReservedServer(t *testing.T) {
 			h.startReconciler(config.Reconcile{CredentialRefresh: time.Hour})
 			h.waitLastError(reservedMsg(tc.login))
 			c2 := onboardOn("c2", "a1", newServer)
+			wantError(t, h.do("POST", "/v1/clusters", c2), 409, usedBy(newServer, "c1", "a1")+reservedHint)
+			// Another error of c1 can be in last_error, so the 409 does not need it.
+			storetest.Exec(t, h.store, `UPDATE clusters SET last_error = 'project: x' WHERE name = 'c1'`)
 			wantError(t, h.do("POST", "/v1/clusters", c2), 409, usedBy(newServer, "c1", "a1")+reservedHint)
 
 			if r := tc.free(h, h.do("GET", "/v1/clusters/c1", nil)); r.Code != 200 {
@@ -428,7 +434,7 @@ func TestServersFromAnOlderBuild(t *testing.T) {
 			h.startReconciler(config.Reconcile{CredentialRefresh: time.Millisecond})
 			h.waitLastError(tc.want)
 			c2 := onboardOn("c2", "a1", newServer)
-			wantError(t, h.do("POST", "/v1/clusters", c2), 409, usedBy(newServer, "c1", "a1")+reservedHint)
+			wantError(t, h.do("POST", "/v1/clusters", c2), 409, usedBy(newServer, "c1", "a1")+repairHint)
 			// Why the text names no call.
 			wantError(t, h.patchEndpoint("c1", map[string]any{}, h.do("GET", "/v1/clusters/c1", nil)), 409, "cannot prove", "docs/upgrading.md")
 

@@ -3,10 +3,13 @@ package api_test
 import (
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
@@ -299,6 +302,44 @@ func TestLostLockOfReadyClusterKeepsRecord(t *testing.T) {
 			}
 			wantError(t, land(), tc.code, "another call", "may have left the cluster record c1 at "+tc.left+" in ArgoCD instance a1")
 			h.wantReadyAt(again)
+		})
+	}
+}
+
+// A rotation ends with the delete of the old token Secrets. When the lock is lost, the
+// ones with the name of the cluster can be those of a new cluster on the same API
+// server: the rotation then deletes none.
+func TestLostLockOfRotationKeepsTokenOfNewCluster(t *testing.T) {
+	for name, again := range map[string]string{"the new cluster has the same server": argoServer, "it has another address": otherServer} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.seedArgoCD("a1")
+			cur := h.do("POST", "/v1/clusters", onboardAt(argoServer))
+			if cur.Code != 201 {
+				t.Fatalf("onboard: %d %s", cur.Code, cur.Body)
+			}
+			land := heldCreate(t, h, func() resp {
+				return h.do("POST", "/v1/clusters/c1:rotate-token", rotateKubeconfig, "If-Match", etag(cur))
+			})
+			h.startReconciler(config.Reconcile{})
+			h.remove()
+			// What an offboard deletes when an access provider gives the kubeconfig.
+			for _, s := range h.tokenSecrets(t) {
+				if err := h.kube.CoreV1().Secrets("kube-system").Delete(t.Context(), s, metav1.DeleteOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if r := h.do("POST", "/v1/clusters", onboardAt(again)); r.Code != 201 {
+				t.Fatalf("onboard again: %d %s", r.Code, r.Body)
+			}
+			want := h.tokenSecrets(t)
+			if len(want) != 1 {
+				t.Fatalf("token Secrets of the new cluster = %v", want)
+			}
+			wantError(t, land(), 409, "ArgoCD has the new login, but the row was not updated: cluster c1 is not the one of this call any more", "another call", "READY")
+			if got := h.tokenSecrets(t); !slices.Equal(got, want) {
+				t.Errorf("token Secrets = %v, want %v of the new cluster", got, want)
+			}
 		})
 	}
 }

@@ -482,6 +482,43 @@ func TestOffboardIdempotentAndRetry(t *testing.T) {
 	}
 }
 
+// An onboard or an adopt of an OFFBOARDING cluster answers 409. When the offboard
+// FAILED, waiting does not help, so the text names the call that ends it.
+func TestOffboardingSaysHowItEnds(t *testing.T) {
+	for origin, word := range map[string]string{store.OriginOnboarded: "offboard", store.OriginAdopted: "release"} {
+		t.Run(origin, func(t *testing.T) {
+			h := newHarness(t)
+			h.seedArgoCD("a1")
+			onboard := func() resp { return h.do("POST", "/v1/clusters", onboardAt(argoServer)) }
+			adopt := func() resp { return h.adopt("c1", map[string]any{"argocd_instance": "a1"}) }
+			first := onboard
+			if origin == store.OriginAdopted {
+				h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod"}))
+				first = adopt
+			}
+			if r := first(); r.Code != 201 {
+				t.Fatalf("%d %s", r.Code, r.Body)
+			}
+			// An Application that no instance owns holds up the offboard.
+			stray := argoapi.Application{Metadata: argoapi.ObjectMeta{Name: "c1-stray", Namespace: "argocd"}, Spec: argoapi.ApplicationSpec{Project: "addons-c1"}}
+			h.argo.PutApp(stray)
+			h.startReconciler(config.Reconcile{OperationTimeout: time.Second})
+			h.waitOp(h.offboardOp(h.offboard("c1", "")), store.OpFailed)
+
+			end := "; if its last " + word + " failed, send DELETE /v1/clusters/c1 again"
+			wantError(t, onboard(), 409, "cluster c1 ("+origin+") is OFFBOARDING; onboard it again when it is OFFBOARDED"+end)
+			wantError(t, adopt(), 409, "cluster c1 ("+origin+") is OFFBOARDING; adopt it when it is OFFBOARDED"+end)
+
+			stray.Spec.Project = "default"
+			h.argo.PutApp(stray)
+			h.remove()
+			if r := first(); r.Code != 201 {
+				t.Errorf("after the DELETE: %d %s", r.Code, r.Body)
+			}
+		})
+	}
+}
+
 func TestOffboardBadMode400(t *testing.T) {
 	h := newHarness(t)
 	h.ready()

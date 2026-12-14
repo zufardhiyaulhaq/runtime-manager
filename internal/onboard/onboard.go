@@ -276,7 +276,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request,
 		case cur.Origin == store.OriginAdopted && cur.State == store.ClusterOnboarding:
 			return fail(http.StatusConflict, "the adopt of cluster %s from ArgoCD instance %s is not finished: send POST /v1/clusters/%s:adopt again with that instance, or release the cluster with DELETE /v1/clusters/%s", req.Name, cur.ArgoCDInstance, req.Name, req.Name)
 		case cur.State == store.ClusterOffboarding:
-			return fail(http.StatusConflict, "cluster %s (%s) is OFFBOARDING; onboard it again when it is OFFBOARDED", req.Name, cur.Origin)
+			return fail(http.StatusConflict, "%s", Offboarding(cur, "onboard it again"))
 		case cur.Origin == store.OriginAdopted && cur.State != store.ClusterOffboarded:
 			return fail(http.StatusConflict, "cluster %s is adopted already: its ArgoCD record belongs to someone else, and onboarding does not replace it", req.Name)
 		case cur.ArgoCDInstance != req.ArgoCDInstance && cur.State == store.ClusterOnboarding:
@@ -421,6 +421,17 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request,
 		return row, false, err
 	}
 	return onReady(ready), true, nil
+}
+
+// Offboarding is the text of the 409 for an onboard or adopt call of cur, which is
+// OFFBOARDING. again is what to do later. After an offboard that FAILED, only another
+// DELETE goes on.
+func Offboarding(cur store.Cluster, again string) string {
+	removal := "offboard"
+	if cur.Origin == store.OriginAdopted {
+		removal = "release"
+	}
+	return fmt.Sprintf("cluster %s (%s) is OFFBOARDING; %s when it is OFFBOARDED; if its last %s failed, send DELETE /v1/clusters/%s again", cur.Name, cur.Origin, again, removal, cur.Name)
 }
 
 // Made is what a call made in ArgoCD, or may have made.

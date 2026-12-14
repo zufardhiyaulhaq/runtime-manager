@@ -54,11 +54,17 @@ const (
 // has the server for a better reason too.
 func (u ServerUse) usedError(uses []ServerUse) *ServerUsedError {
 	e := &ServerUsedError{Server: u.Server, Cluster: u.Cluster, ArgoCDInstance: u.ArgoCDInstance}
-	has := func(source string) bool {
+	hasAt := func(server, source string) bool {
 		return slices.ContainsFunc(uses, func(o ServerUse) bool {
-			return o.Cluster == u.Cluster && o.Server == u.Server && o.Source == source
+			return o.Cluster == u.Cluster && o.Server == server && o.Source == source
 		})
 	}
+	has := func(source string) bool { return hasAt(u.Server, source) }
+	// An older build moved the cluster and did not store its current server. Then a
+	// change that keeps this server can answer 409, and only the repair helps.
+	oldList := slices.ContainsFunc(uses, func(o ServerUse) bool {
+		return o.Cluster == u.Cluster && o.Source == useCurrent && !hasAt(o.Server, useRecord)
+	})
 	switch {
 	case has(useCurrent) && u.State == ClusterOnboarding:
 		// An onboarding or an adopt, which can also run now: the DELETE is then 409.
@@ -70,8 +76,12 @@ func (u ServerUse) usedError(uses []ServerUse) *ServerUsedError {
 		e.why = fmt.Sprintf("; its onboarding did not finish, and it can have an ArgoCD record there: send the onboard call of %s again, or remove the cluster with DELETE /v1/clusters/%s; the server is free when one of them is done", u.Cluster, u.Cluster)
 	case u.State == ClusterOffboarding:
 		e.why = fmt.Sprintf("; %s is being offboarded: the server is free when that ends", u.Cluster)
+	case oldList:
+		e.why = fmt.Sprintf("; it is not the current server of %s, but the list of servers of %s (record_servers) has it and not the current one: docs/upgrading.md has the repair (record_servers)", u.Cluster, u.Cluster)
 	default:
-		e.why = fmt.Sprintf("; it is not the current server of %s, but it stays reserved for it: the last_error of %s says why, and how to free it", u.Cluster, u.Cluster)
+		// This change works for every login. The last_error of the cluster names more
+		// calls (clusterlogin.Unused), but another error can be there in its place.
+		e.why = fmt.Sprintf("; it is not the current server of %s, but %s can have an ArgoCD record there: to free it, send PATCH /v1/clusters/%s/argocd-endpoint with an empty argocd_endpoint", u.Cluster, u.Cluster, u.Cluster)
 	}
 	return e
 }
