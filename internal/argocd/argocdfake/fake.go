@@ -70,6 +70,8 @@ type Server struct {
 	// requests at the same time, and total counts all of them.
 	delay                time.Duration
 	running, most, total int
+	// gather holds requests until enough of them are there. nil holds none.
+	gather *gather
 	// slowDelete makes a cascade delete keep the application with a
 	// deletionTimestamp, like ArgoCD while its finalizer runs.
 	slowDelete bool
@@ -225,6 +227,29 @@ func (s *Server) Delay(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.delay = d
+}
+
+// gather is one Gather: full is called at the request number n, and open is
+// closed when the requests may go on.
+type gather struct {
+	n    int
+	full func()
+	open chan struct{}
+}
+
+// Gather holds every request until n of them are there at the same time. Then it
+// waits a moment more, so that a request too many can arrive, and lets all go on,
+// also the later ones. After limit it lets them go on in any case. The count of
+// Total for the most requests at the same time starts again. So a test sees how
+// many calls a client makes in parallel, on a machine of any speed.
+func (s *Server) Gather(n int, limit time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	open := make(chan struct{})
+	release := sync.OnceFunc(func() { close(open) })
+	time.AfterFunc(limit, release)
+	s.most = s.running
+	s.gather = &gather{n: n, open: open, full: sync.OnceFunc(func() { time.AfterFunc(100*time.Millisecond, release) })}
 }
 
 // Total returns how many requests came, and the most of them at the same time.
@@ -711,6 +736,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.running++
 	s.most = max(s.most, s.running)
 	delay := s.delay
+	gather := s.gather
+	if gather != nil && s.running >= gather.n {
+		gather.full()
+	}
 	held := false
 	for _, name := range []string{about(r), "*"} {
 		if method, ok := s.hang[name]; ok && (method == "" || method == r.Method) {
@@ -732,6 +761,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.running--
 		s.mu.Unlock()
 		return
+	}
+	if gather != nil {
+		<-gather.open
 	}
 	time.Sleep(delay)
 	defer func() { // runs after the unlock below

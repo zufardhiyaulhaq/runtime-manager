@@ -148,7 +148,7 @@ func (d *Deliverer) sendAll(ctx context.Context, name string, list []store.Deliv
 	if budget <= 0 {
 		budget = sendBudget
 	}
-	stop := time.Now().Add(budget)
+	stop := d.now().Add(budget)
 	sink := d.Sinks[name]
 	sem := make(chan struct{}, InFlight)
 	var (
@@ -157,7 +157,7 @@ func (d *Deliverer) sendAll(ctx context.Context, name string, list []store.Deliv
 		errs []error
 	)
 	for _, dl := range list {
-		if ctx.Err() != nil || time.Now().After(stop) {
+		if ctx.Err() != nil || d.now().After(stop) {
 			break
 		}
 		sem <- struct{}{}

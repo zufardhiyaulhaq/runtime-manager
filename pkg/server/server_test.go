@@ -151,6 +151,36 @@ func TestRunWithCustomStrategy(t *testing.T) {
 	}
 }
 
+// The command prints the error of Run, so it and the log must not hold a part of
+// the database password: not for a URL that is wrong, and not for a database that
+// does not answer (127.0.0.1:1).
+func TestDatabasePasswordIsNotShown(t *testing.T) {
+	t.Setenv("RUNTIME_MANAGER_DB_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(cfg, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ url, want string }{
+		"not escaped":         {"postgres://rm:canary/x@127.0.0.1:1/rm?sslmode=disable", "percent-encoded"},
+		"not escaped, parses": {"postgres://rm:12/canary@127.0.0.1:1/rm?sslmode=disable", "percent-encoded"},
+		"no answer":           {"postgres://rm:canary%2Fx@127.0.0.1:1/rm?sslmode=disable", "failed to connect"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("DATABASE_URL", tc.url)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			var logs bytes.Buffer // Run ends before it starts anything else
+			err := server.Run(ctx, cfg, server.WithLogger(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Run = %v, want %q in it", err, tc.want)
+			}
+			if out := err.Error() + logs.String(); strings.Contains(out, "canary") {
+				t.Errorf("a part of the password is shown: %s", out)
+			}
+		})
+	}
+}
+
 func TestDuplicateAdapterName(t *testing.T) {
 	err := server.Run(context.Background(), "/nonexistent", server.WithAuthStrategy(testStrategy{"dup"}), server.WithAuthStrategy(testStrategy{"dup"}))
 	if err == nil || !strings.Contains(err.Error(), "dup") {

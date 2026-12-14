@@ -8,20 +8,22 @@ The chart runs the runtime-manager API, UI and reconciler. PostgreSQL is not par
 
 ## Installing
 
-1. Create the namespace and the Secret. The pod reads every key of it as an env var. `RUNTIME_MANAGER_DB_KEY` is 32 random bytes in standard base64; keep a copy, because the credentials in the database cannot be read without it.
+1. Create the namespace and the Secret. The pod reads every key of it as an env var. `RUNTIME_MANAGER_DB_KEY` is 32 random bytes in standard base64; keep a copy, because the credentials in the database cannot be read without it. The commands need `openssl` and [`jq`](https://jqlang.org).
 
    ```console
    kubectl create namespace runtime-manager
    # The password comes from a prompt and the Secret from a file, so neither
    # is in your shell history. The file holds the DB key: keep it safe, not in git.
-   printf 'Database password: '; read -rs DB_PASSWORD; echo
+   printf 'Database password: '; IFS= read -rs DB_PASSWORD; echo
+   # jq percent-encodes the characters that are special in a URL.
+   DB_PASSWORD_URL=$(DB_PASSWORD="$DB_PASSWORD" jq -rn 'env.DB_PASSWORD|@uri')
    touch runtime-manager.env && chmod 600 runtime-manager.env
    cat > runtime-manager.env <<EOF
-   DATABASE_URL=postgres://runtime-manager:${DB_PASSWORD}@postgres.example.com:5432/runtime-manager?sslmode=require
+   DATABASE_URL=postgres://runtime-manager:${DB_PASSWORD_URL}@postgres.example.com:5432/runtime-manager?sslmode=require
    RUNTIME_MANAGER_DB_KEY=$(openssl rand -base64 32)
    RM_ADMIN_TOKEN=$(openssl rand -hex 32)
    EOF
-   unset DB_PASSWORD
+   unset DB_PASSWORD DB_PASSWORD_URL
    kubectl -n runtime-manager create secret generic runtime-manager-env \
      --from-env-file=runtime-manager.env
    ```

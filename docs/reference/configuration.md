@@ -152,7 +152,7 @@ See [Git catalog](../concepts/git-catalog.md).
 
 | Variable | Meaning |
 |---|---|
-| `DATABASE_URL` | The PostgreSQL URL (name set by `database_url_env`). |
+| `DATABASE_URL` | The PostgreSQL URL (name set by `database_url_env`). A special character in the user, the password or the database name must be percent-encoded, for example `%2F` for `/`. |
 | `RUNTIME_MANAGER_DB_KEY` | The key for stored credentials (name set by `db_key_env`). |
 | Every `*_env` key above | The secret it names. The service does not start when one is missing. |
 | `OTEL_*` | OpenTelemetry traces. See below. |

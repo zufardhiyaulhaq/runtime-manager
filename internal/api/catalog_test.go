@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -83,6 +84,48 @@ func TestCreateVersionBadDefaults422(t *testing.T) {
 	})
 	if r.Code != 422 {
 		t.Fatalf("bad schema: %d", r.Code)
+	}
+}
+
+// The schema wants a key that has no default, so every user must give it. Such a
+// version can still be blocked or deprecated. An install without the key is
+// refused as before.
+func TestVersionWithRequiredKeyCanBeBlocked(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	schema := map[string]any{"type": "object", "required": []string{"zone"}, "properties": map[string]any{"zone": map[string]any{"type": "string"}}}
+	version := func(v string, defaults any) map[string]any {
+		b := map[string]any{"version": v, "values_schema": schema,
+			"artifact": map[string]any{"repo_url": "https://charts.example.com", "chart": "a", "target_revision": v}}
+		if defaults != nil {
+			b["default_values"] = defaults
+		}
+		return b
+	}
+	for v, defaults := range map[string]any{"3.0.0": nil, "3.0.1": map[string]any{}} {
+		if r := h.do("POST", "/v1/addons/a/versions", version(v, defaults)); r.Code != 201 {
+			t.Errorf("create %s: %d %s", v, r.Code, r.Body)
+		}
+	}
+	if r := h.do("POST", "/v1/addons/a/versions", version("3.0.2", map[string]any{"replicas": 2})); r.Code != 422 {
+		t.Errorf("defaults without the required key: %d, want 422", r.Code)
+	}
+
+	if r := put(h, "x", map[string]any{"addon": "a", "version": "3.0.0"}); r.Code != 422 || !strings.Contains(r.Body.String(), "zone") {
+		t.Errorf("install without the key: %d %s, want 422", r.Code, r.Body)
+	}
+	if r := put(h, "x", map[string]any{"addon": "a", "version": "3.0.0", "values": map[string]any{"zone": "z1"}}); r.Code != 201 {
+		t.Errorf("install with the key: %d %s", r.Code, r.Body)
+	}
+
+	for i, status := range []string{"deprecated", "blocked"} {
+		r := h.do("PATCH", "/v1/addons/a/versions/3.0.0", map[string]any{"status": status}, "If-Match", fmt.Sprintf("%q", fmt.Sprint(i+1)))
+		if r.Code != 200 || r.json(t)["status"] != status {
+			t.Errorf("status %s: %d %s", status, r.Code, r.Body)
+		}
+	}
+	if r := put(h, "y", map[string]any{"addon": "a", "version": "3.0.0", "values": map[string]any{"zone": "z1"}}); r.Code < 400 {
+		t.Errorf("install of a blocked version: %d", r.Code)
 	}
 }
 

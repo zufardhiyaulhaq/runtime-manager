@@ -30,6 +30,11 @@ var (
 	ErrInUse    = errors.New("in use")
 	// ErrBusy means another operation holds the cluster.
 	ErrBusy = errors.New("another operation is running on this cluster")
+	// ErrURL is the answer of Open for a URL that it cannot use. It has no part of
+	// the URL, because any part can be a part of the password.
+	ErrURL = errors.New("store: the database URL is not valid. Check the env var that database_url_env names (DATABASE_URL by default). " +
+		"A special character in the user or the password, such as / # ? % @ : or a space, must be percent-encoded, for example %2F for a /. " +
+		"Check also the parameters after the ?, such as sslmode, and the files that they name")
 )
 
 // Store wraps a pgx pool. All queries run in its schema.
@@ -55,10 +60,38 @@ func OpenInSchema(ctx context.Context, url, schema string) (*Store, error) {
 // waits for a write to ArgoCD, and the API needs the others.
 const minPoolSize = 20
 
+// cutInPassword reports a URL that parses, but that a special character in the
+// password cut in the wrong place. In postgres://u:12/x@host/db the port is 12 and
+// the database is x@host/db, and the error of every connection would show that
+// name. The sign of it is an @ after the host: in the path, or in a parameter with
+// a / after it. params are the parameters that pgx sends to the server. Their
+// names have none of the characters below.
+func cutInPassword(url string, params map[string]string) bool {
+	for name := range params {
+		if strings.ContainsAny(name, " \t\r\n@/?#:%") {
+			return true
+		}
+	}
+	scheme, rest, _ := strings.Cut(url, "://")
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 && (scheme == "postgres" || scheme == "postgresql") {
+		path, query, _ := strings.Cut(rest[i:], "?")
+		if strings.Contains(path, "@") {
+			return true
+		}
+		for part := range strings.SplitSeq(query, "&") {
+			if _, after, ok := strings.Cut(part, "@"); ok && strings.Contains(after, "/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func open(ctx context.Context, url, schema string) (*Store, error) {
+	// The errors of both parsers hold parts of the URL, so they are not shown.
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
-		return nil, fmt.Errorf("store: %w", err)
+		return nil, ErrURL
 	}
 	if schema != "" {
 		cfg.ConnConfig.RuntimeParams["search_path"] = schema
@@ -66,8 +99,8 @@ func open(ctx context.Context, url, schema string) (*Store, error) {
 	// pgxpool takes pool_max_conns out of the parameters. pgx itself does not
 	// know it and keeps it, so this tells if the URL sets it.
 	plain, err := pgx.ParseConfig(url)
-	if err != nil {
-		return nil, fmt.Errorf("store: %w", err)
+	if err != nil || cutInPassword(url, plain.RuntimeParams) {
+		return nil, ErrURL
 	}
 	if _, set := plain.RuntimeParams["pool_max_conns"]; !set {
 		cfg.MaxConns = max(cfg.MaxConns, minPoolSize)

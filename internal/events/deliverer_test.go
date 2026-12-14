@@ -360,34 +360,76 @@ func TestNoSinksStillFansOut(t *testing.T) {
 	}
 }
 
-// TestSlowSinkDoesNotStarveOthers: sink a times out on every send and has
-// more due rows than one batch, all older than sink b's rows. Sink b still
-// gets its events in the first pass.
+// heldSink fails every Send, but only after release is closed. Then end runs.
+type heldSink struct {
+	release chan struct{}
+	end     func()
+}
+
+func (*heldSink) Name() string { return "a" }
+
+func (s *heldSink) Send(context.Context, adapter.Event) error {
+	<-s.release
+	s.end()
+	return errors.New("no answer")
+}
+
+// countedSink closes all when it has n events.
+type countedSink struct {
+	fakeSink
+	n   int32
+	got atomic.Int32
+	all chan struct{}
+}
+
+func (s *countedSink) Send(ctx context.Context, e adapter.Event) error {
+	err := s.fakeSink.Send(ctx, e)
+	if s.got.Add(1) == s.n {
+		close(s.all)
+	}
+	return err
+}
+
+// TestSlowSinkDoesNotStarveOthers: no send of sink a ends before sink b has all
+// its events, and a has more due rows than one batch, all older than the rows of
+// b. Sink b still gets its events in the first pass. Then the sends of a end, and
+// they used the whole budget: a starts no more. Only the fake clock moves, so the
+// speed of the machine does not matter.
 func TestSlowSinkDoesNotStarveOthers(t *testing.T) {
 	s := storetest.New(t)
 	c := newClock()
-	a := &fakeSink{name: "a", fail: true, delay: 50 * time.Millisecond}
-	b := &fakeSink{name: "b"}
-	d := &events.Deliverer{Store: s, Now: c.now, SendBudget: 100 * time.Millisecond,
+	a := &heldSink{release: make(chan struct{}), end: sync.OnceFunc(func() { c.add(31 * time.Second) })}
+	b := &countedSink{fakeSink: fakeSink{name: "b"}, n: 10, all: make(chan struct{})}
+	d := &events.Deliverer{Store: s, Now: c.now, SendBudget: 30 * time.Second,
 		Sinks:   map[string]adapter.EventSink{"a": a, "b": b},
 		Filters: []store.SinkFilter{{Name: "a", Types: []string{"a."}}, {Name: "b", Types: []string{"b."}}}}
 	// 600 events for a first (lower seq), then 10 for b. One FanOut gives
 	// them all the same next_at, so a's rows sort first.
 	storetest.Exec(t, s, `INSERT INTO events (type, subject_kind, subject_key) SELECT 'a.x', 'test', 'k' || g FROM generate_series(1, 600) g`)
 	addEvents(t, s, 10, "b.x")
-	start := time.Now()
+	starved := make(chan bool, 1)
+	go func() {
+		select {
+		case <-b.all:
+			starved <- false
+		case <-time.After(30 * time.Second): // only a broken deliverer needs it
+			starved <- true
+		}
+		close(a.release)
+	}()
 	pass(t, d)
-	if n := len(b.received()); n != 10 {
-		t.Fatalf("sink b got %d events in the first pass, want 10", n)
+	if <-starved {
+		t.Error("sink b waited for sink a")
 	}
-	if took := time.Since(start); took > 5*time.Second {
-		t.Errorf("the pass took %s; the send budget did not stop sink a", took)
+	if n := len(b.received()); n != 10 {
+		t.Errorf("sink b got %d events in the first pass, want 10", n)
 	}
 	tried := 0
 	for _, r := range deliveries(t, s, "a") {
 		tried += r.attempts
 	}
-	if tried == 0 || tried > 20 {
-		t.Errorf("sink a tried %d sends in one pass, want a few (budget 100 ms, 50 ms each, 4 in flight)", tried)
+	// The 4 sends in flight, and the one that waited for a free place.
+	if tried < 1 || tried > events.InFlight+1 {
+		t.Errorf("sink a tried %d sends in one pass, want 1 to %d: its budget was used", tried, events.InFlight+1)
 	}
 }

@@ -19,6 +19,8 @@ Every addon is a Helm chart. ArgoCD renders and syncs it; runtime-manager writes
 
 Each version holds the chart (`artifact`), its `default_values`, a JSON Schema of the final values (`values_schema`), the Kubernetes range it supports (`k8s_min`, `k8s_max`), ArgoCD sync options, and the Secrets it needs (`requires_secrets`, a checklist for people; runtime-manager never creates them).
 
+When a version has `default_values`, they must pass its `values_schema`. A version with no `default_values` (or an empty map) can have a schema with a required key. Then an overlay or the user must give that key, and an install without it is refused.
+
 A version has a status:
 
 | Status | New install | Change an instance |
