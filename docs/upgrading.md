@@ -63,6 +63,8 @@ The database knows the last migration that ran. Look at it before the upgrade:
 SELECT max(version) FROM schema_migrations;
 ```
 
+Run it before the first try of the upgrade. The first new pod migrates the database, also when the upgrade fails after that, and then the query shows the new number while the older build still runs. After a failed try, use the number in the backup from before that try, or look at the image of the pods.
+
 | Result | Your build | What to do |
 |---|---|---|
 | `5` or less | `main` from before 2026-12-13. It cannot adopt clusters: the API has no `POST /v1/clusters/{c}:adopt`. | Every step. |

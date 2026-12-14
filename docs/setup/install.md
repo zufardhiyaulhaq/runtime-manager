@@ -227,6 +227,8 @@ kubectl -n runtime-manager get pods \
   -o 'custom-columns=POD:.metadata.name,IMAGE:.spec.containers[0].image,READY:.status.containerStatuses[0].ready'
 ```
 
+An old pod that stops can stay in this list for up to 90 seconds, with the old tag. `kubectl get pods` shows it as `Terminating`. Wait, and run the second command again.
+
 When you change only your `values.yaml`, build nothing. Run the `helm upgrade` from the same commit, with the tag that runs now. `helm get values runtime-manager -n runtime-manager` shows it.
 
 ## Run the binary
