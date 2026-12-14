@@ -48,8 +48,17 @@ func TestOpenBadURL(t *testing.T) {
 		"at, question mark, =":     "postgres://rm:x@canary?a=canary" + rest,
 		"at, question mark, hash":  "postgres://rm:x@canary?a#canary" + rest,
 		"at, hash":                 "postgres://rm:x@canary#canary" + rest,
-		"at, slash":                "postgres://rm:x@canary/canary" + rest,
-		"at, question mark":        "postgres://rm:x@canary?canary" + rest,
+		// The URL has no login here, so a host without a dot or a port is found too.
+		"digits, slash, short host":       "postgres://rm:4242/canary@postgres/rm",
+		"digits, slash, no database":      "postgres://rm:4242/canary@postgres.example.com",
+		"digits, slash, only a host":      "postgres://rm:4242/canary@postgres?sslmode=disable",
+		"first character, short host":     "postgres://rm:/canary@postgres/rm",
+		"digits, 2 slashes, short host":   "postgres://rm:4242/canary/canary@postgres/rm",
+		"digits, slash and ?, short host": "postgres://rm:4242/canary?canary@postgres/rm",
+		"digits, hash, short host":        "postgres://rm:4242#canary@postgres/rm",
+		"digits, ? and =, short host":     "postgres://rm:4242?canary=canary@postgres/rm",
+		"at, slash":                       "postgres://rm:x@canary/canary" + rest,
+		"at, question mark":               "postgres://rm:x@canary?canary" + rest,
 		// The other form that pgx takes.
 		"keyword form, space":  "host=postgres.example.com user=rm password=x canary dbname=rm",
 		"keyword form, quote":  "host=postgres.example.com user=rm password='canary dbname=rm",
@@ -125,19 +134,31 @@ func TestOpenValidURL(t *testing.T) {
 		"and a parameter":         {"postgres://rm:pw@h/db@x?sslrootcert=" + dir + "/ca.pem", "rm", "pw", "db@x"},
 		"database with at, slash": {"postgres://rm:pw@h/a@b/c", "rm", "pw", "a@b/c"},
 		"database, no login":      {"postgres://h:5432/db@x?user=rm&password=pw", "rm", "pw", "db@x"},
-		"encoded names":           {"postgres://r%40m:p%2Fw%40@h/d%40b%2Fx", "r@m", "p/w@", "d@b/x"},
-		"user of a tenant":        {"postgres://rm@tenant:pw@h/db", "rm@tenant", "pw", "db"},
-		"socket":                  {"postgres://rm:pw@/db?host=/var/run/postgresql", "rm", "pw", "db"},
-		"socket with at":          {"postgres:///db?host=/run/a@b/pg&user=rm&password=pw", "rm", "pw", "db"},
-		"2 hosts":                 {"postgres://rm:pw@h1:5432,h2:5433/db?target_session_attrs=read-write", "rm", "pw", "db"},
-		"IPv6":                    {"postgres://rm:pw@[::1]:5432/db", "rm", "pw", "db"},
-		"options":                 {"postgres://rm:pw@h/db?options=-c%20search_path%3Da@b/c", "rm", "pw", "db"},
-		"options, raw":            {"postgres://rm:pw@h/db?options=project%3Da@b/c", "rm", "pw", "db"},
-		"search_path":             {"postgres://rm:pw@h/db?search_path=a@b/c", "rm", "pw", "db"},
-		"dotted setting":          {"postgres://rm:pw@h/db?app.owner=a@b/c", "rm", "pw", "db"},
-		"pool settings":           {"postgres://rm:pw@h/db?pool_max_conns=7&pool_min_conns=1&pool_max_conn_lifetime=1h", "rm", "pw", "db"},
-		"keyword form":            {"host=h user=rm password='p@s/w d' dbname=d@b/x application_name=a@b/c", "rm", "p@s/w d", "d@b/x"},
-		"keyword form, scheme":    {"host=h user=rm password=postgres://a/b@c/d dbname=db", "rm", "postgres://a/b@c/d", "db"},
+		// The user comes from PGUSER, so only the database is checked.
+		"no login":                   {"postgres://h/db", "", "", "db"},
+		"no login, port":             {"postgres://h:5432/db?application_name=a@b/c", "", "", "db"},
+		"no login, passfile":         {"postgres://h:5432/db?passfile=/home/a@b/.pgpass", "", "", "db"},
+		"no login, TLS file":         {"postgres://h:5432/db?sslrootcert=" + dir + "/ca.pem", "", "", "db"},
+		"no login, database with at": {"postgres://h/db@x", "", "", "db@x"},
+		"no login, 2 hosts":          {"postgres://h1,h2/db@x", "", "", "db@x"},
+		"no login, IPv6":             {"postgres://[::1]/db@x", "", "", "db@x"},
+		"no login, socket":           {"postgres:///db@x?host=/run/a@b/pg", "", "", "db@x"},
+		"no login, socket and port":  {"postgres:///db?host=/run/a@b/pg&port=5433", "", "", "db"},
+		"no login, encoded":          {"postgres://h:5432/db%40x", "", "", "db@x"},
+		"user as parameter, port":    {"postgres://h:5432/db@x?sslmode=disable&user=rm", "rm", "", "db@x"},
+		"encoded names":              {"postgres://r%40m:p%2Fw%40@h/d%40b%2Fx", "r@m", "p/w@", "d@b/x"},
+		"user of a tenant":           {"postgres://rm@tenant:pw@h/db", "rm@tenant", "pw", "db"},
+		"socket":                     {"postgres://rm:pw@/db?host=/var/run/postgresql", "rm", "pw", "db"},
+		"socket with at":             {"postgres:///db?host=/run/a@b/pg&user=rm&password=pw", "rm", "pw", "db"},
+		"2 hosts":                    {"postgres://rm:pw@h1:5432,h2:5433/db?target_session_attrs=read-write", "rm", "pw", "db"},
+		"IPv6":                       {"postgres://rm:pw@[::1]:5432/db", "rm", "pw", "db"},
+		"options":                    {"postgres://rm:pw@h/db?options=-c%20search_path%3Da@b/c", "rm", "pw", "db"},
+		"options, raw":               {"postgres://rm:pw@h/db?options=project%3Da@b/c", "rm", "pw", "db"},
+		"search_path":                {"postgres://rm:pw@h/db?search_path=a@b/c", "rm", "pw", "db"},
+		"dotted setting":             {"postgres://rm:pw@h/db?app.owner=a@b/c", "rm", "pw", "db"},
+		"pool settings":              {"postgres://rm:pw@h/db?pool_max_conns=7&pool_min_conns=1&pool_max_conn_lifetime=1h", "rm", "pw", "db"},
+		"keyword form":               {"host=h user=rm password='p@s/w d' dbname=d@b/x application_name=a@b/c", "rm", "p@s/w d", "d@b/x"},
+		"keyword form, scheme":       {"host=h user=rm password=postgres://a/b@c/d dbname=db", "rm", "postgres://a/b@c/d", "db"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, err := store.Open(ctx, tc.url)
@@ -146,7 +167,7 @@ func TestOpenValidURL(t *testing.T) {
 			}
 			c := s.ConnConfig()
 			s.Close()
-			if c.User != tc.user || c.Password != tc.password || c.Database != tc.database {
+			if tc.user != "" && (c.User != tc.user || c.Password != tc.password && tc.password != "") || c.Database != tc.database {
 				t.Errorf("user %q, password %q, database %q; want %q, %q, %q", c.User, c.Password, c.Database, tc.user, tc.password, tc.database)
 			}
 		})

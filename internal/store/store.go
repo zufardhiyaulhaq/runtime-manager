@@ -66,6 +66,9 @@ const minPoolSize = 20
 // x@db:5432/, in a part of a URL that comes after the host.
 var hostInside = regexp.MustCompile(`@[^/@]*[.:][^/@]*/`)
 
+// userParam finds the user in the query of a URL.
+var userParam = regexp.MustCompile(`[?&]user=`)
+
 // textParams are the parameters whose value can be any text. So can one with a dot
 // in its name. A part of a password makes a parameter that PostgreSQL does not know.
 var textParams = []string{"application_name", "options", "search_path", "role", "session_authorization"}
@@ -77,24 +80,38 @@ var textParams = []string{"application_name", "options", "search_path", "role", 
 //
 // It must not refuse a URL that works. So it does not look at the parameters that
 // pgx uses itself (password, passfile, host, the TLS files), and a database name
-// may have an @. It misses a cut password when the host has no dot and no port.
+// may have an @. When the URL has a port and no user, as in the example, an @ after
+// them is enough to refuse it. Else only hostInside is.
+//
+// When the host has no dot and no port, or no / comes after it, 2 things are missed:
+//   - a password with an @ before the character that cuts it.
+//     postgres://u:a@b/x@postgres/rm can be the database x@postgres/rm at the host b.
+//   - a user name with such a character, as in postgres://u/v:x@postgres/rm.
 func cutInPassword(url string, params map[string]string) bool {
+	var host, path, fragment string
+	if scheme, rest, _ := strings.Cut(url, "://"); scheme == "postgres" || scheme == "postgresql" {
+		host = rest
+		if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+			host = rest[:i]
+			path, fragment, _ = strings.Cut(rest[i:], "#")
+			path, _, _ = strings.Cut(path, "?")
+		}
+	}
+	// The : of an IPv6 address is not the one of a port.
+	port := strings.Contains(host[strings.LastIndex(host, "]")+1:], ":")
+	noUser := port && !strings.Contains(host, "@") && !userParam.MatchString(url)
+	cut := func(part string) bool {
+		return hostInside.MatchString(part) || noUser && strings.Contains(part, "@")
+	}
 	for name, value := range params {
 		if strings.ContainsAny(name, " \t\r\n@/?#:%") {
 			return true
 		}
-		if !strings.Contains(name, ".") && !slices.Contains(textParams, name) && hostInside.MatchString(value) {
+		if !strings.Contains(name, ".") && !slices.Contains(textParams, name) && cut(value) {
 			return true
 		}
 	}
-	scheme, rest, _ := strings.Cut(url, "://")
-	i := strings.IndexAny(rest, "/?#")
-	if i < 0 || scheme != "postgres" && scheme != "postgresql" {
-		return false
-	}
-	rest, fragment, _ := strings.Cut(rest[i:], "#")
-	path, _, _ := strings.Cut(rest, "?")
-	return hostInside.MatchString(path) || hostInside.MatchString(fragment)
+	return cut(path) || cut(fragment)
 }
 
 func open(ctx context.Context, url, schema string) (*Store, error) {

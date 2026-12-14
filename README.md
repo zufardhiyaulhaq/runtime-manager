@@ -99,7 +99,7 @@ kubectl create namespace runtime-manager
 printf 'Database password: '; IFS= read -rs DB_PASSWORD; echo
 ```
 
-Type the password at the prompt. Then run the next block. It percent-encodes the password for the URL and creates the Secret from a file. The file holds the DB key: keep it safe, not in git.
+Type the password at the prompt. Then run the next block. It percent-encodes the password for the URL and creates the Secret from the file `runtime-manager.env`.
 
 ```bash
 DB_PASSWORD_URL=$(DB_PASSWORD="$DB_PASSWORD" jq -rn 'env.DB_PASSWORD|@uri')
@@ -116,6 +116,12 @@ else
 echo 'No Secret was created: the password is empty, or jq is not installed.'
 fi
 unset DB_PASSWORD DB_PASSWORD_URL
+```
+
+The file `runtime-manager.env` holds the database password, the DB key and the admin token. Keep it out of git. Copy the value of `RUNTIME_MANAGER_DB_KEY` to a safe place, such as a password manager: without this key, the credentials in the database cannot be read, also after you restore a backup. Then delete the file. No later step needs it.
+
+```bash
+rm runtime-manager.env
 ```
 
 Write the values and install the chart:
