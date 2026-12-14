@@ -168,7 +168,7 @@ func TestServerUsedText(t *testing.T) {
 		"reserved":               {store.ClusterReady, other, used + "; it is not the current server of c1, but c1 can have an ArgoCD record there: to free it, send PATCH /v1/clusters/c1/argocd-endpoint with an empty argocd_endpoint"},
 		"list of an older build": {"older", other, used + "; it is not the current server of c1, but the list of servers of c1 (record_servers) has it and not the current one: docs/upgrading.md has the repair (record_servers)"},
 		"unfinished onboarding":  {store.ClusterOnboarding, other, used + "; its onboarding did not finish, and it can have an ArgoCD record there: send the onboard call of c1 again, or remove the cluster with DELETE /v1/clusters/c1; the server is free when one of them is done"},
-		"offboarding":            {store.ClusterOffboarding, other, used + "; c1 is being offboarded: the server is free when that ends"},
+		"offboarding":            {store.ClusterOffboarding, other, used + "; c1 is being offboarded: the server is free when that ends; if its last offboard failed, send DELETE /v1/clusters/c1 again"},
 		"a move that runs there": {"move", other, used + "; an endpoint change of c1 to this server runs now"},
 	} {
 		s := serverStore(t)

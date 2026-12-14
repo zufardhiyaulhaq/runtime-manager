@@ -519,6 +519,30 @@ func TestOffboardingSaysHowItEnds(t *testing.T) {
 	}
 }
 
+// The same for a server that an OFFBOARDING cluster still holds after a cut move.
+func TestReservedServerOfFailedOffboard(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	if r := h.do("POST", "/v1/clusters", onboardAt(argoServer)); r.Code != 201 {
+		t.Fatalf("onboard: %d %s", r.Code, r.Body)
+	}
+	storetest.Exec(t, h.store, `UPDATE clusters SET record_servers = $1`, []string{argoServer, newServer})
+	stray := argoapi.Application{Metadata: argoapi.ObjectMeta{Name: "c1-stray", Namespace: "argocd"}, Spec: argoapi.ApplicationSpec{Project: "addons-c1"}}
+	h.argo.PutApp(stray)
+	h.startReconciler(config.Reconcile{OperationTimeout: time.Second})
+	h.waitOp(h.offboardOp(h.offboard("c1", "")), store.OpFailed)
+
+	c2 := onboardOn("c2", "a1", newServer)
+	wantError(t, h.do("POST", "/v1/clusters", c2), 409, usedBy(newServer, "c1", "a1")+"; c1 is being offboarded: the server is free when that ends; if its last offboard failed, send DELETE /v1/clusters/c1 again")
+
+	stray.Spec.Project = "default"
+	h.argo.PutApp(stray)
+	h.remove()
+	if r := h.do("POST", "/v1/clusters", c2); r.Code != 201 {
+		t.Errorf("after the DELETE: %d %s", r.Code, r.Body)
+	}
+}
+
 func TestOffboardBadMode400(t *testing.T) {
 	h := newHarness(t)
 	h.ready()

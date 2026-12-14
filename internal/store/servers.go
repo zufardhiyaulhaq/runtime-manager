@@ -75,7 +75,8 @@ func (u ServerUse) usedError(uses []ServerUse) *ServerUsedError {
 	case u.State == ClusterOnboarding:
 		e.why = fmt.Sprintf("; its onboarding did not finish, and it can have an ArgoCD record there: send the onboard call of %s again, or remove the cluster with DELETE /v1/clusters/%s; the server is free when one of them is done", u.Cluster, u.Cluster)
 	case u.State == ClusterOffboarding:
-		e.why = fmt.Sprintf("; %s is being offboarded: the server is free when that ends", u.Cluster)
+		// Never an adopted cluster: it has no record_servers.
+		e.why = fmt.Sprintf("; %s is being offboarded: the server is free when that ends; if its last offboard failed, send DELETE /v1/clusters/%s again", u.Cluster, u.Cluster)
 	case oldList:
 		e.why = fmt.Sprintf("; it is not the current server of %s, but the list of servers of %s (record_servers) has it and not the current one: docs/upgrading.md has the repair (record_servers)", u.Cluster, u.Cluster)
 	default:
