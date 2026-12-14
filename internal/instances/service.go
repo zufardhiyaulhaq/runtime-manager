@@ -49,6 +49,16 @@ type Preview struct {
 	Application     argocd.Application `json:"application"`
 	RequiredSecrets []store.SecretRef  `json:"required_secrets"`
 	Warnings        []string           `json:"warnings"`
+	// ValuesError says why a write of these values is refused. Only a preview with
+	// PreviewOptions.AllowInvalid has it.
+	ValuesError string `json:"values_error,omitempty"`
+}
+
+// PreviewOptions changes how Preview treats a request.
+type PreviewOptions struct {
+	// AllowInvalid answers with the merged values and ValuesError when the values do not
+	// match the schema. Every other write rule still refuses the request.
+	AllowInvalid bool
 }
 
 // Service applies the write rules.
@@ -83,6 +93,18 @@ type plan struct {
 	app      argocd.Application
 	// outside lists the values the schema does not declare (free-form).
 	outside []string
+	// valuesError is why the schema refuses values. Only ruleOptions.allowInvalid lets
+	// such a plan through.
+	valuesError string
+}
+
+// ruleOptions skips one rule each. The zero value runs every write rule.
+type ruleOptions struct {
+	// adopting skips the rule that an IMPORTED row refuses writes.
+	adopting bool
+	// allowInvalid skips the rule that the values match the schema. It is for a preview
+	// only: such a plan must never be written.
+	allowInvalid bool
 }
 
 // kind is the Operation kind of the write: an update changes an enabled
@@ -135,12 +157,11 @@ func freeformRule(pl *plan, role bool) error {
 // builds the result. It needs no caller, so an approval runs it again on
 // today's catalog. It writes nothing.
 func (s *Service) rules(ctx context.Context, clusterName, name string, req PutRequest) (*plan, error) {
-	return s.writeRules(ctx, clusterName, name, req, false)
+	return s.writeRules(ctx, clusterName, name, req, ruleOptions{})
 }
 
-// writeRules is rules. adopting skips the one rule an adopt must pass: that
-// an IMPORTED row refuses writes.
-func (s *Service) writeRules(ctx context.Context, clusterName, name string, req PutRequest, adopting bool) (*plan, error) {
+// writeRules is rules without the ones that opts skips.
+func (s *Service) writeRules(ctx context.Context, clusterName, name string, req PutRequest, opts ruleOptions) (*plan, error) {
 	if name == NamespacesInstance {
 		return nil, fail(http.StatusUnprocessableEntity, "instance name %s is reserved", name)
 	}
@@ -215,7 +236,7 @@ func (s *Service) writeRules(ctx context.Context, clusterName, name string, req 
 	if !validate.DNSLabel(ns) {
 		return nil, fail(http.StatusUnprocessableEntity, "namespace %q must be a DNS label", ns)
 	}
-	if existing != nil && existing.ManagementMode == "IMPORTED" && !adopting {
+	if existing != nil && existing.ManagementMode == "IMPORTED" && !opts.adopting {
 		return nil, fail(http.StatusConflict, "instance %s is IMPORTED; adopt first", name)
 	}
 	// The Application of a disabled instance stays until its uninstall
@@ -250,8 +271,14 @@ func (s *Service) writeRules(ctx context.Context, clusterName, name string, req 
 		Defaults: ver.DefaultValues, Overlays: layers, Instance: req.Values, Schema: sch,
 		Vars: values.Vars{Cluster: values.ClusterVars{Name: cl.Name, Env: cl.Env, Provider: cl.Provider, Labels: cl.Labels}, Instance: name, Namespace: ns},
 	})
+	var valuesError string
 	if err != nil {
-		return nil, fail(http.StatusUnprocessableEntity, "values: %v", err)
+		refused := fail(http.StatusUnprocessableEntity, "values: %v", err)
+		var se *values.SchemaError
+		if !opts.allowInvalid || !errors.As(err, &se) {
+			return nil, refused
+		}
+		valuesError = refused.Error()
 	}
 	drv, ok := s.Drivers[ad.Type]
 	if !ok {
@@ -283,7 +310,7 @@ func (s *Service) writeRules(ctx context.Context, clusterName, name string, req 
 		vals = map[string]any{}
 	}
 	return &plan{
-		cluster: cl, addon: ad, version: ver, existing: existing, values: final, app: app, outside: outside,
+		cluster: cl, addon: ad, version: ver, existing: existing, values: final, app: app, outside: outside, valuesError: valuesError,
 		next: store.Instance{Cluster: cl.Name, Instance: name, Addon: ad.Name, Namespace: ns, Version: ver.Version,
 			Values: vals, Freeform: freeform, Desired: true, Generation: gen, ReleaseName: release},
 	}, nil
@@ -555,16 +582,19 @@ func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, g
 }
 
 // Preview runs the rules for req and writes nothing.
-func (s *Service) Preview(ctx context.Context, p adapter.Principal, cluster, name string, req PutRequest) (Preview, error) {
-	pl, err := s.check(ctx, p, cluster, name, req)
+func (s *Service) Preview(ctx context.Context, p adapter.Principal, cluster, name string, req PutRequest, opts PreviewOptions) (Preview, error) {
+	pl, err := s.writeRules(ctx, cluster, name, req, ruleOptions{allowInvalid: opts.AllowInvalid})
 	if err != nil {
+		return Preview{}, err
+	}
+	if err := s.authorize(p, pl); err != nil {
 		return Preview{}, err
 	}
 	secrets := pl.version.RequiresSecrets
 	if secrets == nil {
 		secrets = []store.SecretRef{}
 	}
-	return Preview{Values: pl.values, Application: pl.app, RequiredSecrets: secrets, Warnings: []string{}}, nil
+	return Preview{Values: pl.values, Application: pl.app, RequiredSecrets: secrets, Warnings: []string{}, ValuesError: pl.valuesError}, nil
 }
 
 // Delete disables an instance and starts its uninstall. inst is the row

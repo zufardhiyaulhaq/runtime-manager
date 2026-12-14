@@ -21,13 +21,8 @@ func (s *Server) listUnmanagedClusters(w http.ResponseWriter, r *http.Request) {
 // adoptCluster adopts the cluster of an ArgoCD record. With dry_run=true it
 // answers what would happen and writes nothing.
 func (s *Server) adoptCluster(w http.ResponseWriter, r *http.Request) {
-	dryRun := false
-	switch r.URL.Query().Get("dry_run") {
-	case "", "false":
-	case "true":
-		dryRun = true
-	default:
-		WriteProblem(w, http.StatusBadRequest, "", "dry_run must be true or false")
+	dryRun, ok := boolQuery(w, r, "dry_run")
+	if !ok {
 		return
 	}
 	var req adopt.Request

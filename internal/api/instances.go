@@ -156,12 +156,18 @@ func (s *Server) adoptInstance(w http.ResponseWriter, r *http.Request) {
 	}{op})
 }
 
+// previewInstance answers what a write would do and writes nothing. With
+// allow_invalid=true, values that do not match the schema are no refusal.
 func (s *Server) previewInstance(w http.ResponseWriter, r *http.Request) {
+	allowInvalid, ok := boolQuery(w, r, "allow_invalid")
+	if !ok {
+		return
+	}
 	var req instances.PutRequest
 	if !decode(w, r, &req) {
 		return
 	}
-	pv, err := s.d.Instances.Preview(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), req)
+	pv, err := s.d.Instances.Preview(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), req, instances.PreviewOptions{AllowInvalid: allowInvalid})
 	if err != nil {
 		s.instErr(w, r, err)
 		return

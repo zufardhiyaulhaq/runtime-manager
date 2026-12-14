@@ -121,7 +121,7 @@ func adoptRequest(i store.Instance) PutRequest {
 // adoptRules runs the write rules for an adopt of req. The row must exist
 // and be IMPORTED.
 func (s *Service) adoptRules(ctx context.Context, req PutRequest, cluster, name string) (*plan, error) {
-	pl, err := s.writeRules(ctx, cluster, name, req, true)
+	pl, err := s.writeRules(ctx, cluster, name, req, ruleOptions{adopting: true})
 	if err != nil {
 		return nil, err
 	}

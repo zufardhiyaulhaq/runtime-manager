@@ -126,6 +126,19 @@ func (s *Server) withLogin(h func(*login.Flow) http.HandlerFunc) http.HandlerFun
 	return h(s.d.Login)
 }
 
+// boolQuery reads a query parameter that is true or false; without it, it is false. ok is
+// false when the answer is written already.
+func boolQuery(w http.ResponseWriter, r *http.Request, name string) (on, ok bool) {
+	switch r.URL.Query().Get(name) {
+	case "", "false":
+		return false, true
+	case "true":
+		return true, true
+	}
+	WriteProblem(w, http.StatusBadRequest, "", name+" must be true or false")
+	return false, false
+}
+
 // page reads limit and cursor.
 func page(w http.ResponseWriter, r *http.Request) (store.Page, bool) {
 	p := store.Page{Cursor: r.URL.Query().Get("cursor")}

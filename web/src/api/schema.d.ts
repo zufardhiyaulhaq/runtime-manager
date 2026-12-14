@@ -433,7 +433,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Runs the write rules for a PUT body and returns the result. Writes nothing. */
+        /** @description Runs the write rules for a PUT body and returns the result. Writes nothing. With allow_invalid=true, values that do not match the schema of the version are not a 422: the answer is 200 with the merged values, and values_error says what is wrong. Use it to show the values that a user must complete. Every other rule still refuses the request, for example a version that takes no installs, free-form values without the right, or a template that names a cluster label that is not set. A PUT with the same values is refused. */
         post: operations["previewInstance"];
         delete?: never;
         options?: never;
@@ -646,7 +646,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Counts for the overview page. clusters counts every cluster by state (OFFBOARDED too). instances counts every instance, on any cluster and in any state, by health; an empty health counts as "unknown". operations counts the Operations in state RUNNING and WAITING_APPROVAL, and the FAILED ones that finished in the last 24 hours (database clock). Both maps are {} when there is nothing to count. */
+        /** @description Counts for the overview page. clusters counts every cluster by state (OFFBOARDED too). instances counts the instances of every cluster by health. An instance in state UNKNOWN counts as "unknown", whatever its last health was, and so does an empty health. An instance whose uninstall ended does not count. operations counts the Operations in state RUNNING and WAITING_APPROVAL, and the FAILED ones that finished in the last 24 hours (database clock). Both maps are {} when there is nothing to count. */
         get: operations["getSummary"];
         put?: never;
         post?: never;
@@ -740,7 +740,7 @@ export interface components {
             clusters: {
                 [key: string]: number;
             };
-            /** @description Number of instances by health; "unknown" when the health is empty */
+            /** @description Number of instances by health; "unknown" when the state is UNKNOWN or the health is empty */
             instances: {
                 [key: string]: number;
             };
@@ -1047,6 +1047,8 @@ export interface components {
             application?: Record<string, never>;
             required_secrets?: components["schemas"]["SecretRef"][];
             warnings?: string[];
+            /** @description Why a write of these values is refused. Only with allow_invalid=true, and only when the values do not match the schema */
+            values_error?: string;
         };
         /** @enum {string} */
         OperationState: "RUNNING" | "WAITING_APPROVAL" | "SUCCEEDED" | "FAILED" | "SUPERSEDED" | "CANCELLED";
@@ -2348,7 +2350,9 @@ export interface operations {
     };
     previewInstance: {
         parameters: {
-            query?: never;
+            query?: {
+                allow_invalid?: boolean;
+            };
             header?: never;
             path: {
                 c: string;

@@ -1,6 +1,7 @@
 package values
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 
@@ -24,7 +25,8 @@ type BuildInput struct {
 }
 
 // Build renders each layer, merges defaults < overlays (lowest priority
-// first, then by name) < instance, and validates the result.
+// first, then by name) < instance, and validates the result. When only the schema
+// refuses the result, the error is a *SchemaError and the merged values come with it.
 func Build(in BuildInput) (map[string]any, error) {
 	ovs := append([]Overlay(nil), in.Overlays...)
 	sort.SliceStable(ovs, func(i, j int) bool {
@@ -59,6 +61,10 @@ func Build(in BuildInput) (map[string]any, error) {
 	out := Merge(layers...)
 	if in.Schema != nil {
 		if err := in.Schema.Validate(out); err != nil {
+			var se *SchemaError
+			if errors.As(err, &se) {
+				return out, err
+			}
 			return nil, err
 		}
 	}

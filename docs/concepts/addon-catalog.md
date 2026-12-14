@@ -47,6 +47,8 @@ The merge follows Helm: maps merge deeply, a list replaces the whole list, and `
 
 The final values must pass the version's `values_schema`. `POST .../instances/<n>:preview` shows the merged values, the Application and the Secrets it needs, and writes nothing.
 
+A preview of values that do not match the schema is `422`, as the install is. With `?allow_invalid=true` the answer is `200` with the merged values, and `values_error` says what is wrong. The UI uses this to open the form of a version with a required key that has no default. Every other rule still gives a `4xx`. For example, a template that names a cluster label that is not set is `422`, because there are no merged values to show. The parameter is only for the preview: an install always checks the schema.
+
 ## Where the catalog comes from
 
 - **The API:** admins create addons, versions and overlays with `POST /v1/addons` and the routes under it, or in the UI.
