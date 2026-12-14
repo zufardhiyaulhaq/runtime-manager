@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +85,78 @@ func TestRedirectThatKeepsTheRequest(t *testing.T) {
 			if err := c.DeleteClusterByServer(ctx, c1Server); err != nil || len(f.Clusters()) != 0 {
 				t.Errorf("%d %s: delete of the record: %v, %d records", code, name, err, len(f.Clusters()))
 			}
+		}
+	}
+}
+
+// argocd-server writes the decoded path in its Location, a proxy can keep the
+// encoding, and an argocd-server with a root path puts it in front. After each of
+// them, and after 2 in a row, every call must arrive as it does with no redirect.
+func TestRedirectKeepsThePathAndQuery(t *testing.T) {
+	var got []string
+	end := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.RequestURI)
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer end.Close()
+	const name = "a b/c:d" // not a name that runtime-manager makes: it needs an encoding
+	calls := map[string]func(c *argocd.Client){
+		"delete record":      func(c *argocd.Client) { _ = c.DeleteClusterByServer(ctx, c1Server) },
+		"delete record IPv6": func(c *argocd.Client) { _ = c.DeleteClusterByServer(ctx, "https://[2001:db8::1]:6443") },
+		"list records":       func(c *argocd.Client) { _, _ = c.ListClusters(ctx, "", c1Server) },
+		"upsert record":      func(c *argocd.Client) { _, _ = c.CreateCluster(ctx, api.Cluster{Name: "c1"}, true) },
+		"get project":        func(c *argocd.Client) { _, _ = c.GetProject(ctx, name) },
+		"delete project":     func(c *argocd.Client) { _ = c.DeleteProject(ctx, name) },
+		"get application":    func(c *argocd.Client) { _, _ = c.GetApplication(ctx, name, name, name) },
+		"list applications":  func(c *argocd.Client) { _, _ = c.ListApplications(ctx, name) },
+		"upsert application": func(c *argocd.Client) { _, _ = c.UpsertApplication(ctx, app()) },
+		"managed resources":  func(c *argocd.Client) { _, _ = c.ManagedResources(ctx, name, name, name) },
+		"delete application": func(c *argocd.Client) { _ = c.DeleteApplication(ctx, name, name, name, false) },
+	}
+	start := func(srv *httptest.Server) string { t.Cleanup(srv.Close); return srv.URL }
+	for kind, tc := range map[string]struct{ url, root string }{
+		"decoded":            {start(argocdfake.Redirect(307, end.URL)), ""},
+		"encoded":            {start(argocdfake.RedirectEncoded(307, end.URL)), ""},
+		"308":                {start(argocdfake.Redirect(308, end.URL)), ""},
+		"2 in a row":         {start(argocdfake.Redirect(307, start(argocdfake.Redirect(307, end.URL)))), ""},
+		"encoded, decoded":   {start(argocdfake.RedirectEncoded(307, start(argocdfake.Redirect(307, end.URL)))), ""},
+		"root path":          {start(argocdfake.Redirect(307, end.URL+"/argocd")), "/argocd"},
+		"root path, encoded": {start(argocdfake.RedirectEncoded(307, end.URL+"/argocd")), "/argocd"},
+		"root path, then 1":  {start(argocdfake.Redirect(307, start(argocdfake.Redirect(307, end.URL))+"/argocd")), "/argocd"},
+	} {
+		for call, do := range calls {
+			got = nil
+			do(argocd.New(adapter.ArgoCDInstance{URL: end.URL + tc.root}, nil))
+			want := got
+			c := argocd.New(adapter.ArgoCDInstance{URL: tc.url}, nil)
+			for client, c := range map[string]*argocd.Client{"plain": c, "with a target timeout": c.WithTargetTimeout(5 * time.Second)} {
+				got = nil
+				do(c)
+				if len(want) != 1 || !slices.Equal(got, want) {
+					t.Errorf("%s, %s, %s: ArgoCD got %q, want %q", kind, call, client, got, want)
+				}
+			}
+		}
+	}
+}
+
+// A redirect to another path goes there, as its Location says.
+func TestRedirectToAnotherPath(t *testing.T) {
+	for _, to := range []string{"/other", "/other%2Fpath", "/api/v1/clusters/https:%2F%2F10.0.0.99:6443", "/api/v1/clusters/https://10.0.0.10:6443/more"} {
+		var got []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = append(got, r.RequestURI)
+			if len(got) == 1 {
+				w.Header().Set("Location", to)
+				w.WriteHeader(http.StatusTemporaryRedirect)
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		err := argocd.New(adapter.ArgoCDInstance{URL: srv.URL}, nil).DeleteClusterByServer(ctx, c1Server)
+		srv.Close()
+		if err != nil || len(got) != 2 || got[1] != to {
+			t.Errorf("requests %q, %v, want the second one at %s", got, err, to)
 		}
 	}
 }

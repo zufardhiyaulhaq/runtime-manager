@@ -277,11 +277,27 @@ func (s *Server) EndProxyNotFound() {
 }
 
 // Redirect starts a server that answers every request with code and the same path
-// and query at target, as a load balancer does that moves http to https. Close it
-// after use.
+// and query at target, as argocd-server does from http to https: it writes the
+// decoded path in the Location, so %2F and %3A become / and :. With a path at the
+// end of target it is one with a root path. Close it after use.
 func Redirect(code int, target string) *httptest.Server {
+	return redirect(code, func(u *url.URL) string {
+		to := target + u.Path
+		if u.RawQuery != "" {
+			to += "?" + u.RawQuery
+		}
+		return to
+	})
+}
+
+// RedirectEncoded is Redirect by a proxy that keeps the encoding of the path.
+func RedirectEncoded(code int, target string) *httptest.Server {
+	return redirect(code, func(u *url.URL) string { return target + u.RequestURI() })
+}
+
+func redirect(code int, to func(*url.URL) string) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Location", target+r.URL.RequestURI())
+		w.Header().Set("Location", to(r.URL))
 		w.WriteHeader(code)
 	}))
 }
