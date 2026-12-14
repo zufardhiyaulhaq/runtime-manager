@@ -43,7 +43,9 @@ Final values are built in this order, later wins:
 
 An **overlay** adds values to every instance of an addon on clusters whose labels match its `selector`, for example `env=prod` or `provider=aws`. Change a cluster's labels and its overlays change with them; a label change never installs or removes an addon.
 
-**A new, changed or deleted overlay changes running addons.** runtime-manager builds the values of every instance on a matching cluster again, normally within about a minute (`reconcile.interval`), and ArgoCD syncs them. There is no Operation, no approval and no preview. Objects that the new values do not turn on any more are deleted, also when the addon has `uninstall_policy: orphan`. An empty `selector` matches every cluster. When the new values do not pass the `values_schema`, the instance stays on its old ones and its `last_error` says why. An [`IMPORTED`](import-and-adopt.md) instance does not change.
+**A new or changed overlay changes running addons.** runtime-manager builds the values of every instance on a matching cluster again, normally within about a minute (`reconcile.interval`), and ArgoCD syncs them. There is no Operation, no approval and no preview. Objects that the new values do not turn on any more are deleted, also when the addon has `uninstall_policy: orphan`. An empty `selector` matches every cluster. When the new values do not pass the `values_schema`, the instance stays on its old ones and its `last_error` says why. An [`IMPORTED`](import-and-adopt.md) instance does not change.
+
+The API refuses the `DELETE` of an overlay with `409` while it matches a cluster that has an instance of the addon. To take an overlay away from running addons, first change its `selector` so that it matches none of these clusters. Their values then change as above. An overlay that is removed from a [git catalog](git-catalog.md) is not refused, and the values change in the same way.
 
 The merge follows Helm: maps merge deeply, a list replaces the whole list, and `null` removes a key. Every layer may use Go-template variables: `.Cluster.Name`, `.Cluster.Env`, `.Cluster.Provider`, `.Cluster.Labels.<key>`, `.Instance` and `.Namespace`.
 

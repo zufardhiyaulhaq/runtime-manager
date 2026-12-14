@@ -536,12 +536,10 @@ function DeleteRow<T>({
 
 // ---- overlay ----
 
-// overlayEffect says what a write of an overlay does to running addons. The
-// reconciler builds the values of every instance again in its next pass, and
-// ArgoCD prunes what they do not turn on any more.
-function overlayEffect(addon: string, clusters: string, deleted: string) {
-  return `The values of every instance of ${addon} on ${clusters} change within about a minute, with no approval and no preview. Objects that ${deleted} are deleted.`
-}
+// SOON is when a new or changed overlay reaches running addons: the reconciler
+// builds their values again in its next pass, and ArgoCD prunes what they do not
+// turn on any more.
+const SOON = 'within about a minute, with no approval and no preview'
 
 function OverlayForm({
   addon,
@@ -610,11 +608,9 @@ function OverlayForm({
     >
       <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto px-0.5">
         <p role="note" className={cn(AMBER, 'shrink-0 p-3')}>
-          {overlayEffect(
-            addon,
-            edit ? 'a cluster that matches the old or the new selector' : 'a matching cluster',
-            'the new values turn off',
-          )}
+          The values of every instance of {addon} on{' '}
+          {edit ? 'a cluster that matches the old or the new selector' : 'a matching cluster'}{' '}
+          change {SOON}. Objects that the new values turn off are deleted.
         </p>
         <TextField
           label="Name"
@@ -683,7 +679,7 @@ export function DeleteOverlayDialog({
   return (
     <DeleteRow
       title={`Delete overlay ${overlay}`}
-      description={`This deletes overlay ${overlay} of ${addon}. ${overlayEffect(addon, 'a matching cluster', 'only this overlay turned on')}`}
+      description={`This deletes overlay ${overlay} of ${addon}. The server refuses it while the overlay matches a cluster with an instance of ${addon}. To take it away from running addons, first edit its selector: their values then change ${SOON}, and objects that only this overlay turned on are deleted.`}
       confirmLabel="Delete overlay"
       typeToConfirm={overlay}
       query={q}

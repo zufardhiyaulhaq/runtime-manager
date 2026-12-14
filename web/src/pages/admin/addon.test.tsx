@@ -402,7 +402,7 @@ describe('Addon page, an addon of the API', () => {
     await user.click(await screen.findByRole('button', { name: 'Delete prod' }))
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveAccessibleDescription(
-      'This deletes overlay prod of web. The values of every instance of web on a matching cluster change within about a minute, with no approval and no preview. Objects that only this overlay turned on are deleted.',
+      'This deletes overlay prod of web. The server refuses it while the overlay matches a cluster with an instance of web. To take it away from running addons, first edit its selector: their values then change within about a minute, with no approval and no preview, and objects that only this overlay turned on are deleted.',
     )
     const del = within(dialog).getByRole('button', { name: 'Delete overlay' })
     const typed = within(dialog).getByLabelText('Type prod to confirm')
@@ -413,6 +413,25 @@ describe('Addon page, an addon of the API', () => {
     await user.click(del)
     await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(ifMatch).toBe('"6"')
+  })
+
+  it('shows why the server refuses the delete of an overlay in use', async () => {
+    show(['admin'])
+    const detail = 'in use: overlay web/prod matches cluster c1'
+    server.use(
+      http.delete('/v1/addons/web/overlays/prod', () =>
+        HttpResponse.json({ title: 'In use', status: 409, detail }, { status: 409 }),
+      ),
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('tab', { name: 'Overlays' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete prod' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('Type prod to confirm'), 'prod')
+    const del = within(dialog).getByRole('button', { name: 'Delete overlay' })
+    await vi.waitFor(() => expect(del).toBeEnabled())
+    await user.click(del)
+    expect(await within(dialog).findByText(detail)).toBeInTheDocument()
   })
 
   it('shows the audit rows of the addon on the Activity tab', async () => {
