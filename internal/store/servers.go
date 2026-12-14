@@ -54,17 +54,11 @@ const (
 // has the server for a better reason too.
 func (u ServerUse) usedError(uses []ServerUse) *ServerUsedError {
 	e := &ServerUsedError{Server: u.Server, Cluster: u.Cluster, ArgoCDInstance: u.ArgoCDInstance}
-	hasAt := func(server, source string) bool {
+	has := func(source string) bool {
 		return slices.ContainsFunc(uses, func(o ServerUse) bool {
-			return o.Cluster == u.Cluster && o.Server == server && o.Source == source
+			return o.Cluster == u.Cluster && o.Server == u.Server && o.Source == source
 		})
 	}
-	has := func(source string) bool { return hasAt(u.Server, source) }
-	// An older build moved the cluster and did not store its current server. Then a
-	// change that keeps this server can answer 409, and only the repair helps.
-	oldList := slices.ContainsFunc(uses, func(o ServerUse) bool {
-		return o.Cluster == u.Cluster && o.Source == useCurrent && !hasAt(o.Server, useRecord)
-	})
 	switch {
 	case has(useCurrent) && u.State == ClusterOnboarding:
 		// An onboarding or an adopt, which can also run now: the DELETE is then 409.
@@ -77,12 +71,12 @@ func (u ServerUse) usedError(uses []ServerUse) *ServerUsedError {
 	case u.State == ClusterOffboarding:
 		// Never an adopted cluster: it has no record_servers.
 		e.why = fmt.Sprintf("; %s is being offboarded: the server is free when that ends; if its last offboard failed, send DELETE /v1/clusters/%s again", u.Cluster, u.Cluster)
-	case oldList:
-		e.why = fmt.Sprintf("; it is not the current server of %s, but the list of servers of %s (record_servers) has it and not the current one: docs/upgrading.md has the repair (record_servers)", u.Cluster, u.Cluster)
 	default:
-		// This change works for every login. The last_error of the cluster names more
-		// calls (clusterlogin.Unused), but another error can be there in its place.
-		e.why = fmt.Sprintf("; it is not the current server of %s, but %s can have an ArgoCD record there: to free it, send PATCH /v1/clusters/%s/argocd-endpoint with an empty argocd_endpoint", u.Cluster, u.Cluster, u.Cluster)
+		// An unfinished move, or the list of an older build: only the list of ArgoCD
+		// can tell them apart (clusterlogin.FindUnused). The PATCH ends the first one,
+		// and answers 409 in the second. The last_error of the cluster also names the
+		// calls for its login, but another error can be there in its place.
+		e.why = fmt.Sprintf("; it is not the current server of %s, but %s can have an ArgoCD record there: to free it, send PATCH /v1/clusters/%s/argocd-endpoint with an empty argocd_endpoint; if that answers 409, docs/upgrading.md has the repair (record_servers)", u.Cluster, u.Cluster, u.Cluster)
 	}
 	return e
 }

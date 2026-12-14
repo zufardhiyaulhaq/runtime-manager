@@ -303,10 +303,7 @@ func reservedMsg(login string) string {
 	return "cluster record: an endpoint change to " + newServer + " did not finish, and ArgoCD shows no record there; the server stays reserved for this cluster, because ArgoCD can still save a record there; to free it, send PATCH argocd-endpoint (an empty argocd_endpoint is fine), or " + login + approvalNote
 }
 
-const (
-	reservedHint = "; it is not the current server of c1, but c1 can have an ArgoCD record there: to free it, send PATCH /v1/clusters/c1/argocd-endpoint with an empty argocd_endpoint"
-	repairHint   = "; it is not the current server of c1, but the list of servers of c1 (record_servers) has it and not the current one: docs/upgrading.md has the repair (record_servers)"
-)
+const reservedHint = "; it is not the current server of c1, but c1 can have an ArgoCD record there: to free it, send PATCH /v1/clusters/c1/argocd-endpoint with an empty argocd_endpoint; if that answers 409, docs/upgrading.md has the repair (record_servers)"
 
 // A server that a cut move reserved is free again after each call that last_error
 // names.
@@ -434,7 +431,7 @@ func TestServersFromAnOlderBuild(t *testing.T) {
 			h.startReconciler(config.Reconcile{CredentialRefresh: time.Millisecond})
 			h.waitLastError(tc.want)
 			c2 := onboardOn("c2", "a1", newServer)
-			wantError(t, h.do("POST", "/v1/clusters", c2), 409, usedBy(newServer, "c1", "a1")+repairHint)
+			wantError(t, h.do("POST", "/v1/clusters", c2), 409, usedBy(newServer, "c1", "a1")+reservedHint)
 			// Why the text names no call.
 			wantError(t, h.patchEndpoint("c1", map[string]any{}, h.do("GET", "/v1/clusters/c1", nil)), 409, "cannot prove", "docs/upgrading.md")
 

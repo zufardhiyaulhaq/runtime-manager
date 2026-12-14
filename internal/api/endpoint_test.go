@@ -316,6 +316,22 @@ func TestEndpointRowSaveFails(t *testing.T) {
 	if g := h.argo.ClustersNamed("c1"); len(g) != 1 || g[0].Server != newServer {
 		t.Errorf("argocd = %+v", g)
 	}
+
+	// The 409 for another cluster names the call that ends this state. The repair of
+	// the list alone would leave 2 records.
+	wantError(t, h.do("POST", "/v1/clusters", onboardOn("c2", "a1", newServer)), 409, usedBy(newServer, "c1", "a1")+reservedHint)
+	if _, err := h.store.Pool().Exec(ctx, `DROP TRIGGER rm_block ON clusters`); err != nil {
+		t.Fatal(err)
+	}
+	if r := h.patchEndpoint("c1", map[string]any{}, h.do("GET", "/v1/clusters/c1", nil)); r.Code != 200 {
+		t.Fatalf("empty patch: %d %s", r.Code, r.Body)
+	}
+	if g := h.argo.ClustersNamed("c1"); len(g) != 1 || g[0].Server != argoServer {
+		t.Errorf("argocd after the empty patch = %+v", g)
+	}
+	if r := h.do("POST", "/v1/clusters", onboardOn("c2", "a1", newServer)); r.Code != 201 {
+		t.Errorf("onboard c2: %d %s", r.Code, r.Body)
+	}
 }
 
 // offboardDuringLogin is materialStrategy, and an offboard starts while it runs.
