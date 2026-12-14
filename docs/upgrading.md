@@ -31,10 +31,16 @@ When no migration ran since the older version, `helm rollback` is enough. The en
 After a migration, `helm rollback` alone is not enough. The older version starts on the newer schema, but it was not made for it, and no migration goes back. You need the backup from before the upgrade:
 
 1. Stop all replicas. For the chart: `kubectl scale deployment runtime-manager -n runtime-manager --replicas=0`. Wait until no pod is left.
-2. Restore the backup.
-3. Start the older version with `helm rollback`. Check that its pods are Ready.
+2. Restore the backup into an empty database. A restore over the newer schema can leave its tables and migration rows there, and `/readyz` does not show that mistake.
+3. Compare the restored data with what changed since the backup, before you start anything. The reconciler starts with the first pod and makes ArgoCD match the database. So an addon that was upgraded after the backup goes back to its older version, and one that was uninstalled comes back. Clusters and addons that were added after the backup are not in the database, but they can still be in ArgoCD.
+4. Find the revision of the older version and start it. Without a revision, `helm rollback` takes the previous one, and after a second try of the upgrade that is the new version again.
 
-The restored database does not have the changes that were made after the backup. Compare it with ArgoCD before you change anything: clusters and addons from that time can still be there.
+   ```console
+   helm history runtime-manager -n runtime-manager
+   helm rollback runtime-manager <revision> -n runtime-manager
+   ```
+
+5. Check that the pods run the older image and are Ready.
 
 ## 0.1.0 (first release)
 
