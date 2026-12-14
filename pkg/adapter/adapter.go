@@ -263,6 +263,16 @@ type ApprovalDecision struct {
 
 // ApprovalGate asks an outside system whether a change may go ahead. Request
 // returns the gate's own ref for the ticket. Status asks for the decision.
+//
+// Request can come more than once for the same OperationID: after a call that
+// timed out or lost its answer, and from 2 replicas at the same time. It must
+// then return the ref of the first ticket and open no second one, also when the
+// ticket is already decided. The core keeps only the first ref that it stored,
+// so a decision on another ticket has no effect.
+//
+// A call has 10 seconds and must stop when ctx ends. The calls of one gate in a
+// poll come one after another, and the first one that times out ends them until
+// the next poll.
 type ApprovalGate interface {
 	Name() string
 	Request(ctx context.Context, r ApprovalRequest) (ref string, err error)

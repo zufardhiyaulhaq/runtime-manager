@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,13 +34,23 @@ const defaultMaxDecisions = 4
 // defaultDecisionWait is how long a callback waits for a free decision slot.
 const defaultDecisionWait = 5 * time.Second
 
-// gateTimeout bounds one call to a gate.
-const gateTimeout = 10 * time.Second
+// defaultGateTimeout is how long one call to a gate may take when GateTimeout
+// is 0.
+const defaultGateTimeout = 10 * time.Second
+
+// refSaveTimeout bounds the save of a ref that a gate gave. It starts after the
+// gate call, so a gate that uses all of its time does not lose its ref.
+const refSaveTimeout = 5 * time.Second
+
+// pollRoundLimit is how long one round of a gate may start new calls. The next
+// round of every gate starts when all of them have ended this one, so a gate
+// that is slow but never times out must not go on for long.
+const pollRoundLimit = time.Minute
 
 // requestGrace is how long the poller leaves a new Operation with no gate ref
 // alone, so it does not ask the gate a second time while Requested is still
 // waiting on the first answer.
-const requestGrace = 2 * gateTimeout
+const requestGrace = 2 * defaultGateTimeout
 
 // Applier writes an approved change. The service gives it a transaction that
 // already holds the Operation row lock, and op is the locked row, so it is
@@ -76,9 +88,16 @@ type Service struct {
 	// DecisionWait is how long a callback waits for a free slot before it
 	// returns ErrBusy. 0 means 5 s. Poll waits until its context ends.
 	DecisionWait time.Duration
+	// GateTimeout bounds one call to a gate. 0 means 10 s.
+	GateTimeout time.Duration
 
 	semOnce sync.Once
 	sem     chan struct{}
+
+	// resume has, by gate name, the Operation at which the last round of the
+	// gate ended early. The next round starts after it.
+	resumeMu sync.Mutex
+	resume   map[string]store.Operation
 }
 
 func (s *Service) log() *slog.Logger {
@@ -93,6 +112,13 @@ func (s *Service) now() time.Time {
 		return time.Now()
 	}
 	return s.Now()
+}
+
+func (s *Service) gateTimeout() time.Duration {
+	if s.GateTimeout <= 0 {
+		return defaultGateTimeout
+	}
+	return s.GateTimeout
 }
 
 func (s *Service) slots() chan struct{} {
@@ -146,35 +172,45 @@ func (s *Service) GateFor(sub Subject) string {
 // Requested asks the gate of a new waiting Operation for approval and stores
 // the gate's ref. Call it after the Operation is committed. Errors are only
 // logged: the poller asks again while the ref is empty.
+//
+// It does not stop when ctx ends, because the gate can have made its ticket
+// already: a client that goes away must not lose the ref. It has its own limits,
+// GateTimeout for the call and refSaveTimeout for the save. A deadline of ctx
+// does not count.
 func (s *Service) Requested(ctx context.Context, op store.Operation, summary string) {
 	gate, ok := s.Gates[op.Gate]
 	if !ok {
 		s.log().Error("approval: the operation names an unknown gate", "operation", op.ID, "gate", op.Gate)
 		return
 	}
-	s.request(ctx, gate, op, summary)
+	s.request(context.WithoutCancel(ctx), gate, op, summary)
 }
 
-func (s *Service) request(ctx context.Context, gate adapter.ApprovalGate, op store.Operation, summary string) {
-	gctx, cancel := context.WithTimeout(ctx, gateTimeout)
+// request makes one Request call and stores the ref. The save does not stop when
+// ctx ends. It reports whether the call timed out.
+func (s *Service) request(ctx context.Context, gate adapter.ApprovalGate, op store.Operation, summary string) (timedOut bool) {
+	gctx, cancel := context.WithTimeout(ctx, s.gateTimeout())
 	ref, err := gate.Request(gctx, adapter.ApprovalRequest{
 		OperationID: op.ID, Kind: op.Kind, Cluster: op.Cluster, Instance: op.Instance, Actor: op.Actor,
 		ApprovalRef: op.ApprovalRef, Summary: summary, CallbackURL: s.callbackURL(op.ID),
 	})
+	timedOut = isTimeout(gctx, err)
 	cancel()
 	if err != nil {
 		s.log().Warn("approval: the gate did not take the request; the poller will ask again",
 			"operation", op.ID, "gate", op.Gate, "error", err)
-		return
+		return timedOut
 	}
 	if ref == "" {
 		s.log().Warn("approval: the gate returned an empty ref; the poller will ask again", "operation", op.ID, "gate", op.Gate)
-		return
+		return false
 	}
-	ok, err := s.Store.SetOperationGateRef(ctx, op.ID, ref)
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refSaveTimeout)
+	defer cancel()
+	ok, err := s.Store.SetOperationGateRef(sctx, op.ID, ref)
 	if err != nil {
 		s.log().Error("approval: could not store the gate ref", "operation", op.ID, "gate", op.Gate, "error", err)
-		return
+		return false
 	}
 	if !ok {
 		// Another path stored a ref first, or the operation is no longer
@@ -182,6 +218,18 @@ func (s *Service) request(ctx context.Context, gate adapter.ApprovalGate, op sto
 		s.log().Warn("approval: the operation already has a gate ref or is not waiting; this ref is not used",
 			"operation", op.ID, "gate", op.Gate, "unused_ref", ref)
 	}
+	return false
+}
+
+// isTimeout reports whether a gate call with context ctx failed because it took
+// too long. A gate can have a shorter limit of its own, and its error can hide
+// the cause.
+func isTimeout(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	var ne net.Error // context.DeadlineExceeded is one too
+	return errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout()
 }
 
 func (s *Service) callbackURL(id string) string {
@@ -203,50 +251,113 @@ func defaultSummary(op store.Operation, cl store.Cluster) string {
 	return op.Kind + " " + op.Instance + " on cluster " + op.Cluster
 }
 
-// Poll checks every waiting Operation once: it asks the gate when there is no
-// ref yet, else it reads the decision and applies it. One Operation's error
-// never stops the others. Poll returns an error only when listing fails.
+// Poll does one round for every gate: for each waiting Operation it asks the
+// gate when there is no ref yet, else it reads the decision and applies it. Each
+// gate has its own goroutine, so a slow one does not hold up the decisions of
+// another. Poll waits for all of them. When ctx ends, the running calls end and
+// no new one starts. One Operation's error never stops the others. Poll returns
+// an error only when listing fails.
 func (s *Service) Poll(ctx context.Context) error {
 	ops, err := s.Store.WaitingOperations(ctx)
 	if err != nil {
 		return fmt.Errorf("approval: list waiting operations: %w", err)
 	}
+	byGate := map[string][]store.Operation{}
 	for _, op := range ops {
-		if ctx.Err() != nil {
-			return nil
-		}
-		gate, ok := s.Gates[op.Gate]
-		if !ok {
+		if _, ok := s.Gates[op.Gate]; !ok {
 			s.log().Error("approval: the operation names an unknown gate", "operation", op.ID, "gate", op.Gate)
 			continue
 		}
-		if op.GateRef == "" {
-			// A new Operation: Requested may still be waiting on the gate.
-			if s.now().Sub(op.CreatedAt) < requestGrace {
-				continue
-			}
-			cl, err := s.Store.GetCluster(ctx, op.Cluster)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				s.log().Error("approval: could not read the cluster of the operation", "operation", op.ID, "error", err)
-				continue
-			}
-			s.request(ctx, gate, op, defaultSummary(op, cl))
-			continue
-		}
-		d, err := s.status(ctx, gate, op.GateRef)
-		if err != nil {
-			s.log().Warn("approval: could not read the decision from the gate", "operation", op.ID, "gate", op.Gate, "error", err)
-			continue
-		}
-		s.logDecideErr(op, s.decideLimited(ctx, op, d, 0))
+		byGate[op.Gate] = append(byGate[op.Gate], op)
 	}
+	var wg sync.WaitGroup
+	for name, list := range byGate {
+		wg.Go(func() { s.pollGate(ctx, name, list) })
+	}
+	wg.Wait()
 	return nil
 }
 
-func (s *Service) status(ctx context.Context, gate adapter.ApprovalGate, ref string) (adapter.ApprovalDecision, error) {
-	ctx, cancel := context.WithTimeout(ctx, gateTimeout)
-	defer cancel()
-	return gate.Status(ctx, ref)
+// pollGate does one round of one gate. ops are its waiting Operations, oldest
+// first. The first call that times out ends the round, because the next ones
+// would probably wait as long. So does pollRoundLimit. The next round starts
+// after the Operation at which this one ended, so one bad Operation does not
+// block those behind it. Another error does not end the round.
+func (s *Service) pollGate(ctx context.Context, name string, ops []store.Operation) {
+	start := s.now()
+	for i, op := range s.fromResume(name, ops) {
+		if ctx.Err() != nil {
+			return
+		}
+		timedOut := s.pollOne(ctx, s.Gates[name], op)
+		if timedOut || s.now().Sub(start) >= pollRoundLimit {
+			s.setResume(name, &op)
+			s.log().Warn("approval: the gate is slow; its other operations wait for the next poll",
+				"gate", name, "operation", op.ID, "timed_out", timedOut, "left", len(ops)-i-1)
+			return
+		}
+	}
+	s.setResume(name, nil)
+}
+
+// fromResume returns ops in the order of this round: first the ones after the
+// Operation at which the last round ended early, then the others. That
+// Operation itself can be gone.
+func (s *Service) fromResume(name string, ops []store.Operation) []store.Operation {
+	s.resumeMu.Lock()
+	last, ok := s.resume[name]
+	s.resumeMu.Unlock()
+	if !ok {
+		return ops
+	}
+	i := slices.IndexFunc(ops, func(op store.Operation) bool {
+		c := op.CreatedAt.Compare(last.CreatedAt)
+		return c > 0 || c == 0 && op.ID > last.ID
+	})
+	if i < 0 {
+		return ops
+	}
+	return slices.Concat(ops[i:], ops[:i])
+}
+
+func (s *Service) setResume(name string, op *store.Operation) {
+	s.resumeMu.Lock()
+	defer s.resumeMu.Unlock()
+	if op == nil {
+		delete(s.resume, name)
+		return
+	}
+	if s.resume == nil {
+		s.resume = map[string]store.Operation{}
+	}
+	s.resume[name] = *op
+}
+
+// pollOne asks the gate about one Operation and applies its decision. It reports
+// whether the call to the gate timed out.
+func (s *Service) pollOne(ctx context.Context, gate adapter.ApprovalGate, op store.Operation) (timedOut bool) {
+	if op.GateRef == "" {
+		// A new Operation: Requested may still be waiting on the gate.
+		if s.now().Sub(op.CreatedAt) < requestGrace {
+			return false
+		}
+		cl, err := s.Store.GetCluster(ctx, op.Cluster)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.log().Error("approval: could not read the cluster of the operation", "operation", op.ID, "error", err)
+			return false
+		}
+		return s.request(ctx, gate, op, defaultSummary(op, cl))
+	}
+	gctx, cancel := context.WithTimeout(ctx, s.gateTimeout())
+	d, err := gate.Status(gctx, op.GateRef)
+	timedOut = isTimeout(gctx, err)
+	cancel()
+	if err != nil {
+		s.log().Warn("approval: could not read the decision from the gate", "operation", op.ID, "gate", op.Gate, "error", err)
+		return timedOut
+	}
+	s.logDecideErr(op, s.decideLimited(ctx, op, d, 0))
+	return false
 }
 
 func (s *Service) logDecideErr(op store.Operation, err error) {

@@ -16,7 +16,8 @@ type GateController interface {
 // ApprovalGate checks an adapter.ApprovalGate. newGate returns the gate and a
 // GateController for its approval system. A nil GateController means the gate decides by itself (the
 // none gate): the suite then checks only that Request and Status work and
-// stop on a cancelled context.
+// stop on a cancelled context. A Request that is repeated for the same
+// operation must give the same ref.
 func ApprovalGate(t *testing.T, newGate func(t *testing.T) (adapter.ApprovalGate, GateController)) {
 	t.Helper()
 	req := adapter.ApprovalRequest{OperationID: "op1", Kind: "install", Cluster: "c1", Instance: "i1", Actor: "alice", ApprovalRef: "ref-1", Summary: "install x on c1", CallbackURL: "https://rm.example.com/cb"}
@@ -28,6 +29,13 @@ func ApprovalGate(t *testing.T, newGate func(t *testing.T) (adapter.ApprovalGate
 		if err != nil || ref == "" {
 			t.Fatalf("Request = %q, %v", ref, err)
 		}
+		same := func() {
+			t.Helper()
+			if again, err := g.Request(ctx, req); err != nil || again != ref {
+				t.Errorf("Request again for the same operation = %q, %v, want %q", again, err, ref)
+			}
+		}
+		same()
 		if c == nil {
 			if _, err := g.Status(ctx, ref); err != nil {
 				t.Fatalf("Status: %v", err)
@@ -37,10 +45,13 @@ func ApprovalGate(t *testing.T, newGate func(t *testing.T) (adapter.ApprovalGate
 		expect(t, g, ref, adapter.ApprovalPending, "")
 		c.Decide(ref, adapter.ApprovalDecision{State: adapter.ApprovalApproved, Message: "ok"})
 		expect(t, g, ref, adapter.ApprovalApproved, "ok")
+		same() // a late repeat opens no new ticket
 
-		ref2, err := g.Request(ctx, req)
+		other := req
+		other.OperationID = "op2"
+		ref2, err := g.Request(ctx, other)
 		if err != nil || ref2 == "" || ref2 == ref {
-			t.Fatalf("second Request = %q, %v (first %q)", ref2, err, ref)
+			t.Fatalf("Request for another operation = %q, %v (first %q)", ref2, err, ref)
 		}
 		expect(t, g, ref2, adapter.ApprovalPending, "")
 		c.Decide(ref2, adapter.ApprovalDecision{State: adapter.ApprovalRejected, Message: "no"})

@@ -21,6 +21,7 @@ type fakeBoard struct {
 	mu      sync.Mutex
 	n       int
 	tickets map[string]adapter.ApprovalDecision
+	refs    map[string]string // by operation_id
 	last    map[string]any
 	auth    string
 }
@@ -38,9 +39,14 @@ func (f *fakeBoard) ServeHTTP(w nethttp.ResponseWriter, r *nethttp.Request) {
 	if r.Method == nethttp.MethodPost {
 		f.last = map[string]any{}
 		_ = json.NewDecoder(r.Body).Decode(&f.last)
-		f.n++
-		ref := fmt.Sprintf("T-%d", f.n)
-		f.tickets[ref] = adapter.ApprovalDecision{State: adapter.ApprovalPending}
+		op, _ := f.last["operation_id"].(string)
+		ref, ok := f.refs[op]
+		if !ok {
+			f.n++
+			ref = fmt.Sprintf("T-%d", f.n)
+			f.refs[op] = ref
+			f.tickets[ref] = adapter.ApprovalDecision{State: adapter.ApprovalPending}
+		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"ref": ref})
 		return
 	}
@@ -53,7 +59,7 @@ func (f *fakeBoard) ServeHTTP(w nethttp.ResponseWriter, r *nethttp.Request) {
 }
 
 func newBoard(t *testing.T) (*fakeBoard, *httptest.Server) {
-	f := &fakeBoard{tickets: map[string]adapter.ApprovalDecision{}}
+	f := &fakeBoard{tickets: map[string]adapter.ApprovalDecision{}, refs: map[string]string{}}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	return f, srv

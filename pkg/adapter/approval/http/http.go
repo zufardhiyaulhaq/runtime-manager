@@ -1,7 +1,8 @@
 // Package http is the built-in approval gate that talks to an outside approval
 // service over HTTP.
 //
-// Request: POST <url> with a JSON body, answer {"ref": "..."}.
+// Request: POST <url> with a JSON body, answer {"ref": "..."}. The same
+// operation_id can come again; the answer must then have the same ref.
 // Status: GET <url>/<ref>, answer {"state": "pending|approved|rejected", "message": "..."}.
 // Callback: the approval service may POST {ref, state, message} to the
 // callback_url. The headers are X-Approval-Timestamp (Unix seconds) and
