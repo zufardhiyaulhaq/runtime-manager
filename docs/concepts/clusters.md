@@ -76,6 +76,8 @@ In both cases, one of these calls deletes the record that is not used and frees 
 - Rotate the token, or send the login again with `PUT argocd-auth` when the login has no rotation. The cluster stays at its old address.
 - The same `PATCH argocd-endpoint` as before, when the cluster must move. The cluster then uses the new address, and its old server is free.
 
+When the text starts with `cluster record: the list of servers`, no move was cut. An older build moved the cluster and did not store its new server. The calls above then answer `409`. Use the repair in [Upgrading](../upgrading.md#changes-of-milestone-m7-adopt-clusters) (`record_servers`).
+
 runtime-manager looks in every pass (`reconcile.interval`) while a server is reserved. So the message comes after about one interval, and not after `reconcile.credential_refresh`.
 
 ## How ArgoCD logs in

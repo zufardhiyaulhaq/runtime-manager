@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -385,4 +386,67 @@ func TestReservedServerWithApproval(t *testing.T) {
 	h.waitOp(opOf(t, r)["id"].(string), store.OpSucceeded)
 	h.passes(2)
 	h.wantOneRecord(argoServer)
+}
+
+// repairSQL is the statement in docs/upgrading.md for a list of servers that an
+// older build did not keep.
+func repairSQL(t *testing.T) string {
+	t.Helper()
+	doc, err := os.ReadFile("../../docs/upgrading.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(doc), "```sql\n  UPDATE clusters SET record_servers = ")
+	stmt, _, end := strings.Cut(rest, "```")
+	if !ok || !end {
+		t.Fatal("docs/upgrading.md has no repair of record_servers")
+	}
+	return "UPDATE clusters SET record_servers = " + stmt
+}
+
+// An older build moved c1 from newServer to its server now, and did not change
+// record_servers. No change failed, and a call that keeps the server answers 409, so
+// last_error names only the repair. The repair ends it.
+func TestServersFromAnOlderBuild(t *testing.T) {
+	const (
+		list = "cluster record: the list of servers where runtime-manager made ArgoCD records of c1 (record_servers) has " + newServer + " and not " + argoServer +
+			", the current server of the cluster, so runtime-manager cannot prove that it made the record there; an older build can cause this; no other cluster can use " + newServer + " until the list is correct"
+		two    = "; ArgoCD also has a record named c1 at " + newServer + ", and it can refuse Applications of the cluster until only one is left"
+		repair = "; docs/upgrading.md has the repair (record_servers)"
+	)
+	for name, tc := range map[string]struct {
+		oldRecord bool
+		want      string
+	}{"one record": {false, list + repair}, "2 records": {true, list + two + repair}} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			endpointCluster(t, h, "c1")
+			storetest.Exec(t, h.store, `UPDATE clusters SET record_servers = $1`, []string{newServer})
+			if tc.oldRecord {
+				h.argo.PutCluster(owned("c1", newServer, nil))
+			}
+			h.startReconciler(config.Reconcile{CredentialRefresh: time.Millisecond})
+			h.waitLastError(tc.want)
+			c2 := onboardOn("c2", "a1", newServer)
+			wantError(t, h.do("POST", "/v1/clusters", c2), 409, usedBy(newServer, "c1", "a1")+reservedHint)
+			// Why the text names no call.
+			wantError(t, h.patchEndpoint("c1", map[string]any{}, h.do("GET", "/v1/clusters/c1", nil)), 409, "cannot prove", "docs/upgrading.md")
+
+			storetest.Exec(t, h.store, repairSQL(t))
+			if tc.oldRecord {
+				h.waitLastError(strings.ReplaceAll(foreignRecordMsg, teamServer, newServer))
+				if err := h.argoClient().DeleteClusterByServer(t.Context(), newServer); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.waitLastError("")
+			h.wantOneRecord(argoServer)
+			if r := h.do("POST", "/v1/clusters", c2); r.Code != 201 {
+				t.Errorf("c2 at the free server: %d %s", r.Code, r.Body)
+			}
+			if r := h.patchEndpoint("c1", map[string]any{}, h.do("GET", "/v1/clusters/c1", nil)); r.Code != 200 {
+				t.Errorf("an empty change after the repair: %d %s", r.Code, r.Body)
+			}
+		})
+	}
 }

@@ -108,7 +108,7 @@ No version has this yet. Read it if you run a build from `main` before 0.1.0.
     AND NOT rtrim(argocd_endpoint->>'server', '/') = ANY (record_servers);
   ```
 
-  Without it, runtime-manager takes the record of such a cluster for one of someone else. A rotation, a login change and a move that keeps the server answer `409`, and an offboard keeps the record and says so. Nothing is deleted by mistake.
+  Without it, runtime-manager takes the record of such a cluster for one of someone else. A rotation, a login change and a move that keeps the server answer `409`, and an offboard keeps the record and says so. Nothing is deleted by mistake. When the list of a `READY` cluster has another server in place of the current one, the cluster's `last_error` starts with `cluster record: the list of servers`, and no other cluster can use that other server. The text goes away in the next pass after the statement. If ArgoCD still has a record of the cluster at the other server, `last_error` then names it as a record that runtime-manager cannot prove it made. Delete it in ArgoCD by its server when nobody else uses it.
 - A cluster that was stuck in `ONBOARDING` before the upgrade is not in the unmanaged list. Send its onboard call once more. The call finishes the onboarding, or it finds that the record in ArgoCD is not from runtime-manager, and then the list shows that record.
 - `GET /v1/clusters` has an `origin` filter, and a cluster has an `origin` field.
 

@@ -458,8 +458,9 @@ const approvalNote = " (an endpoint change that needs an approval does it only a
 type Unused struct {
 	Records  []string // ArgoCD has a record of the cluster there
 	Reserved []string // ArgoCD shows none there
-	// OwnThere says that ArgoCD has a record at the cluster's own server.
-	OwnThere bool
+	// OwnThere says that ArgoCD has a record at the cluster's own server, and
+	// OwnListed that record_servers has this server.
+	OwnThere, OwnListed bool
 }
 
 // FindUnused compares recs with ours, the record_servers of cluster name, whose own
@@ -472,7 +473,7 @@ func FindUnused(recs []api.Cluster, name, own string, ours []string) Unused {
 			there[TrimServer(r.Server)] = true
 		}
 	}
-	u.OwnThere = there[own]
+	u.OwnThere, u.OwnListed = there[own], slices.Contains(ours, own)
 	for _, s := range ours {
 		switch {
 		case s == own:
@@ -495,11 +496,24 @@ func (u Unused) Any() bool { return len(u.Records)+len(u.Reserved) > 0 }
 // Each call that the text names ends in a Push. When that works, our records at the
 // other servers are deleted and only the server of the cluster stays in
 // record_servers.
+//
+// A Push at the own server is refused when ArgoCD has a record there that
+// record_servers does not have, as after a move by an older build. Then the text
+// names no call, only the repair.
 func (u Unused) Message(name, own string, rotates bool) string {
 	own = validate.ShownURL(own)
 	login := "send the login again with PUT argocd-auth"
 	if rotates {
 		login = "rotate the token"
+	}
+	if u.Any() && u.OwnThere && !u.OwnListed {
+		servers := slices.Sorted(slices.Values(slices.Concat(u.Records, u.Reserved)))
+		second := ""
+		if len(u.Records) > 0 {
+			second = fmt.Sprintf("; ArgoCD also has a record named %s at %s, and it can refuse Applications of the cluster until only one is left", name, ShownServers(u.Records))
+		}
+		return fmt.Sprintf("%sthe list of servers where runtime-manager made ArgoCD records of %s (record_servers) has %s and not %s, the current server of the cluster, so runtime-manager cannot prove that it made the record there; an older build can cause this; no other cluster can use %s until the list is correct%s; docs/upgrading.md has the repair (record_servers)",
+			store.RecordErrorPrefix, name, ShownServers(servers), own, ShownServers(servers), second)
 	}
 	records, reserved := "", ""
 	if len(u.Records) > 0 {
@@ -512,8 +526,12 @@ func (u Unused) Message(name, own string, rotates bool) string {
 			store.RecordErrorPrefix, what, login, own, approvalNote)
 	}
 	if len(u.Reserved) > 0 {
-		reserved = fmt.Sprintf("%san endpoint change to %s did not finish, and ArgoCD shows no record there; the server stays reserved for this cluster, because ArgoCD can still save a record there; to free it, send PATCH argocd-endpoint (an empty argocd_endpoint is fine), or %s%s",
-			store.RecordErrorPrefix, ShownServers(u.Reserved), login, approvalNote)
+		hidden := ""
+		if !u.OwnThere { // the list does not show the record in use either
+			hidden = ", or the ArgoCD token may not read it"
+		}
+		reserved = fmt.Sprintf("%san endpoint change to %s did not finish, and ArgoCD shows no record there%s; the server stays reserved for this cluster, because ArgoCD can still save a record there; to free it, send PATCH argocd-endpoint (an empty argocd_endpoint is fine), or %s%s",
+			store.RecordErrorPrefix, ShownServers(u.Reserved), hidden, login, approvalNote)
 	}
 	return JoinRecordMessages(records, reserved)
 }

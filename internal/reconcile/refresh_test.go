@@ -507,8 +507,8 @@ func TestForeignRecordCheckSkipsAChangedRow(t *testing.T) {
 		t.Errorf("last_error = %q, want none", got)
 	}
 	snap.RecordServers = []string{next}
-	if got := check(snap); strings.Contains(got, "cannot prove") || !strings.HasPrefix(got, "cluster record: there are 2 records named c1 in ArgoCD, at "+old+" and "+next) {
-		t.Errorf("the record at the cluster's own server: last_error = %q, want both as ours", got)
+	if got := check(snap); strings.Contains(got, "another ArgoCD record") || !strings.Contains(got, "(record_servers) has "+next+" and not "+old+",") {
+		t.Errorf("the record at the cluster's own server: last_error = %q, want the gap in record_servers", got)
 	}
 }
 
@@ -549,6 +549,10 @@ func TestLeftoverRecordCheck(t *testing.T) {
 	const reserved = "cluster record: an endpoint change to " + other + " did not finish, and ArgoCD shows no record there;"
 	if got := check([]string{own, other}, own); !strings.HasPrefix(got, reserved) {
 		t.Errorf("no leftover yet: last_error = %q, want %q", got, reserved)
+	}
+	// A list that does not even show the record of the cluster itself.
+	if got, hidden := check([]string{own, other}), strings.TrimSuffix(reserved, ";")+", or the ArgoCD token may not read it;"; !strings.HasPrefix(got, hidden) {
+		t.Errorf("no record at all: last_error = %q, want %q", got, hidden)
 	}
 	if got := check([]string{own, other, team}, own, other); !strings.HasPrefix(got, two) || !strings.Contains(got, "; an endpoint change to "+team+" did not finish") {
 		t.Errorf("a leftover and a reserved server: last_error = %q", got)
