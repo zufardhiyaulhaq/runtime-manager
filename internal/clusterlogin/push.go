@@ -75,7 +75,9 @@ var ErrCleanup = errors.New("new record saved; old records not cleaned")
 //  3. List the records named cl.Name and delete, by server, every one in mine
 //     that is not at server. One that is not in mine stays as it is. A list
 //     without the record that was just saved proves nothing about the others:
-//     ErrCleanup, and nothing is deleted.
+//     ErrCleanup, and nothing is deleted. Before each delete, Push looks if the
+//     cluster is still the one of the push (Mine.Check). If not, a new cluster with
+//     the name can use the record: ErrCleanup, and nothing more is deleted.
 //
 // server joins mine before the create is sent, so a record that ArgoCD saved is
 // ours even when its answer, or this process, got lost. After a failed create it
@@ -116,7 +118,8 @@ func (l Left) LastError(name string, err error) string {
 	return JoinRecordMessages(LeftoverMessage(l.Stale, err), ForeignMessage(name, l.Foreign))
 }
 
-// ErrSave means Mine.Save failed. The database is the problem, not ArgoCD.
+// ErrSave means Mine.Save or Mine.Check failed. The database is the problem, or the
+// cluster is not the one of the push any more. ArgoCD is not the problem.
 var ErrSave = errors.New("save the servers of our ArgoCD records")
 
 // Mine is what runtime-manager knows about its own ArgoCD records of a cluster.
@@ -128,6 +131,9 @@ type Mine struct {
 	// when Servers changes, and before the create is sent. It refuses when the
 	// cluster is not the one of the push any more.
 	Save func(servers []string) error
+	// Check refuses when the cluster is not the one of the push any more. Push calls
+	// it before each delete. It only reads the row, so it does not wait for a lock.
+	Check func() error
 }
 
 // RowTimeout bounds a write of a cluster row that must not get lost, because
@@ -146,6 +152,12 @@ func MineOf(ctx context.Context, st *store.Store, cl store.Cluster) *Mine {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), RowTimeout)
 		defer cancel()
 		return st.SetRecordServers(ctx, cl, servers)
+	}, Check: func() error {
+		cur, err := st.GetCluster(ctx, cl.Name)
+		if err == nil && !cur.SameLife(cl) {
+			err = fmt.Errorf("cluster %s was removed or onboarded again", cl.Name)
+		}
+		return err
 	}}
 	if cl.State != store.ClusterOffboarded {
 		m.Servers = cl.RecordServers
@@ -376,6 +388,9 @@ func push(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine, r
 		// or a list that ignored it would delete other clusters' records.
 		if r.Name != next.Name || TrimServer(r.Server) == next.Server || !mine.has(r.Server) {
 			continue
+		}
+		if cerr := mine.Check(); cerr != nil {
+			return left, fmt.Errorf("%w: %w: %w", ErrCleanup, ErrSave, cerr)
 		}
 		derr := DeleteRecord(ctx, c, r.Server)
 		if derr == nil {

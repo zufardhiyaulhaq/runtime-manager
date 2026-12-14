@@ -11,6 +11,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 )
 
 // A cluster lock lives on its own database connection. When that connection ends, the
@@ -205,6 +206,135 @@ func TestLostLockDuringProject(t *testing.T) {
 			}
 		})
 	}
+}
+
+// heldCreate sends call, waits until its create of a record is on its way, and ends
+// its lock. land lets the create go on and returns the answer of call.
+func heldCreate(t *testing.T, h *harness, call func() resp) (land func() resp) {
+	t.Helper()
+	entered, release := h.argo.HoldNextClusterCreate()
+	t.Cleanup(release)
+	out := async(call)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the create never came")
+	}
+	h.loseLock()
+	return func() resp { release(); return <-out }
+}
+
+// wantReadyAt fails unless c1 is READY at server, and ArgoCD has the record there that
+// proves it.
+func (h *harness) wantReadyAt(server string) {
+	h.t.Helper()
+	if c := h.cluster("c1"); c.State != store.ClusterReady || c.Endpoint.Server != server {
+		h.t.Errorf("c1 is %s at %s, want READY at %s", c.State, c.Endpoint.Server, server)
+	}
+	h.wantRecordServers(server)
+	if h.argo.Clusters()[server].Name != "c1" {
+		h.t.Errorf("ArgoCD has no record of c1 at %s", server)
+	}
+}
+
+// The call knows a record at another server from an earlier try, and deletes it after
+// its create. When the lock is lost, a new cluster with the name can use that record.
+func TestLostLockKeepsRecordOfNewCluster(t *testing.T) {
+	h := halfOnboard(t) // a record at argoServer
+	land := heldCreate(t, h, func() resp { return h.do("POST", "/v1/clusters", onboardAt(otherServer)) })
+	h.startReconciler(config.Reconcile{})
+	h.remove()
+	if r := h.do("POST", "/v1/clusters", onboardAt(argoServer)); r.Code != 201 {
+		t.Fatalf("onboard again: %d %s", r.Code, r.Body)
+	}
+	r := land()
+	wantError(t, r, 409, "another call", "READY", "may have left the cluster record c1 at "+otherServer+" in ArgoCD instance a1")
+	if strings.Contains(r.Body.String(), argoServer) {
+		t.Errorf("it names the record of the READY cluster: %s", r.Body)
+	}
+	h.wantReadyAt(argoServer)
+}
+
+// The same for the calls that push a login for a READY cluster.
+func TestLostLockOfReadyClusterKeepsRecord(t *testing.T) {
+	for name, tc := range map[string]struct {
+		left string // where the call makes its record
+		code int
+		call func(h *harness, cur resp) resp
+	}{
+		"move": {otherServer, 502, func(h *harness, cur resp) resp {
+			return h.patchEndpoint("c1", map[string]any{"server": otherServer}, cur)
+		}},
+		"rotate": {argoServer, 409, func(h *harness, cur resp) resp {
+			return h.do("POST", "/v1/clusters/c1:rotate-token", map[string]any{"access": map[string]any{"kubeconfig": "a3ViZWNvbmZpZw=="}}, "If-Match", etag(cur))
+		}},
+		"login": {argoServer, 409, func(h *harness, cur resp) resp {
+			return h.put("/v1/clusters/c1/argocd-auth", map[string]any{"material": map[string]any{"token": "t"}}, cur)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.seedArgoCD("a1")
+			b := onboardAt(argoServer)
+			if name != "rotate" {
+				b["auth"] = map[string]any{"strategy": testMaterialStrategy, "material": map[string]any{"token": "t"}}
+			}
+			if r := h.do("POST", "/v1/clusters", b); r.Code != 201 {
+				t.Fatalf("onboard: %d %s", r.Code, r.Body)
+			}
+			again := argoServer
+			if tc.left == argoServer {
+				// A record of ours that an earlier move left. The new cluster is there.
+				again = otherServer
+				h.argo.PutCluster(rec("c1", again))
+				storetest.Exec(t, h.store, `UPDATE clusters SET record_servers = $1`, []string{argoServer, again})
+			}
+			cur := h.do("GET", "/v1/clusters/c1", nil)
+			land := heldCreate(t, h, func() resp { return tc.call(h, cur) })
+			h.startReconciler(config.Reconcile{})
+			h.remove()
+			b["argocd_endpoint"] = map[string]any{"server": again}
+			if r := h.do("POST", "/v1/clusters", b); r.Code != 201 {
+				t.Fatalf("onboard again: %d %s", r.Code, r.Body)
+			}
+			wantError(t, land(), tc.code, "another call", "may have left the cluster record c1 at "+tc.left+" in ArgoCD instance a1")
+			h.wantReadyAt(again)
+		})
+	}
+}
+
+// A second onboarding has the same server, but it made no record yet. Its row proves
+// nothing about the record of the first call, so the answer of that call names it.
+func TestLostLockNamesRecordThatNoRowKnows(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	land := heldCreate(t, h, func() resp { return h.do("POST", "/v1/clusters", onboardAt(argoServer)) })
+	h.startReconciler(config.Reconcile{})
+	h.remove()
+	b := onboardAt(argoServer)
+	b["auth"] = map[string]any{"strategy": testMaterialStrategy} // no material
+	wantError(t, h.do("POST", "/v1/clusters", b), 422, "material")
+	if c := h.cluster("c1"); !c.MadeNoRecord() {
+		t.Fatalf("c1 is %s with record_servers %v", c.State, c.RecordServers)
+	}
+	wantError(t, land(), 409, "another call", "ONBOARDING", "may have left the cluster record c1 at "+argoServer+" in ArgoCD instance a1")
+	if n := len(h.argo.ClustersNamed("c1")); n != 1 {
+		t.Errorf("%d records", n)
+	}
+}
+
+// The same for the project: the DELETE of an onboarding with no record keeps it.
+func TestLostLockNamesProjectThatNoRowKnows(t *testing.T) {
+	h := newHarness(t)
+	throughFront(t, h, projectWrite, func() {
+		h.loseLock()
+		h.remove()
+		b := onboardAt(argoServer)
+		b["auth"] = map[string]any{"strategy": testMaterialStrategy} // no material
+		wantError(t, h.do("POST", "/v1/clusters", b), 422, "material")
+	})
+	h.startReconciler(config.Reconcile{})
+	wantError(t, h.do("POST", "/v1/clusters", onboardAt(argoServer)), 409, "ONBOARDING", "the project addons-c1 in ArgoCD instance a1")
 }
 
 // An adopt that lost the lock makes no project and no READY cluster either.

@@ -352,8 +352,8 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	}
 	// The push checks the records again, for one made since checkStart.
 	if err := clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, clusterlogin.MineOfOnboarding(ctx, s.Store, ac, row)); err != nil {
-		if errors.Is(err, clusterlogin.ErrSave) {
-			// With ErrCleanup the record was saved before.
+		if errors.Is(err, clusterlogin.ErrSave) || errors.Is(err, clusterlogin.ErrCleanup) {
+			// With ErrCleanup the new record was saved before.
 			if lost := CheckRowNow(ctx, s.Store, row, Made{Record: errors.Is(err, clusterlogin.ErrCleanup)}); lost != nil {
 				return row, false, lost
 			}
@@ -413,35 +413,43 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 // Made is what a call made in ArgoCD, or may have made.
 type Made struct{ Record, Project bool }
 
-// CheckRow returns an *Error 409 when cur, the row of the cluster now (zero when there
-// is none), is not row any more, which UpsertCluster returned to this onboard or adopt
-// call. The call then lost the cluster lock, and another call removed the cluster or
-// sent it again. made is what this call did in ArgoCD so far. The error names what can
-// stay there, because the call deletes nothing without the lock. It does not name what
-// the cluster in cur uses.
+// CheckRow returns the error of Lost when cur, the row of the cluster now, is not row
+// any more, which UpsertCluster returned to this onboard or adopt call.
 func CheckRow(cur, row store.Cluster, made Made) error {
 	if cur.Onboards(row) {
 		return nil
 	}
+	return Lost(cur, row, made)
+}
+
+// Lost is the *Error 409 of a call that worked on row, but another call removed that
+// cluster or used its name again: the call lost the cluster lock. cur is the row now,
+// or zero when there is none. made is what the call did in ArgoCD so far. The call
+// changes nothing in ArgoCD after it sees this, so the error names what can stay
+// there. It leaves out what the cluster in cur has for sure: the record when
+// record_servers has its server, or when it was adopted at that server, and the
+// project when its DELETE removes it.
+func Lost(cur, row store.Cluster, made Made) error {
 	now := "it does not exist now"
 	if cur.Name != "" {
 		now = fmt.Sprintf("it is %s on ArgoCD instance %s now", cur.State, cur.ArgoCDInstance)
 	}
 	msg := fmt.Sprintf("cluster %s is not the one of this call any more: another call removed it or sent it again, and %s", row.Name, now)
 	live := cur.ArgoCDInstance == row.ArgoCDInstance && (cur.State == store.ClusterOnboarding || cur.State == store.ClusterReady)
+	hasRecord := live && (slices.Contains(cur.RecordServers, row.Endpoint.Server) ||
+		cur.Origin == store.OriginAdopted && cur.Endpoint.Server == row.Endpoint.Server)
+	hasProject := live && !cur.MadeNoRecord()
 	var left []string
-	// An adopted cluster uses the record at its server too.
-	used := live && (cur.Endpoint.Server == row.Endpoint.Server || slices.Contains(cur.RecordServers, row.Endpoint.Server))
-	if made.Record && !used {
+	if made.Record && !hasRecord {
 		left = append(left, fmt.Sprintf("the cluster record %s at %s", row.Name, validate.ShownURL(row.Endpoint.Server)))
 	}
-	if made.Project && !live {
+	if made.Project && !hasProject {
 		left = append(left, "the project "+ProjectName(row.Name))
 	}
 	if len(left) == 0 {
 		return fail(http.StatusConflict, "%s; read the cluster, and send this call again if you still need it", msg)
 	}
-	return fail(http.StatusConflict, "%s; this call may have left %s in ArgoCD instance %s: delete what is still there in that ArgoCD", msg, strings.Join(left, " and "), row.ArgoCDInstance)
+	return fail(http.StatusConflict, "%s; this call may have left %s in ArgoCD instance %s: read the cluster again, and delete in that ArgoCD what it does not use", msg, strings.Join(left, " and "), row.ArgoCDInstance)
 }
 
 // CheckRowNow is CheckRow with the row read now, for right before a write to ArgoCD.

@@ -356,13 +356,13 @@ An Application can still stay when it has another finalizer, for example from a 
 | It made none, or it forgot the records when the `url` of the ArgoCD instance changed | The call itself ends the Operation as `SUCCEEDED`, and the cluster is `OFFBOARDED`. It does not call ArgoCD, so this also works when the `url` of the ArgoCD instance is wrong or ArgoCD is down. The `serviceaccount-token` login may have made a [ServiceAccount](#the-serviceaccount-on-the-cluster) on the cluster. It stays, and the message names it. |
 | It made one, or maybe one | A normal offboard. It deletes only the records that runtime-manager made, and the project `addons-<cluster>` only when it has runtime-manager's label. Then it cleans up the cluster, when it can. |
 
+After that, the name and the server are free. You can onboard the cluster on another ArgoCD instance, and you can delete the ArgoCD instance. The event `cluster.offboarded` comes with no `cluster.onboarded` before it.
+
 **After a change of the `url`.** runtime-manager does not know if the new `url` is another ArgoCD or a new address of the same one. So it [forgets the records](../setup/argocd.md#move-an-argocd-to-a-new-url) of an onboarding that is not finished, and it does not delete them. The message of the Operation then says so. Look for a record `<cluster>` and a project `addons-<cluster>` in the old and in the new ArgoCD, and delete the ones that this onboarding made.
 
 **When ArgoCD is down.** The normal offboard needs ArgoCD, so it waits until ArgoCD works again. If that ArgoCD never comes back, set a `url` and a token of an ArgoCD that answers on the instance: `PATCH /v1/argocd-instances/<i>`, then `PUT /v1/argocd-instances/<i>/credentials`. The offboard then ends there, and its message says that the records were forgotten. If the instance also has clusters that were `READY`, the token is accepted only when the new ArgoCD has the record of one of them.
 
-**When the onboard call answers that the cluster is not the one of this call any more.** This is rare. The call lost its database connection, and a `DELETE` or another onboard call ran at the same time. The `409` names the record and the project that the call may have left, and the ArgoCD instance. runtime-manager does not delete them. Delete what is still there in that ArgoCD.
-
-After that, the name and the server are free. You can onboard the cluster on another ArgoCD instance, and you can delete the ArgoCD instance. The event `cluster.offboarded` comes with no `cluster.onboarded` before it.
+**When a call answers that the cluster is not the one of this call any more.** This is rare. The call lost its database connection, and a `DELETE` or another onboard call ran at the same time. It can be an onboard or an adopt call, a move or a new login. The answer names the record and the project that the call may have left, and the ArgoCD instance. runtime-manager does not delete them. Read the cluster again, and delete in that ArgoCD what it does not use.
 
 ### What stays
 

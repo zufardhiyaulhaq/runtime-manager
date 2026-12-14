@@ -281,7 +281,29 @@ func TestDeleteRecordListFailsToo(t *testing.T) {
 
 // mine is a Mine that saves nowhere.
 func mine(servers ...string) *clusterlogin.Mine {
-	return &clusterlogin.Mine{Servers: servers, Save: func([]string) error { return nil }}
+	return &clusterlogin.Mine{Servers: servers, Save: func([]string) error { return nil }, Check: func() error { return nil }}
+}
+
+// The cluster is looked at before each delete, not only before the first one.
+func TestPushChecksBeforeEachDelete(t *testing.T) {
+	c, f := argo(t)
+	const older = "https://10.0.0.3:6443"
+	f.PutCluster(rec("c1", oldServer, "old"))
+	f.PutCluster(rec("c1", older, "older"))
+	m, n := mine(oldServer, older), 0
+	m.Check = func() error {
+		if n++; n == 2 {
+			return errors.New("the name is used again")
+		}
+		return nil
+	}
+	err := clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), m)
+	if !errors.Is(err, clusterlogin.ErrCleanup) || !errors.Is(err, clusterlogin.ErrSave) {
+		t.Errorf("err = %v, want ErrCleanup and ErrSave", err)
+	}
+	if got := len(f.Clusters()); got != 2 || n != 2 {
+		t.Errorf("%d records after %d checks, want the new one and one old one after 2", got, n)
+	}
 }
 
 func TestPushNewForeignRecordConflict(t *testing.T) {

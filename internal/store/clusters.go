@@ -94,6 +94,13 @@ func (c Cluster) Onboards(row Cluster) bool {
 	return c.State == ClusterOnboarding && c.Attempt == row.Attempt
 }
 
+// SameLife reports whether c is ONBOARDING or READY and still the cluster that row was
+// read from: nobody removed it since, or used its name again. A push of a login that
+// lost the cluster lock can find another one.
+func (c Cluster) SameLife(row Cluster) bool {
+	return (c.State == ClusterOnboarding || c.State == ClusterReady) && c.Attempt == row.Attempt
+}
+
 func (c *Cluster) defaults() {
 	if c.Labels == nil {
 		c.Labels = map[string]string{}

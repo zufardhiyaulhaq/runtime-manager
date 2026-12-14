@@ -20,6 +20,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
@@ -222,15 +223,18 @@ func loginErr(err error) error {
 // cluster lock, and a 412 here would hide that ArgoCD has the new login. It writes
 // only the login, so what the inventory wrote stays. The state and the endpoint
 // change only under the lock. They are checked for the case that the lock was
-// lost with its connection.
+// lost with its connection, and so is that the cluster is still the one of the call.
 func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluster, authConfig json.RawMessage, hash string, lastError *string, action string) (store.Cluster, error) {
 	ctx, cancel := s.finishCtx(ctx)
 	defer cancel()
 	var out store.Cluster
 	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
 		cur, err := tx.GetClusterForUpdate(cl.Name)
-		if err != nil {
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
+		}
+		if !cur.SameLife(cl) {
+			return fail(http.StatusConflict, "ArgoCD has the new login, but the row was not updated: %v", onboard.Lost(cur, cl, onboard.Made{Record: true}))
 		}
 		if cur.State != store.ClusterReady || cur.Endpoint != cl.Endpoint {
 			return fail(http.StatusConflict, "ArgoCD has the new login, but cluster %s changed during the call and its row was not updated; read it again", cl.Name)

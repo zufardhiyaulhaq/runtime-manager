@@ -12,6 +12,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
@@ -255,8 +256,17 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, ac *argocd.Clie
 	var out store.Cluster
 	err = s.Store.InTx(done, func(tx *store.Tx) error {
 		// No RV re-check: the cluster lock is held, and ArgoCD already
-		// changed, so a 412 here would hide what happened.
-		var err error
+		// changed, so a 412 here would hide what happened. But when the lock was
+		// lost, the row can be one of another call, and it stays as it is.
+		cur, err := tx.GetClusterForUpdate(cl.Name)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if !cur.SameLife(cl) {
+			moved := cl
+			moved.Endpoint = next
+			return onboard.Lost(cur, moved, onboard.Made{Record: true})
+		}
 		if out, err = tx.SetClusterLogin(cl.Name, next, cl.AuthConfig, res.RefsHash); err != nil {
 			return err
 		}
