@@ -156,6 +156,10 @@ export function isMasked(schema: unknown, path: string[]): boolean {
     const next = new Set(seen).add(node)
     const here = ['allOf', 'anyOf', 'oneOf'].flatMap((k) => (Array.isArray(node[k]) ? node[k] : []))
     here.push(node.if, node.then, node.else)
+    // dependencies (older drafts) can also hold a list of keys, which has no schema.
+    for (const k of ['dependencies', 'dependentSchemas']) {
+      if (isMap(node[k])) here.push(...Object.values(node[k]))
+    }
     if (typeof node.$ref === 'string' && node.$ref.startsWith('#')) {
       here.push(nodeAt(schema, node.$ref))
     }

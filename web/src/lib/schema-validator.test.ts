@@ -148,10 +148,21 @@ describe('isMasked', () => {
       free: { additionalProperties: secret },
       plain: { type: 'object', properties: { x: { type: 'string' } } },
       password: { type: 'string' },
+      old: { dependencies: { mode: { properties: { pass: secret } }, port: ['mode'] } },
+      new: { dependentSchemas: { mode: { properties: { pass: secret } } } },
     },
+    dependencies: { one: { properties: { key: secret } } },
+    dependentSchemas: { one: { properties: { pin: secret } } },
   }
 
   it.each([
+    ['old.pass', true],
+    ['old', true],
+    ['old.port', false],
+    ['new.pass', true],
+    ['new', true],
+    ['key', true],
+    ['pin', true],
     ['auth.token', true],
     ['auth', true],
     ['auth.next.next.token', true],

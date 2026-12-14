@@ -931,13 +931,13 @@ function Editor({
     : uninstalled
       ? `Install ${chosenVersion} again`
       : `${verb} to ${chosenVersion}`
-  const why = [
-    needsPreview && `${notes}-preview`,
-    outdated && `${notes}-outdated`,
-    changed && `${notes}-changed`,
-  ]
+  // Preview is off for these 2 reasons, and the write button for one more.
+  const whyPreview = [outdated && `${notes}-outdated`, changed && `${notes}-changed`]
     .filter(Boolean)
     .join(' ')
+  const why = [needsPreview && `${notes}-preview`, whyPreview].filter(Boolean).join(' ')
+  // With no version to change, the form shows the instance, and the edits wait.
+  const waiting = canWrite && readOnly && !chosen && !same(pending, existingValues)
   const versionNote = [
     stuck && `Version ${from} takes no changes.`,
     choices.length === 0
@@ -1043,6 +1043,12 @@ function Editor({
           </h2>
           {canWrite && baseQ.error && (
             <Problem error={baseQ.error} onRetry={() => void baseQ.refetch()} />
+          )}
+          {waiting && (
+            <p role="status" className={cn(AMBER, 'self-start px-3 py-2')}>
+              These are the values of the instance. What you typed is kept, and it comes back when{' '}
+              {choices.length > 0 ? 'you pick a version' : 'a version takes changes'}.
+            </p>
           )}
           {shown === null && !baseQ.error && <Skeleton aria-busy="true" className="h-32" />}
           {shown !== null &&
@@ -1239,6 +1245,7 @@ function Editor({
                 type="button"
                 variant="outline"
                 disabled={blocked}
+                aria-describedby={whyPreview || undefined}
                 onClick={() => {
                   if (!body) return
                   put.reset()

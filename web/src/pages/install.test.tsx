@@ -1172,6 +1172,10 @@ describe('The state of the instance', () => {
     const update = screen.getByRole('button', { name: 'Update' })
     expect(update).toBeDisabled()
     expect(update).toHaveAttribute('aria-describedby', note.id)
+    expect(screen.getByRole('button', { name: 'Preview' })).toHaveAttribute(
+      'aria-describedby',
+      note.id,
+    )
     expect(screen.getByDisplayValue('a2')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Keep my changes' }))
@@ -1294,6 +1298,10 @@ describe('The state of the instance', () => {
     const reload = await screen.findByRole('button', { name: 'Reload' })
     const before = screen.getByRole('button', { name: 'Update' })
     expect(before.getAttribute('aria-describedby')).toBe(reload.closest('[role="status"]')!.id)
+    expect(screen.getByRole('button', { name: 'Preview' })).toHaveAttribute(
+      'aria-describedby',
+      reload.closest('[role="status"]')!.id,
+    )
     await user.click(reload)
     const note = (await screen.findByText(/^The page shows the instance as it is now/)).closest(
       '[role="status"]',
@@ -1560,6 +1568,58 @@ describe('The version of an existing instance', () => {
     expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled()
     expect(previews).toHaveLength(0)
+    // The user typed nothing yet.
+    expect(screen.queryByText(KEPT)).not.toBeInTheDocument()
+  })
+
+  const KEPT =
+    'These are the values of the instance. What you typed is kept, and it comes back when you pick a version.'
+
+  it('says that the edits come back after a reload to a version that takes no changes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    show(['operator'], route, { versions: noDefault, ...on('v1.13.0') })
+    let row = { ...instance, version: 'v1.13.0' }
+    let rv = 5
+    server.use(
+      http.get('/v1/clusters/c1/instances/podinfo', () =>
+        HttpResponse.json(row, { headers: { ETag: `"${rv}"` } }),
+      ),
+    )
+    await setReplicas(user, '7')
+    row = { ...instance, version: 'v1.14.0' }
+    rv = 6
+    await act(() => vi.advanceTimersByTimeAsync(10_100))
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+
+    expect(await screen.findByText(KEPT)).toHaveAttribute('role', 'status')
+    expect(screen.getByLabelText('Replicas')).toHaveValue(1)
+    await user.click(screen.getByRole('radio', { name: /^v1\.15\.0/ }))
+    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(7))
+    expect(screen.queryByText(KEPT)).not.toBeInTheDocument()
+  })
+
+  it('keeps the edits of a draft when no version takes changes', async () => {
+    sessionStorage.setItem(
+      `rm-draft:${route}`,
+      JSON.stringify({
+        addon: 'podinfo',
+        version: 'v1.14.0',
+        name: null,
+        diff: { replicas: 7 },
+        freeform: '',
+        etag: '"5"',
+      }),
+    )
+    show(['operator'], route, {
+      versions: [version('v1.14.0', 'deprecated')],
+      ...on('v1.14.0'),
+    })
+    expect(
+      await screen.findByText(
+        'These are the values of the instance. What you typed is kept, and it comes back when a version takes changes.',
+      ),
+    ).toBeInTheDocument()
   })
 
   it('names the move on the button and in the note', async () => {
@@ -1707,6 +1767,8 @@ describe('A schema with a required key and no default', () => {
     // The field has a value, so nothing says that it is missing.
     const why = screen.getByText(/^This version needs values from you/)
     expect(install).toHaveAttribute('aria-describedby', why.closest('[role="status"]')!.id)
+    // Preview is the way out of this one, so the note does not say why it is off.
+    expect(screen.getByRole('button', { name: 'Preview' })).not.toHaveAttribute('aria-describedby')
     expect(screen.queryByText(/^Some values are missing/)).not.toBeInTheDocument()
     expect(screen.queryByText(/before yours/)).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Preview' }))

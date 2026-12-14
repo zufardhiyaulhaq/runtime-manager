@@ -6,6 +6,7 @@ import { readConfig } from '@/api/config'
 import { openLoginPage } from '@/api/redirect'
 import { useMe } from '@/api/session'
 import { Button } from '@/components/ui/button'
+import { clearDrafts } from '@/lib/drafts'
 import { can, type Me } from '@/lib/roles'
 import { Brand, SidebarNav } from './sidebar'
 import { ThemeToggle } from './theme-toggle'
@@ -23,7 +24,10 @@ function UserBlock({ me }: { me: Me | undefined }) {
       await api.POST('/auth/logout')
     },
     // A failed logout still leaves the page: the login page sorts it out.
-    onSettled: () => openLoginPage(),
+    onSettled: () => {
+      clearDrafts()
+      openLoginPage()
+    },
   })
   return (
     <div className="flex flex-col gap-3 border-t p-3">

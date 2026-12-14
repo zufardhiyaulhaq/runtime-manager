@@ -17,7 +17,7 @@ When the state of an instance is **Unknown**, its health shows as **Unknown** to
 ## The install page
 
 - **Versions** are in semver order, the newest first. Versions that are not semver come last. A new install starts on the default version, or on the newest release when there is no default.
-- **An instance stays on its version.** When its version takes no changes any more (deprecated, blocked or missing), the page starts on the default version. Without a default version nothing is picked, and you pick one. The button names every move, for example **Update to v1.15.0** or **Downgrade to v1.13.0**, and a note shows both versions.
+- **An instance stays on its version.** When its version takes no changes any more (deprecated, blocked or missing), the page starts on the default version. Without a default version nothing is picked, and you pick one. Until then the page shows the values of the instance. What you typed before comes back when you pick a version, and the page says so. The button names every move, for example **Update to v1.15.0** or **Downgrade to v1.13.0**, and a note shows both versions.
 - **The state, the health, the last error and the warnings** of an instance are read again every 10 seconds. The form is not touched. When somebody else changes the instance, a note says so and **Update** is off until you press **Reload**. What you typed stays. Only when the name has another addon now, the form starts again, and the note says this before you press.
 - **After a reload** the page lists what changed on the server: the values by name, and the version. When your changes do not touch the same values, they are on top of the new ones, and you can go on. In these cases you must choose first, with **Keep my changes** or **Discard draft**:
   - You and somebody else changed the same value. A list counts as one value. The page shows both values, but not for a password field.
@@ -41,6 +41,10 @@ The server checks every call; the UI only hides what would fail.
 ## Login and limits
 
 Login: the UI needs browser login, so set `auth.oidc` and `external_url` (see [Login](../setup/login.md)). `external_url` must be the address people open in the browser. Without `auth.oidc`, the UI says "Browser login is not configured on this server".
+
+**Drafts.** The install page keeps what you typed in the storage of the browser tab (`sessionStorage`), so it is still there when your session expired and you log in again. A draft also has copies of the values of the instance, and these can have a password. A saved change and **Discard draft** remove the draft of that page. **Sign out** removes all drafts of the tab, so first save what you want to keep. Another tab keeps its drafts until you close it or sign out there. So on a shared computer, sign out and close the other tabs.
+
+**Sign out** ends the session of runtime-manager, not the one at your provider. The browser then goes to the login again. When the provider still knows you, you are logged in again at once.
 
 These stay API only: login material pasted in the browser (the UI sends refs only), onboarding with `client-cert` or `exec` auth, ArgoCD credentials, a change of the url of an ArgoCD instance, its delete and its drain, endpoint change, `argocd-auth` changes, import and adopt of addon instances, and namespace edits.
 
