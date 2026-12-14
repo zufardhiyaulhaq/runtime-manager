@@ -33,7 +33,7 @@ import {
 } from '@/lib/instance-merge'
 import { can } from '@/lib/roles'
 import { hasMissing, isMasked, schemaErrors, schemaHints } from '@/lib/schema-validator'
-import { cn } from '@/lib/utils'
+import { AMBER, cn } from '@/lib/utils'
 import { applyValues, diffValues, isMap, mergeValues, same, type Values } from '@/lib/values-diff'
 import { isOlder, newestVersion, sortVersions } from '@/lib/versions'
 import { MutationError, RELOAD } from './cluster-actions'
@@ -463,9 +463,6 @@ function ConflictList({ conflicts, schema }: { conflicts: Conflict[]; schema: un
     </ul>
   )
 }
-
-const AMBER =
-  'rounded-md bg-amber-50 text-sm text-amber-900 ring-1 ring-amber-600/25 ring-inset dark:bg-amber-500/10 dark:text-amber-200'
 
 function Editor({
   cluster,

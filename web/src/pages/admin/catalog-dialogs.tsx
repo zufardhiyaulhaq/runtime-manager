@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toYaml } from '@/components/values-form'
 import { checkYaml, YamlField } from '@/components/yaml-field'
+import { AMBER, cn } from '@/lib/utils'
 import { same, type Values } from '@/lib/values-diff'
 import { MutationError, RELOAD } from '../cluster-actions'
 
@@ -489,6 +490,7 @@ function DeleteRow<T>({
   title,
   description,
   confirmLabel,
+  typeToConfirm,
   query,
   onClose,
   remove,
@@ -496,6 +498,7 @@ function DeleteRow<T>({
   title: string
   description: string
   confirmLabel: string
+  typeToConfirm?: string
   query: ReturnType<typeof useRow<T>>
   onClose: () => void
   remove: (etag: string) => Promise<unknown>
@@ -519,6 +522,7 @@ function DeleteRow<T>({
       title={title}
       description={description}
       confirmLabel={confirmLabel}
+      typeToConfirm={typeToConfirm}
       destructive
       pending={!etag || mutation.isPending}
       onConfirm={() => mutation.mutate()}
@@ -531,6 +535,13 @@ function DeleteRow<T>({
 }
 
 // ---- overlay ----
+
+// overlayEffect says what a write of an overlay does to running addons. The
+// reconciler builds the values of every instance again in its next pass, and
+// ArgoCD prunes what they do not turn on any more.
+function overlayEffect(addon: string, clusters: string, deleted: string) {
+  return `The values of every instance of ${addon} on ${clusters} change within about a minute, with no approval and no preview. Objects that ${deleted} are deleted.`
+}
 
 function OverlayForm({
   addon,
@@ -598,6 +609,13 @@ function OverlayForm({
       onConfirm={() => mutation.mutate()}
     >
       <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto px-0.5">
+        <p role="note" className={cn(AMBER, 'shrink-0 p-3')}>
+          {overlayEffect(
+            addon,
+            edit ? 'a cluster that matches the old or the new selector' : 'a matching cluster',
+            'the new values turn off',
+          )}
+        </p>
         <TextField
           label="Name"
           value={name}
@@ -610,7 +628,7 @@ function OverlayForm({
           value={selector}
           onChange={setSelector}
           placeholder="env=prod"
-          hint="A Kubernetes label selector for the cluster."
+          hint="A Kubernetes label selector for the cluster. Empty matches every cluster."
         />
         <TextField
           label="Priority"
@@ -665,8 +683,9 @@ export function DeleteOverlayDialog({
   return (
     <DeleteRow
       title={`Delete overlay ${overlay}`}
-      description={`This deletes overlay ${overlay} of ${addon}.`}
+      description={`This deletes overlay ${overlay} of ${addon}. ${overlayEffect(addon, 'a matching cluster', 'only this overlay turned on')}`}
       confirmLabel="Delete overlay"
+      typeToConfirm={overlay}
       query={q}
       onClose={onClose}
       remove={(etag) =>

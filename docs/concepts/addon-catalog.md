@@ -43,6 +43,8 @@ Final values are built in this order, later wins:
 
 An **overlay** adds values to every instance of an addon on clusters whose labels match its `selector`, for example `env=prod` or `provider=aws`. Change a cluster's labels and its overlays change with them; a label change never installs or removes an addon.
 
+**A new, changed or deleted overlay changes running addons.** runtime-manager builds the values of every instance on a matching cluster again, normally within about a minute (`reconcile.interval`), and ArgoCD syncs them. There is no Operation, no approval and no preview. Objects that the new values do not turn on any more are deleted, also when the addon has `uninstall_policy: orphan`. An empty `selector` matches every cluster. When the new values do not pass the `values_schema`, the instance stays on its old ones and its `last_error` says why. An [`IMPORTED`](import-and-adopt.md) instance does not change.
+
 The merge follows Helm: maps merge deeply, a list replaces the whole list, and `null` removes a key. Every layer may use Go-template variables: `.Cluster.Name`, `.Cluster.Env`, `.Cluster.Provider`, `.Cluster.Labels.<key>`, `.Instance` and `.Namespace`.
 
 The final values must pass the version's `values_schema`. `POST .../instances/<n>:preview` shows the merged values, the Application and the Secrets it needs, and writes nothing.
