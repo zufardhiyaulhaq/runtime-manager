@@ -18,7 +18,7 @@ A sink name is a DNS label and is used once; `builtin`, `inline` and `api` are r
 |---|---|---|
 | `operation.waiting_approval`, `.running`, `.succeeded`, `.failed`, `.superseded`, `.cancelled` | `operation`, the id | an Operation is created or changes state. A rejected change is `operation.failed` with "rejected by ..." in `message`. |
 | `cluster.onboarded` | `cluster`, the name | an onboarded cluster goes from `ONBOARDING` to `READY` |
-| `cluster.offboarded` | `cluster`, the name | an onboarded cluster becomes `OFFBOARDED` |
+| `cluster.offboarded` | `cluster`, the name | an onboarded cluster becomes `OFFBOARDED`. It can come with no `cluster.onboarded` before it, when the onboarding did not finish. |
 | `cluster.adopted` | `cluster`, the name | an [adopted](clusters.md#adopt-a-cluster-argocd-already-has) cluster goes from `ONBOARDING` to `READY` |
 | `cluster.released` | `cluster`, the name | an adopted cluster becomes `OFFBOARDED` (a [release](clusters.md#release-a-cluster)). It can come with no `cluster.adopted` before it, when the adopt did not finish. |
 | `cluster.inventory_missing` | `cluster`, the name | its inventory no longer lists the cluster |

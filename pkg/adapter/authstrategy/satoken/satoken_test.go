@@ -581,3 +581,16 @@ func TestSATokenConformance(t *testing.T) {
 		},
 	})
 }
+
+func TestLeftovers(t *testing.T) {
+	s := New(Options{}).(adapter.Leftovers)
+	for config, want := range map[string]string{
+		"":                               "ServiceAccount kube-system/argocd-manager, ClusterRoleBinding argocd-manager and a token Secret",
+		`{"namespace":"n","name":"sa1"}`: "ServiceAccount n/sa1, ClusterRoleBinding sa1 and a token Secret",
+		`{"token":"CANARY"}`:             "a ServiceAccount, a ClusterRoleBinding and a token Secret",
+	} {
+		if got := s.Leftovers([]byte(config)); got != want {
+			t.Errorf("%s: %q, want %q", config, got, want)
+		}
+	}
+}

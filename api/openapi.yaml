@@ -354,19 +354,21 @@ paths:
         provider still gives a kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default)
         deletes every Application without cascade, so all objects stay on the cluster. mode=uninstall removes
         each instance with its addon's uninstall_policy, dependents first; the Application of an IMPORTED
-        instance goes without cascade in both modes. Namespaces always stay. The AppProject is deleted only when it has runtime-manager's
+        instance goes without cascade in both modes. When the cluster does not exist any more, use mode=orphan: an
+        uninstall cannot end. mode=orphan also ends the deletes that an uninstall before it left in ArgoCD. Namespaces always stay. The AppProject is deleted only when it has runtime-manager's
         label; a project without it stays, and the final message says so. On an
         OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts
-        a new one when the last one failed. Other states return 409. Applications that no instance owns, or that
+        a new one when the last one failed. An ONBOARDING cluster can be removed too, with no approval: it is the way
+        out of an onboarding or an adopt that cannot be finished. When the onboarding made no ArgoCD record, the
+        call does not use ArgoCD, and the Operation in the answer is SUCCEEDED already. While an onboard call for
+        the cluster runs, the answer is 409. Other states return 409. Applications that no instance owns, or that
         have no runtime-manager label, are never deleted; when the project has the label, the offboard waits
         until they are gone.
         When an approval rule matches a READY cluster, the cluster does not change: the 202 Operation is
         WAITING_APPROVAL, and the offboard starts only when the gate approves it.
         A release does the same steps, but it never reads, changes or deletes an ArgoCD cluster record, and it
         touches nothing that the login uses on the cluster: both belong to the record's owner, and the final
-        message says so. An adopted
-        cluster can also be released while it is ONBOARDING, for an adopt that cannot be finished, for example
-        because its record is gone; this needs no record and no approval. After a release the name can be adopted
+        message says so. The release of an ONBOARDING cluster needs no record in ArgoCD. After a release the name can be adopted
         again. It can be onboarded only after the owner deletes the record in ArgoCD.
       parameters:
         - {$ref: '#/components/parameters/ifMatch'}
@@ -374,8 +376,8 @@ paths:
       responses:
         "202":
           description: >-
-            The offboard Operation. The status is 202 both when the offboard runs and when it waits for
-            approval: read operation.state, RUNNING or WAITING_APPROVAL, to tell them apart.
+            The offboard Operation. The status is 202 when the offboard runs, when it waits for approval, and when
+            it ended in this call: read operation.state, RUNNING, WAITING_APPROVAL or SUCCEEDED, to tell them apart.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Operation'}
@@ -496,7 +498,7 @@ paths:
         With dry_run=true every check runs, nothing is written, and the answer is 200 with the plan.
         404 when ArgoCD has no record with the name. 409 when it has more than one, when the server or the name
         is used by another cluster, when the cluster is onboarded, OFFBOARDING or adopted with other values, when
-        its onboarding is not finished and may have made a record (send the onboard call again), when
+        its onboarding is not finished and may have made a record (send the onboard call again, or DELETE the cluster), when
         the ArgoCD instance is not active, when a project addons-<cluster> exists that runtime-manager did not
         make, or when another call for this cluster is running. 422 for a bad name or label, an unknown ArgoCD
         instance, or no env in the request and in the record's labels. 502 when ArgoCD fails.

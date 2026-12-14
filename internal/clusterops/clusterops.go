@@ -53,6 +53,8 @@ type Service struct {
 	// RowTimeout bounds the writes that end such work (optional; 0 means
 	// clusterlogin.RowTimeout).
 	RowTimeout time.Duration
+	// OperationTimeout is reconcile.operation_timeout, for messages (optional).
+	OperationTimeout time.Duration
 	// Approval decides which offboards and endpoint changes wait for
 	// approval. nil: none waits.
 	Approval *approval.Service

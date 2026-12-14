@@ -274,7 +274,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		case cur.Origin == store.OriginAdopted && cur.State != store.ClusterOffboarded:
 			return fail(http.StatusConflict, "cluster %s is adopted already: its ArgoCD record belongs to someone else, and onboarding does not replace it", req.Name)
 		case cur.ArgoCDInstance != req.ArgoCDInstance && cur.State == store.ClusterOnboarding:
-			return fail(http.StatusConflict, "onboarding of cluster %s on ArgoCD instance %s is not finished: send it again with that instance", req.Name, cur.ArgoCDInstance)
+			return fail(http.StatusConflict, "onboarding of cluster %s on ArgoCD instance %s is not finished: send it again with that instance, or remove it with DELETE /v1/clusters/%s and then onboard it here", req.Name, cur.ArgoCDInstance, req.Name)
 		case cur.ArgoCDInstance != req.ArgoCDInstance && cur.State != store.ClusterOffboarded:
 			return fail(http.StatusConflict, "cluster %s is managed by ArgoCD instance %s", req.Name, cur.ArgoCDInstance)
 		case cur.State == store.ClusterReady && sameSpec(cur, want) && cur.InventorySource == want.InventorySource:

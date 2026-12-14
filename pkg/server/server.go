@@ -199,7 +199,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	invs := &inventory.Service{Store: st, Inventories: inventories, Types: invTypes}
 	cats := &catalog.Syncer{Store: st, Sources: catalogs, Types: catTypes}
 	ob := &onboard.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Instances: inst, Inventory: invs}
-	cops := &clusterops.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Log: log}
+	cops := &clusterops.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Log: log, OperationTimeout: cfg.Reconcile.OperationTimeout}
 	nss := &namespaces.Service{Store: st}
 	// With no rules the policy gates nothing, so every write runs as before.
 	appr := &approval.Service{Store: st, Policy: policy, Gates: gates, Authz: authz,

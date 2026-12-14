@@ -106,7 +106,7 @@ func (t *Tx) DeleteArgoCDInstance(name string, ifMatch int64) error {
 		return err
 	}
 	if used {
-		return fmt.Errorf("%w: ArgoCD instance %s still manages clusters", ErrInUse, name)
+		return fmt.Errorf("%w: ArgoCD instance %s still has clusters that are not OFFBOARDED; remove each one first with DELETE /v1/clusters/{c}, also one whose onboarding or adopt is not finished", ErrInUse, name)
 	}
 	for _, q := range []string{
 		`DELETE FROM namespaces WHERE cluster IN (SELECT name FROM clusters WHERE argocd_instance = $1)`,

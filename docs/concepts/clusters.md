@@ -29,7 +29,9 @@ Onboarding never takes over an ArgoCD record it did not make. ArgoCD may already
 
 The same holds for the AppProject. When ArgoCD already has a project `addons-<cluster>` that runtime-manager did not make, the call answers `409` and nothing is stored. Rename or delete the project, then send the call again. If runtime-manager made the project and someone removed the label, add the label again instead. runtime-manager checks the project a second time before it writes it. When someone made the project during the call, the answer is also `409`. The cluster then stays `ONBOARDING`, and the same call finishes it after the project is gone.
 
-**One API server belongs to one live cluster.** Onboard, adopt and a move of the address answer `409` when another cluster uses the server: `server https://10.0.0.11:6443 is already used by cluster prod-eu-1 of ArgoCD instance main`. This also holds for clusters of 2 ArgoCD instances, because both would use the same ServiceAccount on the cluster. To move a cluster to another ArgoCD instance, [offboard](#offboard) it with `mode=orphan` first, then onboard it there. An `OFFBOARDED` cluster does not hold its server, and neither does a failed onboarding that made no ArgoCD record. If the cluster that the `409` names is `ONBOARDING`, its onboarding failed after it may have made a record. Send its onboard call again to finish it, then offboard it. A `READY` cluster can also hold a server that is not its current one, after a move that was cut. The `409` says so, and the `last_error` of that cluster names the calls that [free the server](#argocd-cluster-records). Every ArgoCD uses `https://kubernetes.default.svc` for the cluster it runs in, so this address is compared only within one ArgoCD instance.
+An onboarding that cannot be finished, for example with the wrong name or the wrong ArgoCD instance, can be [removed](#remove-an-onboarding-that-is-not-finished).
+
+**One API server belongs to one live cluster.** Onboard, adopt and a move of the address answer `409` when another cluster uses the server: `server https://10.0.0.11:6443 is already used by cluster prod-eu-1 of ArgoCD instance main`. This also holds for clusters of 2 ArgoCD instances, because both would use the same ServiceAccount on the cluster. To move a cluster to another ArgoCD instance, [offboard](#offboard) it with `mode=orphan` first, then onboard it there. An `OFFBOARDED` cluster does not hold its server, and neither does a failed onboarding that made no ArgoCD record. If the cluster that the `409` names is `ONBOARDING`, its onboarding runs now, or it failed after it may have made a record. Wait for the call that runs, or [remove that onboarding](#remove-an-onboarding-that-is-not-finished). A `READY` cluster can also hold a server that is not its current one, after a move that was cut. The `409` says so, and the `last_error` of that cluster names the calls that [free the server](#argocd-cluster-records). Every ArgoCD uses `https://kubernetes.default.svc` for the cluster it runs in, so this address is compared only within one ArgoCD instance.
 
 runtime-manager compares the address, not the cluster behind it. So 2 separate runtime-manager installs, or 2 URLs of one API server, can still register a cluster twice. [Rotate and offboard](#the-serviceaccount-on-the-cluster) are safe then when the 2 cluster names are different and each cluster logs in with a token Secret that has its own name in the label `runtime-manager.io/token-cluster`. A cluster from an older build gets such a Secret with its first rotation.
 
@@ -233,7 +235,7 @@ The call is safe to repeat. On a `READY` adopted cluster, a call with the same v
 
 **An adopt that did not finish.** When ArgoCD fails in the middle, the cluster stays `ONBOARDING`. Send the same call again to finish it. If that cannot work any more (for example, the record is gone), [release](#release-a-cluster) the cluster.
 
-A cluster whose onboarding failed, and for which runtime-manager made no ArgoCD record, can also be adopted, from any ArgoCD instance. This is the way out when you register the cluster in ArgoCD yourself after a failed onboarding. When runtime-manager may have made a record, adopt answers `409` and tells you to send the onboard call again.
+A cluster whose onboarding failed, and for which runtime-manager made no ArgoCD record, can also be adopted, from any ArgoCD instance. This is the way out when you register the cluster in ArgoCD yourself after a failed onboarding. When runtime-manager may have made a record, adopt answers `409`. Then send the onboard call again, or [remove the onboarding](#remove-an-onboarding-that-is-not-finished).
 
 **Limits of the record.** The list shows a record as adoptable even when ArgoCD limits it to some projects or to some namespaces. Adopt does not read these limits. An install on such a cluster can then fail in ArgoCD. Check the record first.
 
@@ -307,7 +309,7 @@ The script sends `FALLBACK_ENV` only for a record that has no `env` label, so a 
 
 ## Release a cluster
 
-`DELETE /v1/clusters/<c>` on an adopted cluster is a **release**. It is the same call as an offboard, and it is an Operation of kind `offboard`, but it leaves the ArgoCD side as it is. The `mode` works as in [Offboard](#offboard): `orphan` (the default) keeps every workload running, and `uninstall` uninstalls each addon first. An `IMPORTED` addon is not uninstalled (see [what stays](#offboard)).
+`DELETE /v1/clusters/<c>` on an adopted cluster is a **release**. It is the same call as an offboard, and it is an Operation of kind `offboard`, but it leaves the ArgoCD side as it is. The `mode` works as in [Offboard](#offboard), also when [the cluster does not exist any more](#offboard-a-cluster-that-does-not-exist-any-more): `orphan` (the default) keeps every workload running, and `uninstall` uninstalls each addon first. An `IMPORTED` addon is not uninstalled (see [what stays](#what-stays)).
 
 A release:
 
@@ -319,7 +321,7 @@ What stays: the ArgoCD cluster record, its login, the namespaces, and, in `orpha
 
 An approval rule for `offboard` also holds the release of a `READY` cluster. The audit rows are `release-requested` (a gate holds it), `release-start` and `release`. An onboarded cluster has `offboard-start` and `offboard`.
 
-A release also works while the cluster is `ONBOARDING`. Use it for an adopt that cannot finish. It needs no approval. The event `cluster.released` then comes with no `cluster.adopted` before it. An onboarded cluster that is `ONBOARDING` still answers `409` to `DELETE`.
+A release also works while the cluster is `ONBOARDING`. Use it for an adopt that cannot finish. It needs no approval. The event `cluster.released` then comes with no `cluster.adopted` before it.
 
 ## Offboard
 
@@ -330,7 +332,33 @@ A release also works while the cluster is `ONBOARDING`. Use it for an adopt that
 
 With many addons, `mode=uninstall` takes some minutes. The [delete breaker](#argocd-instances) limits the cascade deletes, so the offboard sends a part of them each minute. Its message is then `deleting <n> Applications, at most <max> each minute`. It does not time out while ArgoCD accepts new deletes.
 
-Then runtime-manager deletes the AppProject and the [ArgoCD cluster records that it made](#argocd-cluster-records), and the ServiceAccount when it can still reach the cluster and [no other login uses it](#the-serviceaccount-on-the-cluster). The name can be onboarded again later. When a project `addons-<cluster>` or a cluster record of someone else was kept, rename or delete it first.
+Then runtime-manager deletes the AppProject and the [ArgoCD cluster records that it made](#argocd-cluster-records), and the ServiceAccount when it can still reach the cluster and [no other login uses it](#the-serviceaccount-on-the-cluster). The last message of the Operation also names each server where runtime-manager made or may have made a record, but ArgoCD showed none: `found no ArgoCD record of <cluster> at <server>`. ArgoCD leaves out of a list what the token may not read, so look in ArgoCD if the record is still there.
+
+The name can be onboarded again later. When a project `addons-<cluster>` or a cluster record of someone else was kept, rename or delete it first.
+
+### Offboard a cluster that does not exist any more
+
+Use `mode=orphan`. With `mode=uninstall`, ArgoCD tries to delete the objects on the cluster. It cannot reach the cluster, so its Applications stay and the Operation waits.
+
+If you started with `mode=uninstall`:
+
+1. Wait until the Operation ends `FAILED`. Nothing cancels it, and a `DELETE` with the other mode answers `409` until then. It fails when ArgoCD works and begins no new delete for `reconcile.operation_timeout` (default `15m`). With many addons this takes longer, because [each minute has a limit](#argocd-instances).
+2. Send `DELETE /v1/clusters/<c>?mode=orphan`. runtime-manager then sends one delete without cascade for each Application that ArgoCD is still deleting. ArgoCD stops its work on the objects and removes the Application.
+
+An Application can still stay when it has another finalizer, for example from a `PostDelete` hook in its chart. The message of the Operation then names it. Remove `metadata.finalizers` from that Application by hand in the cluster of ArgoCD.
+
+### Remove an onboarding that is not finished
+
+`DELETE /v1/clusters/<c>` also works while an onboarded cluster is `ONBOARDING`. It needs no approval. While the onboard call runs, it answers `409`.
+
+| What runtime-manager made in ArgoCD | What happens |
+|---|---|
+| No cluster record | The call itself ends the Operation as `SUCCEEDED`, and the cluster is `OFFBOARDED`. It does not call ArgoCD, so this also works when the `url` of the ArgoCD instance is wrong or ArgoCD is down. The `serviceaccount-token` login may have made a [ServiceAccount](#the-serviceaccount-on-the-cluster) on the cluster. It stays, and the message names it. |
+| A cluster record, or maybe one | A normal offboard. It deletes only the records that runtime-manager made, and the project `addons-<cluster>` only when it has runtime-manager's label. Then it cleans up the cluster, when it can. |
+
+After that, the name and the server are free. You can onboard the cluster on another ArgoCD instance, and you can delete the ArgoCD instance. The event `cluster.offboarded` comes with no `cluster.onboarded` before it.
+
+### What stays
 
 What stays after an offboard or a release, in both modes:
 

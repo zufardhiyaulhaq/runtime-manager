@@ -463,3 +463,39 @@ func TestPacedOffboardAfterALeaderChange(t *testing.T) {
 		t.Errorf("offboard = %s %q, tripped %v", got.State, got.Message, e.tripped())
 	}
 }
+
+// In orphan mode, an Application that ArgoCD is still deleting gets one delete
+// without cascade in each Operation, also when something else keeps it. The
+// message then says what to do.
+func TestOrphanSendsOneDeleteForEachHangingApplication(t *testing.T) {
+	e := newEnv(t, config.Reconcile{Interval: time.Minute, OperationTimeout: 5 * time.Minute})
+	advance := e.clock()
+	m := reconcile.New(e.deps)
+	e.manyAddons(m, "c1", "p", 2)
+	e.argo.SlowCascadeDelete()
+	e.argo.KeepFinalizer()
+	op := e.offboarding("c1", "uninstall")
+	e.spend(m, advance, 10*time.Minute)
+	if got := e.op(op.ID); got.State != store.OpFailed || !strings.HasSuffix(got.Message, "; if the cluster does not exist any more, send DELETE /v1/clusters/c1?mode=orphan") {
+		t.Fatalf("uninstall = %s %q", got.State, got.Message)
+	}
+	for range 2 {
+		n := len(e.argo.Deletes())
+		op = e.offboarding("c1", "orphan")
+		e.spend(m, advance, 10*time.Minute)
+		sent := e.argo.Deletes()[n:]
+		if len(sent) != 2 || sent[0].Cascade || sent[1].Cascade || sent[0].Name == sent[1].Name {
+			t.Errorf("deletes = %+v, want one without cascade for each", sent)
+		}
+		if got := e.op(op.ID); got.State != store.OpFailed || !strings.Contains(got.Message, "remove the finalizers (metadata.finalizers) of these Applications") || strings.Contains(got.Message, "mode=orphan") {
+			t.Errorf("orphan = %s %q", got.State, got.Message)
+		}
+	}
+	e.argo.FinishDeletes()
+	op = e.offboarding("c1", "orphan")
+	e.pass(m)
+	e.pass(m)
+	if got := e.op(op.ID); got.State != store.OpSucceeded {
+		t.Errorf("orphan = %s %q, want SUCCEEDED", got.State, got.Message)
+	}
+}

@@ -136,7 +136,7 @@ func refuseLive(cur store.Cluster, req Request) error {
 	case cur.State == store.ClusterOffboarding:
 		return fail(http.StatusConflict, "cluster %s (%s) is OFFBOARDING; adopt it when it is OFFBOARDED", cur.Name, cur.Origin)
 	case cur.Origin == store.OriginOnboarded && cur.State == store.ClusterOnboarding:
-		return fail(http.StatusConflict, "onboarding of cluster %s on ArgoCD instance %s is not finished, and runtime-manager may have made an ArgoCD record for it: send the onboard call (POST /v1/clusters) again", cur.Name, cur.ArgoCDInstance)
+		return fail(http.StatusConflict, "onboarding of cluster %s on ArgoCD instance %s is not finished, and runtime-manager may have made an ArgoCD record for it: send the onboard call (POST /v1/clusters) again, or remove the onboarding with DELETE /v1/clusters/%s", cur.Name, cur.ArgoCDInstance, cur.Name)
 	case cur.Origin == store.OriginOnboarded:
 		return fail(http.StatusConflict, "cluster %s is onboarded: runtime-manager made its ArgoCD record, so there is nothing to adopt", cur.Name)
 	case cur.ArgoCDInstance != req.ArgoCDInstance && cur.State == store.ClusterOnboarding:

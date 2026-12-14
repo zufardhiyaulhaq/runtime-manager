@@ -44,6 +44,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -2220,6 +2221,79 @@ func TestE2E(t *testing.T) {
 		d, err := k2.AppsV1().Deployments("podinfo").Get(bg, "podinfo", metav1.GetOptions{})
 		if err != nil || d.DeletionTimestamp != nil {
 			t.Fatalf("podinfo Deployment on %s after the orphan offboard: %v err %v", t2, d, err)
+		}
+	})
+	ok = ok && t.Run("TestE2EOffboardOrphanOfHangingApplication", func(t *testing.T) {
+		use(t)
+		// An uninstall on a cluster that is gone leaves Applications whose
+		// cascade delete never ends. Here a finalizer of this test on one
+		// Deployment has the same effect, in seconds and without a pause of the
+		// node: an uninstall-mode offboard would need the whole
+		// operation_timeout (5 minutes) to fail first. Only an offboard with
+		// mode=orphan ends then. It relies on real ArgoCD: a delete with
+		// cascade=false takes the cascade finalizer off an Application that is
+		// being deleted.
+		const hold = "runtime-manager.io/e2e-hold"
+		app := t2 + "-podinfo"
+		patch := func(body string) error {
+			_, err := k2.AppsV1().Deployments("podinfo").Patch(bg, "podinfo", types.StrategicMergePatchType, []byte(body), metav1.PatchOptions{})
+			return err
+		}
+		m, _ := c.must(201, "POST", "/v1/clusters", t2Spec(t2))
+		auto, _ := m["auto_installs"].([]any)
+		if len(auto) != 1 {
+			t.Fatalf("auto_installs = %v, want podinfo only", auto)
+		}
+		ai, _ := auto[0].(map[string]any)
+		id, _ := ai["operation_id"].(string)
+		c.succeeds(id, 6*time.Minute, "install of podinfo")
+		c.waitForArgoCD(ad, t2)
+
+		// Nothing may stay behind when this fails: the Deployment could never
+		// go, and neither could the Application.
+		t.Cleanup(func() {
+			if err := patch(`{"metadata":{"$deleteFromPrimitiveList/finalizers":["` + hold + `"]}}`); err != nil && !apierrors.IsNotFound(err) {
+				t.Errorf("take the finalizer off the Deployment: %v", err)
+			}
+			if t.Failed() {
+				ad.do("DELETE", "/api/v1/applications/"+app+"?cascade=false")
+			}
+		})
+		if err := patch(`{"metadata":{"finalizers":["` + hold + `"]}}`); err != nil {
+			t.Fatal(err)
+		}
+		if code, raw := ad.do("DELETE", "/api/v1/applications/"+app+"?cascade=true"); code != 200 {
+			t.Fatalf("delete %s with cascade = %d: %s", app, code, raw)
+		}
+		deleting := func() bool {
+			a := ad.app(app)
+			if a == nil {
+				t.Fatalf("%s is gone, but its Deployment cannot go: the delete did not hang", app)
+			}
+			md, _ := a["metadata"].(map[string]any)
+			return md["deletionTimestamp"] != nil
+		}
+		waitFor(t, 2*time.Minute, "the cascade delete of the Deployment", func() bool {
+			d, err := k2.AppsV1().Deployments("podinfo").Get(bg, "podinfo", metav1.GetOptions{})
+			return err == nil && d.DeletionTimestamp != nil && deleting()
+		})
+		time.Sleep(10 * time.Second)
+		if !deleting() {
+			t.Fatalf("%s is not being deleted any more", app)
+		}
+
+		m, _ = c.must(202, "DELETE", clusterPath(t2)+"?mode=orphan", nil, "If-Match", c.etag(clusterPath(t2)))
+		op := c.succeeds(opID(m), 3*time.Minute, "offboard orphan with a hanging Application")
+		t.Logf("offboard: %v", op["message"])
+		if ad.app(app) != nil {
+			t.Fatalf("%s is still in ArgoCD", app)
+		}
+		ad.wantServers(t2)
+		if cl, _ := c.must(200, "GET", clusterPath(t2), nil); cl["state"] != "OFFBOARDED" {
+			t.Fatalf("cluster = %v", cl)
+		}
+		if d, err := k2.AppsV1().Deployments("podinfo").Get(bg, "podinfo", metav1.GetOptions{}); err != nil || !slices.Contains(d.Finalizers, hold) {
+			t.Fatalf("the Deployment did not hold the delete to the end: %v", err)
 		}
 	})
 	// M4a: the inventory and the http access provider onboard the 2 targets

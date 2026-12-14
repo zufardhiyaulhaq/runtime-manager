@@ -88,12 +88,12 @@ Use this for a new DNS name, a new ingress, or a change from `http` to `https`.
 
 If the url was a mistake, send the `PATCH` again with the old url, and then the token.
 
-**An onboarding that is not finished.** A new url can be another ArgoCD, so runtime-manager forgets which records it made for a cluster that is `ONBOARDING`. After a plain rename, the record is still there. The next onboard call then answers `409` and names `:adopt`. You have 2 ways to go on:
+**An onboarding that is not finished.** A new url can be another ArgoCD, so runtime-manager forgets which records it made for a cluster that is `ONBOARDING`, also while it [removes such a cluster](../concepts/clusters.md#remove-an-onboarding-that-is-not-finished). After a plain rename, the record is still there. The next onboard call then answers `409` and names `:adopt`. You have 2 ways to go on:
 
 - [Adopt the cluster](../concepts/clusters.md#adopt-a-cluster-argocd-already-has). Its record and login then stay as they are, and runtime-manager does not rotate the token.
 - Delete the record in ArgoCD, and send the onboard call again.
 
-When the old url was the wrong ArgoCD, the record of such an onboarding stays there. Delete it there by hand.
+When the old url was the wrong ArgoCD, the record of such an onboarding stays there, and maybe its project `addons-<cluster>`. Delete them there by hand.
 
 ### A new ArgoCD installation
 

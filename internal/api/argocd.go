@@ -140,8 +140,9 @@ func (s *Server) updateArgoCDInstance(w http.ResponseWriter, r *http.Request) {
 		}
 		if moved {
 			// Their records can be in another ArgoCD. An onboarding that runs now
-			// cannot write its list again: see clusterlogin.MineOfOnboarding. The
-			// lists of other clusters stay: sameArgoCD checks that these are here.
+			// cannot write its list again: see clusterlogin.MineOfOnboarding, and
+			// neither can its offboard. The lists of other clusters stay: sameArgoCD
+			// checks that these are here.
 			if err := tx.ForgetOnboardingRecords(i.Name); err != nil {
 				return err
 			}
@@ -313,7 +314,9 @@ func (s *Server) sameArgoCD(w http.ResponseWriter, r *http.Request, c *argocd.Cl
 		return false
 	}
 	live = slices.DeleteFunc(live, func(cl store.Cluster) bool {
-		return cl.State != store.ClusterReady && cl.State != store.ClusterOffboarding
+		// One whose onboarding never finished proves nothing, as while it is
+		// ONBOARDING: it may have no record, or one in a wrong ArgoCD.
+		return cl.State != store.ClusterReady && (cl.State != store.ClusterOffboarding || cl.Unfinished)
 	})
 	if len(live) == 0 {
 		return true

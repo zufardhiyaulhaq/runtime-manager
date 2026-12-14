@@ -80,7 +80,8 @@ func TestMigrate0007FillsRecordServers(t *testing.T) {
 		other := []string{"https://10.0.0.2:6443"}
 		add("onboarded", state, ep, other, other)
 	}
-	const rest = `SELECT string_agg((to_jsonb(c) - 'record_servers')::text, ' ' ORDER BY name) FROM clusters c`
+	// unfinished is from a later migration.
+	const rest = `SELECT string_agg((to_jsonb(c) - 'record_servers' - 'unfinished')::text, ' ' ORDER BY name) FROM clusters c`
 	var before, after string
 	if err := s.Pool().QueryRow(ctx, rest).Scan(&before); err != nil {
 		t.Fatal(err)
@@ -106,7 +107,9 @@ func TestRecordServersAfterReady(t *testing.T) {
 	s := storetest.New(t)
 	upsertOrigin(t, s, "c1", "", store.ClusterOnboarding)
 	set := func(servers ...string) error { return s.SetRecordServers(ctx, "c1", servers) }
-	forget := func(servers ...string) error { return s.SetRecordServersOffboarding(ctx, "c1", servers) }
+	forget := func(servers ...string) error {
+		return s.InTx(ctx, func(tx *store.Tx) error { return tx.SetRecordServersOffboarding("c1", servers) })
+	}
 	if err := set("https://10.0.0.1:6443"); err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +134,39 @@ func TestRecordServersAfterReady(t *testing.T) {
 	upsertOrigin(t, s, "c1", "adopted", store.ClusterOffboarding)
 	if err := forget("https://10.0.0.1:6443"); err == nil {
 		t.Error("an adopted cluster got a list from its release")
+	}
+}
+
+// A new url of the ArgoCD instance empties the list of an onboarding that never
+// became READY, also while it is offboarded. The list of every other cluster stays.
+func TestForgetOnboardingRecords(t *testing.T) {
+	t.Parallel()
+	const server = "https://10.0.0.1:6443"
+	for name, tc := range map[string]struct {
+		states []string // the states it goes through after ONBOARDING
+		kept   bool
+	}{
+		"onboarding":               {nil, false},
+		"offboard of it":           {[]string{store.ClusterOffboarding}, false},
+		"ready":                    {[]string{store.ClusterReady}, true},
+		"offboard of a ready one":  {[]string{store.ClusterReady, store.ClusterOffboarding}, true},
+		"the next life of the row": {[]string{store.ClusterOffboarding, store.ClusterOffboarded, store.ClusterOnboarding, store.ClusterReady, store.ClusterOffboarding}, true},
+	} {
+		s := storetest.New(t)
+		upsertOrigin(t, s, "c1", "", store.ClusterOnboarding)
+		for _, state := range tc.states {
+			if state == store.ClusterOnboarding {
+				upsertOrigin(t, s, "c1", "", state)
+				continue
+			}
+			mustTx(t, s, func(tx *store.Tx) error { _, err := tx.SetClusterState("c1", state); return err })
+		}
+		storetest.Exec(t, s, `UPDATE clusters SET record_servers = $1`, []string{server})
+		c, _ := s.GetCluster(ctx, "c1")
+		mustTx(t, s, func(tx *store.Tx) error { return tx.ForgetOnboardingRecords(c.ArgoCDInstance) })
+		if c, _ = s.GetCluster(ctx, "c1"); (len(c.RecordServers) == 1) != tc.kept {
+			t.Errorf("%s: record_servers = %v, want it kept: %v", name, c.RecordServers, tc.kept)
+		}
 	}
 }
 

@@ -120,7 +120,7 @@ export default function Cluster() {
                 Rotate token
               </Button>
             )}
-            {isAdmin && !offboarded && (adopted || !onboarding) && (
+            {isAdmin && !offboarded && (
               <Button
                 variant="destructive"
                 disabled={noRv}
@@ -163,6 +163,12 @@ export default function Cluster() {
           <p>
             The adopt of this cluster is not finished. If it stays like this, send the same adopt
             call again, or release the cluster and adopt it again.
+          </p>
+        )}
+        {!adopted && onboarding && (
+          <p>
+            The onboarding of this cluster is not finished. If it stays like this, send the same
+            onboard call again, or offboard the cluster to free its name.
           </p>
         )}
         {cluster.last_error?.startsWith(NOTE) ? (

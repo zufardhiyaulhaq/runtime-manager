@@ -164,8 +164,9 @@ func TestServerUsedText(t *testing.T) {
 	const used, other = "server " + srv + " is already used by cluster c1 of ArgoCD instance a1", "https://10.0.0.2:6443"
 	for name, tc := range map[string]struct{ state, server, want string }{
 		"current":                {store.ClusterReady, srv, used},
+		"current, not finished":  {store.ClusterOnboarding, srv, used + "; c1 is still ONBOARDING: if you do not need it, remove it with DELETE /v1/clusters/c1"},
 		"reserved":               {store.ClusterReady, other, used + "; it is not the current server of c1, but it stays reserved for it: the last_error of c1 says why, and how to free it"},
-		"unfinished onboarding":  {store.ClusterOnboarding, other, used + "; its onboarding did not finish, and it can have an ArgoCD record there: send the onboard call of c1 again, and the server is free when that call works"},
+		"unfinished onboarding":  {store.ClusterOnboarding, other, used + "; its onboarding did not finish, and it can have an ArgoCD record there: send the onboard call of c1 again, or remove the cluster with DELETE /v1/clusters/c1; the server is free when one of them is done"},
 		"offboarding":            {store.ClusterOffboarding, other, used + "; c1 is being offboarded: the server is free when that ends"},
 		"a move that runs there": {"move", other, used + "; an endpoint change of c1 to this server runs now"},
 	} {

@@ -100,6 +100,14 @@ type Cleaner interface {
 	Cleanup(ctx context.Context, in LoginInput) error
 }
 
+// Leftovers is an optional part of a ClusterAuthStrategy that is a Cleaner.
+// Leftovers names what a login with this auth config may have made on the cluster,
+// for the message of an offboard that does not go to the cluster: "ServiceAccount
+// a/b and a token Secret", for example. The text must not hold a secret.
+type Leftovers interface {
+	Leftovers(config json.RawMessage) string
+}
+
 // ConfigValidator is an optional part of a ClusterAuthStrategy.
 // ValidateConfig checks an auth config before the core stores it, at
 // onboarding and at PUT argocd-auth. It must refuse fields it does not know

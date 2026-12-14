@@ -21,8 +21,8 @@ const InClusterServer = "https://kubernetes.default.svc"
 // makes on it. Callers map it to 409.
 type ServerUsedError struct {
 	Server, Cluster, ArgoCDInstance string
-	// why says why the cluster has the server when it is not its current one, and
-	// what ends that. It is empty for the current one.
+	// why says why the cluster has the server, and what ends that. It is empty for
+	// the current server of a cluster that is not ONBOARDING.
 	why string
 }
 
@@ -60,11 +60,14 @@ func (u ServerUse) usedError(uses []ServerUse) *ServerUsedError {
 		})
 	}
 	switch {
+	case has(useCurrent) && u.State == ClusterOnboarding:
+		// An onboarding or an adopt, which can also run now: the DELETE is then 409.
+		e.why = fmt.Sprintf("; %s is still ONBOARDING: if you do not need it, remove it with DELETE /v1/clusters/%s", u.Cluster, u.Cluster)
 	case has(useCurrent):
 	case has(useMove):
 		e.why = fmt.Sprintf("; an endpoint change of %s to this server runs now", u.Cluster)
 	case u.State == ClusterOnboarding:
-		e.why = fmt.Sprintf("; its onboarding did not finish, and it can have an ArgoCD record there: send the onboard call of %s again, and the server is free when that call works", u.Cluster)
+		e.why = fmt.Sprintf("; its onboarding did not finish, and it can have an ArgoCD record there: send the onboard call of %s again, or remove the cluster with DELETE /v1/clusters/%s; the server is free when one of them is done", u.Cluster, u.Cluster)
 	case u.State == ClusterOffboarding:
 		e.why = fmt.Sprintf("; %s is being offboarded: the server is free when that ends", u.Cluster)
 	default:

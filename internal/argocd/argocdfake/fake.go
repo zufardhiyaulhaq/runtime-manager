@@ -73,6 +73,9 @@ type Server struct {
 	// slowDelete makes a cascade delete keep the application with a
 	// deletionTimestamp, like ArgoCD while its finalizer runs.
 	slowDelete bool
+	// keepFinalizer makes a delete without cascade keep an application that is
+	// being deleted: another finalizer than the cascade one holds it.
+	keepFinalizer bool
 }
 
 // hold is a held cluster create: in is closed when it arrived, out releases
@@ -503,6 +506,14 @@ func (s *Server) SlowCascadeDelete() {
 	s.slowDelete = true
 }
 
+// KeepFinalizer makes a delete without cascade keep an application that is being
+// deleted, as ArgoCD does when a PostDelete hook has its own finalizer on it.
+func (s *Server) KeepFinalizer() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keepFinalizer = true
+}
+
 // FinishDeletes removes every application that has a deletionTimestamp, as
 // ArgoCD does when the finalizer is done. It returns their names.
 func (s *Server) FinishDeletes() []string {
@@ -897,6 +908,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			cascade := r.URL.Query().Get("cascade") != "false"
 			s.deletes = append(s.deletes, Delete{Name: name, Cascade: cascade})
+			if !cascade && a.Metadata.DeletionTimestamp != nil {
+				// Like ArgoCD: a delete without cascade first takes the cascade
+				// finalizer away. Kubernetes then removes the application at
+				// once, so the delete that follows does not find it.
+				if s.keepFinalizer {
+					writeJSON(w, 200, map[string]any{})
+					return
+				}
+				delete(s.apps, name)
+				notFound(w, "application")
+				return
+			}
 			if s.slowDelete && cascade {
 				if a.Metadata.DeletionTimestamp == nil {
 					now := time.Now().UTC().Truncate(time.Second)

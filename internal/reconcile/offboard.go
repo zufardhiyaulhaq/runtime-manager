@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
@@ -28,11 +27,13 @@ import (
 //  1. delete the instance Applications (orphan: all at once, without cascade;
 //     uninstall: dependents first, each with its addon's uninstall_policy,
 //     and an IMPORTED one without cascade);
-//     an Application that ArgoCD is still deleting gets no second delete;
-//  2. delete <cluster>-namespaces without cascade;
+//     in uninstall mode an Application that ArgoCD is still deleting gets no
+//     second delete, and in orphan mode it gets one without cascade: that ends a
+//     cascade delete that hangs, because the cluster is gone for example;
+//  2. delete <cluster>-namespaces without cascade, in the same way;
 //  3. delete the AppProject, then the cluster records that runtime-manager made,
 //     by server; one of someone else with our name stays, and the last message
-//     names it;
+//     names it, and also each server where ArgoCD showed no record of ours;
 //  4. remove what the auth strategy made on the cluster, if a kubeconfig exists;
 //  5. in one transaction: instances DISABLED, cluster OFFBOARDED, its orphan
 //     rows removed, Operation SUCCEEDED, audit row.
@@ -77,8 +78,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		return m.offboardStopped(ctx, op, "listing the Applications", err)
 	}
 	live := map[string]bool{}
-	// deleting holds the Applications that ArgoCD is still deleting: they
-	// get no second delete.
+	// deleting holds the Applications that ArgoCD is still deleting.
 	deleting := map[string]bool{}
 	var unlabelled []string // in a project of ours
 	for _, a := range apps {
@@ -146,8 +146,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		case sent.paced:
 			msg = fmt.Sprintf("deleting %d Applications, at most %d each minute", len(present), m.d.Config.MaxCascadeDeletesPerMinute)
 		case sent.all == 0 && len(wait) > 0:
-			sort.Strings(wait)
-			msg = "waiting for ArgoCD to finish deleting " + strings.Join(wait, ", ")
+			msg = waitForDelete(wait, uninstall)
 		case sent.all == 0 && err == nil && len(unlabelledInst) > 0:
 			msg = strayMsg
 		case sent.all == 0 && err == nil:
@@ -168,8 +167,8 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	}
 
 	// Step 2. The namespace objects carry Delete=false, so they stay either way.
-	if deleting[nsApp] {
-		return m.progress(ctx, op, "waiting for ArgoCD to finish deleting "+nsApp, "")
+	if deleting[nsApp] && (uninstall || m.deleteSent(cl.Name, op.ID, nsApp)) {
+		return m.progress(ctx, op, waitForDelete([]string{nsApp}, uninstall), "")
 	}
 	if live[nsApp] {
 		err := m.deleteApp(ctx, c, inst.Name, source{cl.Name, true}, nsApp, inst.Namespace, project, false)
@@ -197,7 +196,7 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	if adopted {
 		final = "released; the ArgoCD cluster record and its login were left as they were" + kept
 	} else {
-		others, err := m.deleteRecords(ctx, c, cl.Name)
+		others, missing, err := m.deleteRecords(ctx, c, cl.Name, op.ID)
 		if err != nil {
 			return m.offboardStopped(ctx, op, "deleting the ArgoCD cluster record", err)
 		}
@@ -205,6 +204,9 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 		// Step 4.
 		if len(others) > 0 {
 			kept += fmt.Sprintf("; kept the ArgoCD record(s) named %s at %s: not made by runtime-manager", cl.Name, clusterlogin.ShownServers(others))
+		}
+		for _, server := range missing {
+			kept += fmt.Sprintf("; found no ArgoCD record of %s at %s: check it, the ArgoCD token may not be allowed to read clusters", cl.Name, validate.ShownURL(server))
 		}
 		final = "offboarded" + kept
 		if why := m.cleanup(ctx, cl); why != "" {
@@ -215,33 +217,20 @@ func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.A
 	// Step 5.
 	m.forgetDeletes(cl.Name)
 	return m.d.Store.InTx(ctx, func(tx *store.Tx) error {
-		cur, err := tx.GetClusterForUpdate(cl.Name)
-		if err != nil {
-			return err
-		}
-		if cur.State != store.ClusterOffboarding {
-			return nil
-		}
-		if err := tx.FinishClusterInstances(cl.Name); err != nil {
-			return err
-		}
-		out, err := tx.SetClusterState(cl.Name, store.ClusterOffboarded)
-		if err != nil {
-			return err
-		}
-		// An OFFBOARDED cluster is never scanned again, so its orphan rows go now.
-		if err := tx.DeleteClusterOrphans(cl.Name); err != nil {
-			return err
-		}
-		// Every running offboard of the cluster: a DELETE may have started
-		// a new one after this one timed out.
-		if err := tx.FinishClusterOperations(cl.Name, approval.KindOffboard, store.OpSucceeded, final); err != nil {
-			return err
-		}
-		// The audit row holds the cluster as the API shows it: no auth
-		// config, no access config, no login material.
-		return tx.Audit(store.AuditEntry{Actor: op.Actor, Action: clusterops.Removal(cur), ObjectKind: "cluster", ObjectKey: cl.Name, Before: cur, After: out})
+		return clusterops.FinishOffboard(tx, op.Actor, cl.Name, final)
 	})
+}
+
+// waitForDelete is the message while ArgoCD deletes apps. In orphan mode each of
+// them got a delete without cascade already, so something else than the cascade
+// holds it, for example the finalizer of a PostDelete hook.
+func waitForDelete(apps []string, uninstall bool) string {
+	sort.Strings(apps)
+	msg := "waiting for ArgoCD to finish deleting " + strings.Join(apps, ", ")
+	if !uninstall {
+		msg += "; if this does not end, remove the finalizers (metadata.finalizers) of these Applications by hand in the cluster of ArgoCD"
+	}
+	return msg
 }
 
 // offboardStopped shows on op that ArgoCD failed on a step about the cluster as a
@@ -257,10 +246,31 @@ func (m *Manager) offboardStopped(ctx context.Context, op *store.Operation, step
 	return err
 }
 
-// offboardDeletes are the Applications that one offboard began to delete.
+// offboardDeletes is what one offboard did so far. It is in memory only: after a
+// leader change, an Application can get one more delete, and a record that the last
+// leader deleted can be reported as not found when its pass ended too early.
 type offboardDeletes struct {
-	op   string
-	apps map[string]bool
+	op      string
+	apps    map[string]bool // the Applications that it began to delete
+	records map[string]bool // the servers where ArgoCD showed a record of ours
+}
+
+// offboardState returns what the offboard op of cluster did so far. The caller
+// holds deletedMu.
+func (m *Manager) offboardState(cluster, op string) offboardDeletes {
+	d := m.deleted[cluster]
+	if d.op != op {
+		d = offboardDeletes{op, map[string]bool{}, map[string]bool{}}
+		m.deleted[cluster] = d
+	}
+	return d
+}
+
+// deleteSent reports whether firstDelete knows app in the offboard op.
+func (m *Manager) deleteSent(cluster, op, app string) bool {
+	m.deletedMu.Lock()
+	defer m.deletedMu.Unlock()
+	return m.offboardState(cluster, op).apps[app]
 }
 
 // firstDelete remembers a delete that ArgoCD accepted, and reports if it is the
@@ -269,17 +279,32 @@ type offboardDeletes struct {
 func (m *Manager) firstDelete(cluster, op, app string) bool {
 	m.deletedMu.Lock()
 	defer m.deletedMu.Unlock()
-	d := m.deleted[cluster]
-	if d.op != op {
-		d = offboardDeletes{op, map[string]bool{}}
-		m.deleted[cluster] = d
-	}
+	d := m.offboardState(cluster, op)
 	first := !d.apps[app]
 	d.apps[app] = true
 	return first
 }
 
-// forgetDeletes forgets what firstDelete remembers about a cluster.
+// recordSeen remembers that ArgoCD showed a record of ours at server.
+func (m *Manager) recordSeen(cluster, op, server string) {
+	m.deletedMu.Lock()
+	defer m.deletedMu.Unlock()
+	m.offboardState(cluster, op).records[server] = true
+}
+
+// neverSeen returns the servers at which recordSeen saw no record in the offboard op.
+func (m *Manager) neverSeen(cluster, op string, servers []string) (out []string) {
+	m.deletedMu.Lock()
+	defer m.deletedMu.Unlock()
+	for _, s := range servers {
+		if !m.offboardState(cluster, op).records[s] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// forgetDeletes forgets what offboardState holds about a cluster.
 func (m *Manager) forgetDeletes(cluster string) {
 	m.deletedMu.Lock()
 	defer m.deletedMu.Unlock()
@@ -301,7 +326,8 @@ type deletesSent struct {
 // An instance in unlabelled counts as such a dependent, and gets no delete: its
 // Application has no label of ours.
 // In orphan mode every Application goes at once, without cascade. An
-// Application in deleting (ArgoCD is still deleting it) gets no delete. It
+// Application in deleting (ArgoCD is still deleting it) gets no delete, but in
+// orphan mode it gets one for each Operation, see offboard. It
 // tries every other delete and returns what it sent, and the first error that is not
 // about the breaker. Non-cascade deletes still go while the breaker is tripped, or
 // while a cascade delete waits for a slot.
@@ -323,7 +349,8 @@ func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter
 	}
 	var first error
 	for _, i := range present {
-		if deleting[cl.Name+"-"+i.Instance] {
+		name := cl.Name + "-" + i.Instance
+		if deleting[name] && (uninstall || m.deleteSent(cl.Name, op.ID, name)) {
 			continue
 		}
 		cascade := false
@@ -333,7 +360,6 @@ func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter
 			}
 			cascade = addons[i.Addon].UninstallPolicy == "cascade" && i.ManagementMode == "MANAGED"
 		}
-		name := cl.Name + "-" + i.Instance
 		err := m.deleteApp(ctx, c, inst.Name, source{cl.Name, true}, name, inst.Namespace, project, cascade)
 		switch {
 		case errors.Is(err, ErrBreakerTripped):
@@ -344,6 +370,8 @@ func (m *Manager) deleteApps(ctx context.Context, c *argocd.Client, inst adapter
 			continue
 		}
 		sent.all++
+		// "Not found" is no error below: for one that is being deleted, ArgoCD
+		// takes the cascade finalizer away first, and then finds nothing to delete.
 		if err == nil && m.firstDelete(cl.Name, op.ID, name) {
 			sent.first = true
 		}
@@ -379,7 +407,8 @@ func dependentPresent(i store.Instance, present []store.Instance, addons map[str
 // deleteRecords deletes the ArgoCD cluster records named name that
 // runtime-manager made, by server. It reads the cluster again: record_servers
 // says which ones these are, and an adopted cluster is refused. kept are the
-// servers of the other records with that name: they are not ours.
+// servers of the other records with that name: they are not ours. missing are the
+// servers in record_servers at which no list showed a record in the offboard op.
 // clusterlogin.DeleteRecord decides "gone" by listing the server again, never
 // from the delete's status. No record of ours in the list means done.
 //
@@ -390,17 +419,21 @@ func dependentPresent(i store.Instance, present []store.Instance, addons map[str
 // offboard starts under the same lock. So the last push ended before the
 // cluster became OFFBOARDING, and it never becomes READY again from there. A push
 // that lost the lock cannot add a server: its save refuses an OFFBOARDING row.
-func (m *Manager) deleteRecords(ctx context.Context, c *argocd.Client, name string) (kept []string, err error) {
+//
+// A change of the url of the ArgoCD empties the list of an unfinished onboarding.
+// So the save refuses, with the error of CheckURL, once c talks to the old address:
+// the list would come back, and count as proof in the new ArgoCD.
+func (m *Manager) deleteRecords(ctx context.Context, c *argocd.Client, name, op string) (kept, missing []string, err error) {
 	cl, err := m.d.Store.GetCluster(ctx, name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := clusterlogin.CheckOwner(cl); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	recs, err := named(ctx, c, name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	kept = clusterlogin.Foreign(recs, name, cl.RecordServers)
 	left := slices.Clone(cl.RecordServers)
@@ -408,15 +441,22 @@ func (m *Manager) deleteRecords(ctx context.Context, c *argocd.Client, name stri
 		if slices.Contains(kept, rec.Server) {
 			continue
 		}
+		m.recordSeen(name, op, clusterlogin.TrimServer(rec.Server))
 		if err := clusterlogin.DeleteRecord(ctx, c, rec.Server); err != nil {
-			return nil, fmt.Errorf("delete the record at %s: %w", validate.ShownURL(rec.Server), err)
+			return nil, nil, fmt.Errorf("delete the record at %s: %w", validate.ShownURL(rec.Server), err)
 		}
 		left = slices.DeleteFunc(left, func(s string) bool { return s == clusterlogin.TrimServer(rec.Server) })
-		if err := m.d.Store.SetRecordServersOffboarding(ctx, name, left); err != nil {
-			return nil, err
+		err := m.d.Store.InTx(ctx, func(tx *store.Tx) error {
+			if _, err := clusterlogin.CheckURL(tx, c); err != nil {
+				return err
+			}
+			return tx.SetRecordServersOffboarding(name, left)
+		})
+		if err != nil {
+			return nil, nil, err
 		}
 	}
-	return kept, nil
+	return kept, m.neverSeen(name, op, left), nil
 }
 
 // named lists the cluster records with this name. It checks the names

@@ -135,8 +135,8 @@ type Manager struct {
 	stopMu    sync.Mutex
 	stoppedAt map[string]stop
 
-	// deletedMu guards deleted: what the running offboard of each cluster began
-	// to delete, kept in leader memory (see firstDelete).
+	// deletedMu guards deleted: what the running offboard of each cluster did so
+	// far, kept in leader memory (see offboardDeletes).
 	deletedMu sync.Mutex
 	deleted   map[string]offboardDeletes
 }

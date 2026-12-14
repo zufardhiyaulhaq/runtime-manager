@@ -440,12 +440,32 @@ describe('An adopted cluster', () => {
 })
 
 describe('An onboarded cluster that is ONBOARDING', () => {
-  it('has no Offboard, Release or adopt text', async () => {
-    show(['admin'], { cluster: { ...cluster, origin: 'onboarded', state: 'ONBOARDING' } })
-    expect(await screen.findByText('Onboarding')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Offboard' })).not.toBeInTheDocument()
+  const onboarding = { ...cluster, origin: 'onboarded', state: 'ONBOARDING' }
+
+  it('can be offboarded, and says so', async () => {
+    show(['admin'], { cluster: onboarding })
+    server.use(
+      http.delete('/v1/clusters/c1', () =>
+        HttpResponse.json({ id: 'op-off', state: 'SUCCEEDED', kind: 'offboard' }, { status: 202 }),
+      ),
+    )
+    const user = userEvent.setup()
+    expect(
+      await screen.findByText(/The onboarding of this cluster is not finished/),
+    ).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Release' })).not.toBeInTheDocument()
     expect(screen.queryByText(/adopt/i)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Offboard' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Offboard cluster' })
+    await user.type(within(dialog).getByLabelText(/to confirm/), 'c1')
+    await user.click(within(dialog).getByRole('button', { name: 'Offboard cluster' }))
+    expect(await screen.findByText('operation page')).toBeInTheDocument()
+  })
+
+  it.each<Role>(['viewer', 'operator'])('has no Offboard for a %s', async (role) => {
+    show([role], { cluster: onboarding })
+    expect(await screen.findByText('Onboarding')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Offboard' })).not.toBeInTheDocument()
   })
 })
 
