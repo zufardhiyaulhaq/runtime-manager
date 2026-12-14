@@ -132,7 +132,7 @@ func TestCheckServerAndUnfinishedOnboarding(t *testing.T) {
 	if got := usedByCluster(t, checkServer(s, "c2", "a2", srv)); got != "" {
 		t.Errorf("after it failed: used by %q, want nobody", got)
 	}
-	if err := s.SetRecordServers(t.Context(), "c1", []string{srv}); err != nil {
+	if err := s.SetRecordServers(t.Context(), cluster(t, s, "c1"), []string{srv}); err != nil {
 		t.Fatal(err)
 	}
 	if got := usedByCluster(t, checkServer(s, "c2", "a2", srv)); got != "c1" {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -55,7 +54,14 @@ type Cluster struct {
 	// Unfinished says that an OFFBOARDING cluster was an onboarding that never
 	// became READY (see ForgetOnboardingRecords). In any other state it means
 	// nothing. It is internal.
-	Unfinished    bool       `db:"unfinished" json:"-"`
+	Unfinished bool `db:"unfinished" json:"-"`
+	// RecordsForgotten says that a change of the url of the ArgoCD emptied the
+	// RecordServers of this onboarding (see ForgetOnboardingRecords). It means
+	// nothing once the cluster was READY. It is internal.
+	RecordsForgotten bool `db:"records_forgotten" json:"-"`
+	// Attempt is new in each row that UpsertCluster returns (see Onboards). It is
+	// internal.
+	Attempt       string     `db:"attempt" json:"-"`
 	State         string     `db:"state" json:"state"`
 	K8sVersion    string     `db:"k8s_version" json:"k8s_version"`
 	K8sCheckedAt  *time.Time `db:"k8s_version_checked_at" json:"-"`
@@ -67,7 +73,7 @@ type Cluster struct {
 	UpdatedAt     time.Time  `db:"updated_at" json:"updated_at"`
 }
 
-const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, inventory_missing, inventory_note, origin, record_servers, unfinished, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, rv, created_at, updated_at`
+const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, inventory_missing, inventory_note, origin, record_servers, unfinished, records_forgotten, attempt, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, rv, created_at, updated_at`
 
 // Info converts the row into what adapters see.
 func (c Cluster) Info() adapter.ClusterInfo {
@@ -79,6 +85,13 @@ func (c Cluster) Info() adapter.ClusterInfo {
 // adopt may take its name, and a DELETE ends it at once.
 func (c Cluster) MadeNoRecord() bool {
 	return c.State == ClusterOnboarding && c.Origin == OriginOnboarded && len(c.RecordServers) == 0
+}
+
+// Onboards reports whether c is still the ONBOARDING row that the call which got row
+// from UpsertCluster works on. A call that lost the cluster lock can find the row of
+// another call, also one with the same spec.
+func (c Cluster) Onboards(row Cluster) bool {
+	return c.State == ClusterOnboarding && c.Attempt == row.Attempt
 }
 
 func (c *Cluster) defaults() {
@@ -109,8 +122,8 @@ func (c *Cluster) defaults() {
 // from c). It locks the row for the rest of the transaction. It clears
 // inventory_missing and inventory_note: they describe what an inventory said
 // about the spec this call replaces. A row that was OFFBOARDED starts a new
-// life: record_servers and last_error of the old one are emptied, any other row
-// keeps them.
+// life: record_servers, records_forgotten and last_error of the old one are emptied,
+// any other row keeps them. attempt is new each time.
 func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 	c.defaults()
 	rows, err := t.tx.Query(t.ctx, `INSERT INTO clusters (name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, origin, state)
@@ -119,7 +132,8 @@ func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 			argocd_instance = EXCLUDED.argocd_instance, argocd_endpoint = EXCLUDED.argocd_endpoint, auth_strategy = EXCLUDED.auth_strategy,
 			auth_config = EXCLUDED.auth_config, access_provider = EXCLUDED.access_provider, access_config = EXCLUDED.access_config,
 			inventory_source = EXCLUDED.inventory_source, inventory_missing = false, inventory_note = '',
-			origin = EXCLUDED.origin, state = EXCLUDED.state, unfinished = false,
+			origin = EXCLUDED.origin, state = EXCLUDED.state, unfinished = false, attempt = gen_random_uuid(),
+			records_forgotten = clusters.records_forgotten AND clusters.state <> 'OFFBOARDED',
 			record_servers = CASE WHEN clusters.state = 'OFFBOARDED' THEN '{}' ELSE clusters.record_servers END,
 			last_error = CASE WHEN clusters.state = 'OFFBOARDED' THEN '' ELSE clusters.last_error END, rv = clusters.rv + 1, updated_at = now()
 		RETURNING `+clusterCols,
@@ -127,35 +141,42 @@ func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 	return one[Cluster](rows, err)
 }
 
-// SetRecordServers replaces record_servers of an onboarded cluster that is
-// ONBOARDING or READY, for a push. Any other cluster is an error: the caller
-// must then not write to ArgoCD. So a push that lost the cluster lock makes no
-// record after an offboard started. It does not bump rv: nothing a caller sees
-// changed.
-func (s *Store) SetRecordServers(ctx context.Context, name string, servers []string) error {
-	return setRecordServers(ctx, s.pool, name, servers, ClusterOnboarding, ClusterReady)
+// SetRecordServers replaces record_servers of cl, an onboarded cluster that is
+// ONBOARDING or READY, for a push. cl is the row that the push works from. When the
+// row has another state, or another call wrote it since (see Cluster.Attempt), it is
+// an error: the caller must then not write to ArgoCD. So a push that lost the cluster
+// lock before this makes no record after an offboard started, also when the name is
+// used again. It does not bump rv: nothing a caller sees changed.
+func (s *Store) SetRecordServers(ctx context.Context, cl Cluster, servers []string) error {
+	return setPushServers(ctx, s.pool, cl, servers)
 }
 
 // SetRecordServers is Store.SetRecordServers inside the transaction.
-func (t *Tx) SetRecordServers(name string, servers []string) error {
-	return setRecordServers(t.ctx, t.tx, name, servers, ClusterOnboarding, ClusterReady)
+func (t *Tx) SetRecordServers(cl Cluster, servers []string) error {
+	return setPushServers(t.ctx, t.tx, cl, servers)
 }
 
 // ForgetOnboardingRecords empties record_servers of every onboarding of an ArgoCD
 // instance that is not finished, also when it is being offboarded. The list does not
 // say in which ArgoCD the records are, so call it when the url of the instance
 // changes, in the same transaction and after UpdateArgoCDInstance, which has the
-// first lock (see ShareArgoCDInstance). It does not bump rv.
+// first lock (see ShareArgoCDInstance). It sets records_forgotten in each row that it
+// empties: the new url can also be a new address of the same ArgoCD, so the records
+// can be in the old and in the new one. It does not bump rv.
 func (t *Tx) ForgetOnboardingRecords(argocdInstance string) error {
-	return t.Exec(`UPDATE clusters SET record_servers = '{}' WHERE argocd_instance = $1
+	return t.Exec(`UPDATE clusters SET record_servers = '{}', records_forgotten = true WHERE argocd_instance = $1
 		AND (state = 'ONBOARDING' OR state = 'OFFBOARDING' AND unfinished) AND record_servers <> '{}'`, argocdInstance)
 }
 
-// SetRecordServersOffboarding is SetRecordServers for the offboard, which takes
+// SetRecordServersOffboarding replaces record_servers for the offboard, which takes
 // out the server of each record that it deleted. The cluster must be
 // OFFBOARDING.
 func (t *Tx) SetRecordServersOffboarding(name string, servers []string) error {
-	return setRecordServers(t.ctx, t.tx, name, servers, ClusterOffboarding)
+	tag, err := t.tx.Exec(t.ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state = 'OFFBOARDING' AND origin = 'onboarded'`, name, notNil(servers))
+	if err == nil && tag.RowsAffected() != 1 {
+		err = fmt.Errorf("store: cluster %s is not OFFBOARDING or was not onboarded", name)
+	}
+	return err
 }
 
 // execer is the pool or a transaction.
@@ -163,24 +184,30 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-func setRecordServers(ctx context.Context, db execer, name string, servers []string, states ...string) error {
-	if servers == nil {
-		servers = []string{}
+func setPushServers(ctx context.Context, db execer, cl Cluster, servers []string) error {
+	tag, err := db.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND attempt = $3
+		AND state IN ('ONBOARDING', 'READY') AND origin = 'onboarded'`, cl.Name, notNil(servers), cl.Attempt)
+	if err == nil && tag.RowsAffected() != 1 {
+		err = fmt.Errorf("store: cluster %s is not ONBOARDING or READY, was not onboarded, or another call wrote it", cl.Name)
 	}
-	tag, err := db.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state = ANY ($3) AND origin = 'onboarded'`, name, servers, states)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("store: cluster %s is not %s or was not onboarded", name, strings.Join(states, " or "))
-	}
-	return nil
+	return err
 }
 
-// SetClusterState changes a cluster's state. It keeps record_servers, and it sets
-// unfinished when an onboarding that is not finished starts to be offboarded.
+// notNil is servers, or an empty list for nil: the column takes no NULL.
+func notNil(servers []string) []string {
+	if servers == nil {
+		return []string{}
+	}
+	return servers
+}
+
+// SetClusterState changes a cluster's state. It keeps record_servers. unfinished is
+// true only while an onboarding that was not finished is offboarded. It comes from the
+// old state, because an older build can leave it true in a row that it onboards again.
 func (t *Tx) SetClusterState(name, state string) (Cluster, error) {
-	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET state = $2, unfinished = unfinished OR state = 'ONBOARDING' AND origin = 'onboarded' AND $2 = 'OFFBOARDING',
+	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET state = $2,
+		unfinished = $2 = 'OFFBOARDING' AND (state = 'ONBOARDING' AND origin = 'onboarded' OR state = 'OFFBOARDING' AND unfinished),
+		records_forgotten = records_forgotten AND $2 = 'OFFBOARDING',
 		rv = rv + 1, updated_at = now() WHERE name = $1 RETURNING `+clusterCols, name, state)
 	return one[Cluster](rows, err)
 }

@@ -19,6 +19,16 @@ func upsertOrigin(t *testing.T, s *store.Store, name, origin, state string) stor
 	return c
 }
 
+// cluster reads a cluster.
+func cluster(t *testing.T, s *store.Store, name string) store.Cluster {
+	t.Helper()
+	c, err := s.GetCluster(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 func TestClusterOriginDefault(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)

@@ -502,7 +502,7 @@ func TestAdoptRecordServersChangedDuringCall409(t *testing.T) {
 	wantError(t, h.do("POST", "/v1/clusters", b), 422, "material")
 	h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod"}))
 	beforeWrite = func() {
-		if err := h.store.SetRecordServers(t.Context(), "c1", []string{argoServer}); err != nil {
+		if err := h.store.SetRecordServers(t.Context(), h.cluster("c1"), []string{argoServer}); err != nil {
 			t.Error(err)
 		}
 	}

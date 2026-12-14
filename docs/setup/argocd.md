@@ -41,7 +41,7 @@ To correct it, send `PATCH /v1/argocd-instances/<i>` with the new `url`, and set
 
 ## Set or change the token
 
-`PUT /v1/argocd-instances/<i>/credentials` stores the token of an instance. runtime-manager first tests it with a call to ArgoCD. When the instance has clusters that are `READY` or `OFFBOARDING`, it also looks for their records in ArgoCD. The token must see at least one of them, with the same name and server. This proves that the url is the one of the right ArgoCD. In another ArgoCD every addon looks uninstalled.
+`PUT /v1/argocd-instances/<i>/credentials` stores the token of an instance. runtime-manager first tests it with a call to ArgoCD. When the instance has clusters that are `READY` or `OFFBOARDING`, it also looks for their records in ArgoCD. An onboarding that is not finished does not count, also not while it is removed. The token must see at least one of them, with the same name and server. This proves that the url is the one of the right ArgoCD. In another ArgoCD every addon looks uninstalled.
 
 When no record matches, the call answers `409` and nothing is stored. A token that was stored before stays. The answer says which clusters it looked for. Check these points in this order:
 
@@ -92,6 +92,8 @@ If the url was a mistake, send the `PATCH` again with the old url, and then the 
 
 - [Adopt the cluster](../concepts/clusters.md#adopt-a-cluster-argocd-already-has). Its record and login then stay as they are, and runtime-manager does not rotate the token.
 - Delete the record in ArgoCD, and send the onboard call again.
+
+You can also [remove the onboarding](../concepts/clusters.md#remove-an-onboarding-that-is-not-finished). runtime-manager then deletes no record that it forgot, and the message of the Operation says where to look.
 
 When the old url was the wrong ArgoCD, the record of such an onboarding stays there, and maybe its project `addons-<cluster>`. Delete them there by hand.
 

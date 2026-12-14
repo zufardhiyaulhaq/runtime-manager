@@ -172,7 +172,7 @@ func TestRecordServersDoNotNotify(t *testing.T) {
 	if _, err := conn.Exec(ctx, `LISTEN runtime_manager`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetRecordServers(ctx, "c1", []string{"https://10.0.0.1:6443"}); err != nil {
+	if err := s.SetRecordServers(ctx, cluster(t, s, "c1"), []string{"https://10.0.0.1:6443"}); err != nil {
 		t.Fatal(err)
 	}
 	// These wake them: an error, a new state, and the last one marks the end.

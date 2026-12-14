@@ -327,7 +327,7 @@ A release also works while the cluster is `ONBOARDING`. Use it for an adopt that
 
 `DELETE /v1/clusters/<c>` offboards an onboarded cluster as an Operation:
 
-- `mode=orphan` (the default) deletes the Applications without cascade, so everything keeps running on the cluster.
+- `mode=orphan` (the default) deletes the Applications without cascade, so everything keeps running on the cluster. There is one exception: an uninstall of an addon that runs when the offboard starts is cut. Objects that it already deleted, or marked for deletion, do not come back, and the other objects of that addon can stay.
 - `mode=uninstall` uninstalls each addon with its own `uninstall_policy`, dependents first.
 
 With many addons, `mode=uninstall` takes some minutes. The [delete breaker](#argocd-instances) limits the cascade deletes, so the offboard sends a part of them each minute. Its message is then `deleting <n> Applications, at most <max> each minute`. It does not time out while ArgoCD accepts new deletes.
@@ -343,7 +343,7 @@ Use `mode=orphan`. With `mode=uninstall`, ArgoCD tries to delete the objects on 
 If you started with `mode=uninstall`:
 
 1. Wait until the Operation ends `FAILED`. Nothing cancels it, and a `DELETE` with the other mode answers `409` until then. It fails when ArgoCD works and begins no new delete for `reconcile.operation_timeout` (default `15m`). With many addons this takes longer, because [each minute has a limit](#argocd-instances).
-2. Send `DELETE /v1/clusters/<c>?mode=orphan`. runtime-manager then sends one delete without cascade for each Application that ArgoCD is still deleting. ArgoCD stops its work on the objects and removes the Application.
+2. Send `DELETE /v1/clusters/<c>?mode=orphan`. runtime-manager then sends a delete without cascade for each Application that ArgoCD is still deleting. ArgoCD starts no new delete of objects and removes the Application. Objects that the uninstall already deleted, or marked for deletion, do not come back, also when the cluster is there again.
 
 An Application can still stay when it has another finalizer, for example from a `PostDelete` hook in its chart. The message of the Operation then names it. Remove `metadata.finalizers` from that Application by hand in the cluster of ArgoCD.
 
@@ -351,10 +351,16 @@ An Application can still stay when it has another finalizer, for example from a 
 
 `DELETE /v1/clusters/<c>` also works while an onboarded cluster is `ONBOARDING`. It needs no approval. While the onboard call runs, it answers `409`.
 
-| What runtime-manager made in ArgoCD | What happens |
+| What runtime-manager knows about the cluster record | What happens |
 |---|---|
-| No cluster record | The call itself ends the Operation as `SUCCEEDED`, and the cluster is `OFFBOARDED`. It does not call ArgoCD, so this also works when the `url` of the ArgoCD instance is wrong or ArgoCD is down. The `serviceaccount-token` login may have made a [ServiceAccount](#the-serviceaccount-on-the-cluster) on the cluster. It stays, and the message names it. |
-| A cluster record, or maybe one | A normal offboard. It deletes only the records that runtime-manager made, and the project `addons-<cluster>` only when it has runtime-manager's label. Then it cleans up the cluster, when it can. |
+| It made none, or it forgot the records when the `url` of the ArgoCD instance changed | The call itself ends the Operation as `SUCCEEDED`, and the cluster is `OFFBOARDED`. It does not call ArgoCD, so this also works when the `url` of the ArgoCD instance is wrong or ArgoCD is down. The `serviceaccount-token` login may have made a [ServiceAccount](#the-serviceaccount-on-the-cluster) on the cluster. It stays, and the message names it. |
+| It made one, or maybe one | A normal offboard. It deletes only the records that runtime-manager made, and the project `addons-<cluster>` only when it has runtime-manager's label. Then it cleans up the cluster, when it can. |
+
+**After a change of the `url`.** runtime-manager does not know if the new `url` is another ArgoCD or a new address of the same one. So it [forgets the records](../setup/argocd.md#move-an-argocd-to-a-new-url) of an onboarding that is not finished, and it does not delete them. The message of the Operation then says so. Look for a record `<cluster>` and a project `addons-<cluster>` in the old and in the new ArgoCD, and delete the ones that this onboarding made.
+
+**When ArgoCD is down.** The normal offboard needs ArgoCD, so it waits until ArgoCD works again. If that ArgoCD never comes back, set a `url` and a token of an ArgoCD that answers on the instance: `PATCH /v1/argocd-instances/<i>`, then `PUT /v1/argocd-instances/<i>/credentials`. The offboard then ends there, and its message says that the records were forgotten. If the instance also has clusters that were `READY`, the token is accepted only when the new ArgoCD has the record of one of them.
+
+**When the onboard call answers that the cluster is not the one of this call any more.** This is rare. The call lost its database connection, and a `DELETE` or another onboard call ran at the same time. The `409` names the record and the project that the call may have left, and the ArgoCD instance. runtime-manager does not delete them. Delete what is still there in that ArgoCD.
 
 After that, the name and the server are free. You can onboard the cluster on another ArgoCD instance, and you can delete the ArgoCD instance. The event `cluster.offboarded` comes with no `cluster.onboarded` before it.
 

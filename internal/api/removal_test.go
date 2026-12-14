@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
@@ -17,6 +18,7 @@ import (
 const (
 	removedMsg = "the onboarding was removed; runtime-manager had made no ArgoCD record"
 	leftMsg    = "; its login may have left ServiceAccount kube-system/argocd-manager, ClusterRoleBinding argocd-manager and a token Secret on the cluster: delete them there when no other login uses them"
+	forgotMsg  = "; runtime-manager forgot the ArgoCD records of this onboarding when the url of ArgoCD instance a1 changed: look for a record c1 and a project addons-c1 in the old and in the new ArgoCD"
 )
 
 func notFoundMsg(server string) string {
@@ -251,7 +253,7 @@ func TestRemoveOnboardingWhileURLChanges(t *testing.T) {
 			h.correctURL(right)
 			h.startReconciler(config.Reconcile{})
 			op := h.waitOp(id, store.OpSucceeded)
-			if !strings.Contains(op.Message, "kept the ArgoCD record(s) named c1 at "+server) {
+			if !strings.Contains(op.Message, "kept the ArgoCD record(s) named c1 at "+server) || !strings.HasSuffix(op.Message, forgotMsg) {
 				t.Errorf("message = %q", op.Message)
 			}
 			want := map[string]argoapi.Cluster{server: owned("c1", server, map[string]string{"env": "prod"})}
@@ -260,6 +262,77 @@ func TestRemoveOnboardingWhileURLChanges(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A change of the url empties the list of our records, also when it is only a new
+// address of the same ArgoCD. So the DELETE does not say that there was no record.
+func TestRemoveOnboardingAfterURLChange(t *testing.T) {
+	removed := func(h *harness, want string) {
+		h.t.Helper()
+		if m := h.offboard("c1", "").json(h.t); m["state"] != "SUCCEEDED" || m["message"] != want {
+			h.t.Errorf("answer = %v, want SUCCEEDED %q", m, want)
+		}
+	}
+	// move gives a1 the url of another, empty ArgoCD.
+	move := func(h *harness) *argocdfake.Server {
+		h.t.Helper()
+		right := argocdfake.New("argo-token")
+		h.t.Cleanup(right.Close)
+		right.RejectServer(otherServer)
+		h.correctURL(right)
+		return right
+	}
+	// failAgain sends the onboarding again, and it fails before it makes a record.
+	failAgain := func(h *harness) {
+		h.t.Helper()
+		wantError(h.t, h.do("POST", "/v1/clusters", onboardAt(otherServer)), 502)
+		if c := h.cluster("c1"); !c.MadeNoRecord() {
+			h.t.Errorf("c1 is %s with record_servers %v", c.State, c.RecordServers)
+		}
+	}
+	for name, again := range map[string]bool{"at once": false, "after one more try": true} {
+		t.Run(name, func(t *testing.T) {
+			h := halfOnboard(t)
+			move(h)
+			if again {
+				failAgain(h)
+			}
+			removed(h, "the onboarding was removed"+leftMsg+forgotMsg)
+			// The next onboarding with the name forgot nothing.
+			failAgain(h)
+			removed(h, removedMsg+leftMsg)
+		})
+	}
+	t.Run("a new address of the same ArgoCD", func(t *testing.T) {
+		h := halfOnboard(t)
+		h.moveArgoCD("a1", newFront(t, h.argo.URL()).URL)
+		removed(h, "the onboarding was removed"+leftMsg+forgotMsg)
+	})
+	// It made a record in the new ArgoCD after that. The one in the old ArgoCD can
+	// still be there.
+	t.Run("after a new record", func(t *testing.T) {
+		h := halfOnboard(t)
+		right := move(h)
+		right.FailNext("POST /api/v1/projects", 500)
+		wantError(t, h.do("POST", "/v1/clusters", onboardAt(argoServer)), 502, "project")
+		h.startReconciler(config.Reconcile{})
+		op := h.waitOp(h.offboardOp(h.offboard("c1", "")), store.OpSucceeded)
+		if !strings.HasSuffix(op.Message, forgotMsg) || len(right.Clusters()) != 0 {
+			t.Errorf("message = %q, %d records", op.Message, len(right.Clusters()))
+		}
+	})
+	t.Run("not after READY", func(t *testing.T) {
+		h := halfOnboard(t)
+		move(h)
+		if r := h.do("POST", "/v1/clusters", onboardAt(argoServer)); r.Code != 201 {
+			t.Fatalf("onboard: %d %s", r.Code, r.Body)
+		}
+		h.startReconciler(config.Reconcile{})
+		op := h.waitOp(h.offboardOp(h.offboard("c1", "")), store.OpSucceeded)
+		if strings.Contains(op.Message, "forgot") {
+			t.Errorf("message = %q", op.Message)
+		}
+	})
 }
 
 // The offboard of a cluster that was READY keeps its proof when the url changes,

@@ -125,7 +125,8 @@ type Mine struct {
 	// record with the cluster's name at any other server is someone else's.
 	Servers []string
 	// Save stores a new value of Servers. CheckNew, PushNew and Push call it
-	// when Servers changes, and before the create is sent.
+	// when Servers changes, and before the create is sent. It refuses when the
+	// cluster is not the one of the push any more.
 	Save func(servers []string) error
 }
 
@@ -144,7 +145,7 @@ func MineOf(ctx context.Context, st *store.Store, cl store.Cluster) *Mine {
 	m := &Mine{Save: func(servers []string) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), RowTimeout)
 		defer cancel()
-		return st.SetRecordServers(ctx, cl.Name, servers)
+		return st.SetRecordServers(ctx, cl, servers)
 	}}
 	if cl.State != store.ClusterOffboarded {
 		m.Servers = cl.RecordServers
@@ -167,7 +168,7 @@ func MineOfOnboarding(ctx context.Context, st *store.Store, ac *argocd.Client, c
 			if _, err := CheckURL(tx, ac); err != nil {
 				return err
 			}
-			return tx.SetRecordServers(cl.Name, servers)
+			return tx.SetRecordServers(cl, servers)
 		})
 	}
 	return m
@@ -244,9 +245,17 @@ func serverTaken(name string) error { return fmt.Errorf("%w as %s", ErrServerTak
 // PushNew is Push for onboarding. It makes the checks of CheckNew first, so a
 // record of someone else with the name, at any server, stops it. One that was
 // made after that check is not reported: the reconciler finds it.
+//
+// mine is always saved before the create is sent, also when next.Server is in it from
+// an earlier try. So a call that lost the cluster lock before that sends no create.
 func PushNew(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine) error {
 	if err := CheckNew(ctx, c, next.Name, next.Server, mine); err != nil {
 		return err
+	}
+	if mine.has(next.Server) {
+		if err := mine.Save(mine.Servers); err != nil {
+			return fmt.Errorf("%w: %w", ErrSave, err)
+		}
 	}
 	_, err := push(ctx, c, next, mine, nil)
 	return err

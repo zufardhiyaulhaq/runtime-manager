@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
@@ -154,10 +155,18 @@ func (s *Service) Offboard(ctx context.Context, p adapter.Principal, cluster str
 // removeOnboarding ends, in tx, the offboard op that just started for cur: an
 // onboarding that made no ArgoCD record. It asks ArgoCD nothing, so it also works
 // when the ArgoCD instance is down, has no token or has a wrong url. cur is the
-// locked row from before the start. The caller holds the cluster lock, so no onboard
-// call runs. One that lost the lock cannot add a server: its save refuses the row.
+// locked row from before the start.
+//
+// The caller holds the cluster lock, so no onboard call runs, except one that lost the
+// lock. Before such a call sends its create, it saves the server in the row that it
+// wrote. That save refuses every other row: this one after the DELETE, and also a new
+// one with the name. When the save was first, cur has the server and this function is
+// not called.
 func (s *Service) removeOnboarding(tx *store.Tx, cur store.Cluster, op store.Operation) (store.Operation, error) {
-	msg := "the onboarding was removed; runtime-manager had made no ArgoCD record"
+	msg := "the onboarding was removed"
+	if !cur.RecordsForgotten { // FinishOffboard says what is known then
+		msg += "; runtime-manager had made no ArgoCD record"
+	}
 	if left := s.leftovers(cur); left != "" {
 		msg += fmt.Sprintf("; its login may have left %s on the cluster: delete them there when no other login uses them", left)
 	}
@@ -182,7 +191,9 @@ func (s *Service) leftovers(cl store.Cluster) string {
 
 // FinishOffboard writes the end of an offboard inside tx: the instances are
 // DISABLED, the cluster is OFFBOARDED, its orphan rows are gone, and its running
-// offboard SUCCEEDED with msg. It does nothing when the cluster is not OFFBOARDING.
+// offboard SUCCEEDED with msg. When a change of the url made runtime-manager forget the
+// records of an unfinished onboarding, it adds that to msg. It does nothing when the
+// cluster is not OFFBOARDING.
 func FinishOffboard(tx *store.Tx, actor, cluster, msg string) error {
 	cur, err := tx.GetClusterForUpdate(cluster)
 	if err != nil {
@@ -190,6 +201,9 @@ func FinishOffboard(tx *store.Tx, actor, cluster, msg string) error {
 	}
 	if cur.State != store.ClusterOffboarding {
 		return nil
+	}
+	if cur.Unfinished && cur.RecordsForgotten {
+		msg += fmt.Sprintf("; runtime-manager forgot the ArgoCD records of this onboarding when the url of ArgoCD instance %s changed: look for a record %s and a project %s in the old and in the new ArgoCD", cur.ArgoCDInstance, cluster, onboard.ProjectName(cluster))
 	}
 	if err := tx.FinishClusterInstances(cluster); err != nil {
 		return err

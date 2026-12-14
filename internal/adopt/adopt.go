@@ -277,6 +277,7 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 	if err != nil {
 		return out, err
 	}
+	row := out
 	// As in onboarding: the caller going away must not stop it halfway.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onboard.DetachTimeout)
 	defer cancel()
@@ -288,6 +289,9 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 	if _, err := checkProject(ctx, ac, want.Name); err != nil {
 		return out, err
 	}
+	if err := onboard.CheckRowNow(ctx, s.Store, row, onboard.Made{}); err != nil {
+		return out, ownErr(err)
+	}
 	if _, err := ac.UpsertProject(ctx, onboard.Project(want.Name, repos)); err != nil {
 		return out, fail(http.StatusBadGateway, "ArgoCD project upsert: %v", err)
 	}
@@ -297,15 +301,16 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 		}
 	}
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
-		if _, err := clusterlogin.CheckURL(tx, ac); err != nil {
+		// ErrNotFound: the cluster was released, and then its ArgoCD instance removed.
+		if _, err := clusterlogin.CheckURL(tx, ac); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return ownErr(err)
 		}
 		now, err := tx.GetClusterForUpdate(want.Name)
-		if err != nil {
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		if !halfAdopted(now, want.ArgoCDInstance) {
-			return fail(http.StatusConflict, "cluster %s changed during this call; it is %s", want.Name, now.State)
+		if err := onboard.CheckRow(now, row, onboard.Made{Project: true}); err != nil {
+			return ownErr(err)
 		}
 		// An earlier life of the name may have left a login hash and an
 		// error in the row: this clears both.

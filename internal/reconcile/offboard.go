@@ -29,7 +29,9 @@ import (
 //     and an IMPORTED one without cascade);
 //     in uninstall mode an Application that ArgoCD is still deleting gets no
 //     second delete, and in orphan mode it gets one without cascade: that ends a
-//     cascade delete that hangs, because the cluster is gone for example;
+//     cascade delete that hangs, because the cluster is gone for example. After
+//     ArgoCD accepted one, op sends no other. After "not found" or another error,
+//     the next pass sends it again when the Application is still there;
 //  2. delete <cluster>-namespaces without cascade, in the same way;
 //  3. delete the AppProject, then the cluster records that runtime-manager made,
 //     by server; one of someone else with our name stays, and the last message
@@ -251,7 +253,7 @@ func (m *Manager) offboardStopped(ctx context.Context, op *store.Operation, step
 // leader deleted can be reported as not found when its pass ended too early.
 type offboardDeletes struct {
 	op      string
-	apps    map[string]bool // the Applications that it began to delete
+	apps    map[string]bool // the Applications with a delete that ArgoCD accepted
 	records map[string]bool // the servers where ArgoCD showed a record of ours
 }
 
@@ -327,7 +329,7 @@ type deletesSent struct {
 // Application has no label of ours.
 // In orphan mode every Application goes at once, without cascade. An
 // Application in deleting (ArgoCD is still deleting it) gets no delete, but in
-// orphan mode it gets one for each Operation, see offboard. It
+// orphan mode it gets deletes until ArgoCD accepts one, see offboard. It
 // tries every other delete and returns what it sent, and the first error that is not
 // about the breaker. Non-cascade deletes still go while the breaker is tripped, or
 // while a cascade delete waits for a slot.
