@@ -23,7 +23,7 @@ runtime-manager registers a Kubernetes cluster in ArgoCD, keeps that registratio
 
 The kubeconfig Secrets live in a namespace of their own, not in the release namespace. See [Your first addon](../tutorials/first-addon.md#before-you-start). A kubeconfig must hold its login inline: see [what a kubeconfig may hold](access-providers.md#what-a-kubeconfig-may-hold).
 
-runtime-manager then sets up how ArgoCD logs in to the cluster, writes the ArgoCD cluster record, creates the AppProject `addons-<cluster>`, and installs the addons whose `install_selector` matches the cluster's labels.
+runtime-manager then sets up how ArgoCD logs in to the cluster, writes the ArgoCD cluster record, creates the AppProject `addons-<cluster>`, and installs the addons whose `install_selector` matches the cluster's labels. See [automatic installs](#automatic-installs).
 
 Onboarding never takes over an ArgoCD record it did not make. ArgoCD may already have a record with the cluster's name. If no earlier try of this onboarding made that record, the call answers `409` and names `:adopt`. When a record has the same server and another name, the call answers `409` and names that other record. Nothing is stored. To use runtime-manager on a cluster that has a record, [adopt it](#adopt-a-cluster-argocd-already-has) by the name of its record.
 
@@ -34,6 +34,15 @@ An onboarding that cannot be finished, for example with the wrong name or the wr
 **One API server belongs to one live cluster.** Onboard, adopt and a move of the address answer `409` when another cluster uses the server: `server https://10.0.0.11:6443 is already used by cluster prod-eu-1 of ArgoCD instance main`. This also holds for clusters of 2 ArgoCD instances, because both would use the same ServiceAccount on the cluster. To move a cluster to another ArgoCD instance, [offboard](#offboard) it with `mode=orphan` first, then onboard it there. An `OFFBOARDED` cluster does not hold its server, and neither does a failed onboarding that made no ArgoCD record. If the cluster that the `409` names is `ONBOARDING`, its onboarding runs now, or it failed after it may have made a record. Wait for the call that runs, or [remove that onboarding](#remove-an-onboarding-that-is-not-finished). A `READY` cluster can also hold a server that is not its current one, after a move that was cut. The `409` says so, and the `last_error` of that cluster names the calls that [free the server](#argocd-cluster-records). Every ArgoCD uses `https://kubernetes.default.svc` for the cluster it runs in, so this address is compared only within one ArgoCD instance.
 
 runtime-manager compares the address, not the cluster behind it. So 2 separate runtime-manager installs, or 2 URLs of one API server, can still register a cluster twice. [Rotate and offboard](#the-serviceaccount-on-the-cluster) are safe then when the 2 cluster names are different and each cluster logs in with a token Secret that has its own name in the label `runtime-manager.io/token-cluster`. A cluster from an older build gets such a Secret with its first rotation.
+
+### Automatic installs
+
+When an onboarded cluster becomes `READY`, the same call installs each addon whose [`install_selector`](addon-catalog.md#addons) matches the labels of the cluster. The answer has the result of each one in `auto_installs`. An install that fails does not fail the onboarding.
+
+- **An install failed.** For example, the Kubernetes version of the cluster is not known yet, or an addon in `depends_on` has no instance. The cluster then has the addon and the reason in `auto_install_errors`, and the page of the cluster shows them. The audit log has one `auto-install-failed` row for each addon, and the log of runtime-manager has one line. No event is sent. Nothing tries the install again: solve the problem, then install the addon by hand. The entry goes away when the addon has an instance, also under another name.
+- **The installs were cut short.** For example, runtime-manager stopped right after the cluster became `READY`, or the database did not answer. Send the same onboard call again, and it finishes them. Without that call, the leader does it some minutes later. Its Operations have the actor `system:auto-install`. An addon that has an instance is left out, so nothing is installed twice.
+
+An offboard ends the installs that still wait. An adopted cluster has no automatic installs.
 
 ## What belongs to runtime-manager
 

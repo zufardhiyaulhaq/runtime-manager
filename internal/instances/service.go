@@ -67,6 +67,9 @@ type PutOptions struct {
 	// NoGate skips the approval policy. Onboarding sets it: onboarding is
 	// never gated, including the installs it queues.
 	NoGate bool
+	// Check, when set, runs first in the transaction of the write. Its error refuses
+	// the write, and Put returns it as it is.
+	Check func(*store.Tx) error
 }
 
 // plan is a checked write.
@@ -409,6 +412,11 @@ func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name st
 		return inst, op, false, nil
 	}
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+		if opts.Check != nil {
+			if err := opts.Check(tx); err != nil {
+				return err
+			}
+		}
 		var err error
 		if inst, err = s.commitPut(tx, p.Subject, kind, pl, ""); err != nil {
 			return err

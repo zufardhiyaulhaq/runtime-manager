@@ -11,7 +11,7 @@ Every addon is a Helm chart. ArgoCD renders and syncs it; runtime-manager writes
 | `name`, `category` | The addon, for example `ingress` in category `networking`. Capabilities (`GET /v1/clusters/<c>/capabilities`) answer "which categories are healthy on this cluster". |
 | `target_namespace` | The default namespace of an instance. |
 | `depends_on` | Addons that must have a healthy instance first. Install waits for them. An [`IMPORTED`](import-and-adopt.md) instance counts as healthy, because another tool runs it and runtime-manager does not check it. Uninstall is refused while another addon depends on this one. |
-| `install_selector` | A label selector. At onboarding, a cluster whose labels match gets this addon installed. |
+| `install_selector` | A label selector. At onboarding, a cluster whose labels match gets this addon installed. A later change of the selector or the labels installs nothing. See [automatic installs](clusters.md#automatic-installs), also for an install that fails. |
 | `uninstall_policy` | `cascade` deletes the objects; `orphan` keeps them (for CRDs that hold user data). |
 | `allow_freeform_values` | Lets users set values that the schema does not know. Admins can always do this. |
 

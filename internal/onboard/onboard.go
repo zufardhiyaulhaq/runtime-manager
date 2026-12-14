@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -78,6 +79,8 @@ type Service struct {
 	// Inventory looks up a cluster of a request with inventory set. Nil
 	// means no inventory is configured.
 	Inventory *inventory.Service
+	// Log gets the automatic installs that failed. Nil means slog.Default.
+	Log *slog.Logger
 }
 
 // Builtin is the inventory of a cluster whose request gave its env,
@@ -186,7 +189,10 @@ func sameSpec(a, b store.Cluster) bool {
 }
 
 // onboard runs the steps. created is true when this call made the cluster READY.
-func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request) (store.Cluster, bool, error) {
+// onReady runs when the cluster is READY, also when it was before. It runs after the
+// commit, because Put takes a share lock on the cluster row, and while the call still
+// has the cluster lock. onboard returns the row that onReady returns.
+func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request, onReady func(store.Cluster) store.Cluster) (store.Cluster, bool, error) {
 	if req.Access.Provider == "" {
 		req.Access.Provider = "inline"
 	}
@@ -232,8 +238,8 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		return store.Cluster{}, false, err
 	}
 
-	// Steps 0-5 hold the cluster lock: two calls for one name never push at
-	// the same time, so neither deletes the record of the other.
+	// Steps 0-5 and the automatic installs hold the cluster lock: two calls for one
+	// name never push at the same time, so neither deletes the record of the other.
 	unlock, err := s.Store.LockCluster(ctx, req.Name)
 	if errors.Is(err, store.ErrBusy) {
 		return store.Cluster{}, false, fail(http.StatusConflict, "%v", err)
@@ -308,8 +314,11 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		}
 		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "onboard-start", ObjectKind: "cluster", ObjectKey: req.Name, After: row})
 	})
-	if err != nil || done {
+	if err != nil {
 		return row, false, err
+	}
+	if done {
+		return onReady(row), false, nil
 	}
 	// From here on the work talks to the cluster and ArgoCD. The caller
 	// going away must not stop it halfway, or ArgoCD may hold a record the
@@ -398,16 +407,20 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		if _, err := tx.SetClusterLogin(req.Name, row.Endpoint, row.AuthConfig, login.RefsHash); err != nil {
 			return err
 		}
-		ready, err = tx.SetClusterState(req.Name, store.ClusterReady)
-		if err != nil {
+		if ready, err = tx.SetClusterState(req.Name, store.ClusterReady); err != nil {
 			return err
+		}
+		if s.Instances != nil {
+			if ready, err = tx.StartAutoInstalls(req.Name); err != nil {
+				return err
+			}
 		}
 		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "onboard", ObjectKind: "cluster", ObjectKey: req.Name, After: ready})
 	})
 	if err != nil {
 		return row, false, err
 	}
-	return ready, true, nil
+	return onReady(ready), true, nil
 }
 
 // Made is what a call made in ArgoCD, or may have made.

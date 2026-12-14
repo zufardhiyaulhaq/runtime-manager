@@ -198,7 +198,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	clusterLogin := clusterlogin.Deps{Strategies: strategies, Access: access, Creds: creds}
 	invs := &inventory.Service{Store: st, Inventories: inventories, Types: invTypes}
 	cats := &catalog.Syncer{Store: st, Sources: catalogs, Types: catTypes}
-	ob := &onboard.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Instances: inst, Inventory: invs}
+	ob := &onboard.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Instances: inst, Inventory: invs, Log: log}
 	cops := &clusterops.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Log: log, OperationTimeout: cfg.Reconcile.OperationTimeout}
 	nss := &namespaces.Service{Store: st}
 	// With no rules the policy gates nothing, so every write runs as before.
@@ -249,6 +249,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	rctx, rcancel := context.WithCancel(context.Background())
 	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: clusterLogin, NewArgoCD: newArgo,
 		Config: cfg.Reconcile, Metrics: m, Logger: log, Approval: appr, ApprovalInterval: cfg.Approval.PollInterval,
+		AutoInstalls: ob,
 		// The deliverer runs with no sinks too: it marks events fanned out
 		// and deletes old ones, so the outbox does not grow.
 		Events:         &events.Deliverer{Store: st, Sinks: sinks, Filters: filters, Metrics: m, Logger: log},

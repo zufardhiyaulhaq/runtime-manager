@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
 
 // Schema is a compiled values schema.
@@ -17,14 +19,14 @@ type Schema struct {
 	s   *jsonschema.Schema
 }
 
-// SchemaError lists the JSON pointers that failed validation.
+// SchemaError lists the fields that failed validation, and why. Viewers can read it,
+// so it holds no value of a field.
 type SchemaError struct {
-	Pointers []string
-	Detail   string
+	Problems []string
 }
 
 func (e *SchemaError) Error() string {
-	return "values do not match the schema at " + strings.Join(e.Pointers, ", ") + ": " + e.Detail
+	return "values do not match the schema: " + strings.Join(e.Problems, "; ")
 }
 
 // CompileSchema compiles a JSON Schema (draft 2020-12 by default).
@@ -63,24 +65,56 @@ func (s *Schema) Validate(v map[string]any) error {
 	if !errors.As(err, &ve) {
 		return err
 	}
-	ptrs := map[string]bool{}
-	collect(ve, ptrs)
-	out := make([]string, 0, len(ptrs))
-	for p := range ptrs {
-		out = append(out, p)
-	}
+	var out []string
+	collect(ve, &out)
 	sort.Strings(out)
-	return &SchemaError{Pointers: out, Detail: ve.Error()}
+	return &SchemaError{Problems: slices.Compact(out)}
 }
 
-func collect(ve *jsonschema.ValidationError, into map[string]bool) {
+func collect(ve *jsonschema.ValidationError, into *[]string) {
 	if len(ve.Causes) == 0 {
-		into["/"+strings.Join(ve.InstanceLocation, "/")] = true
+		*into = append(*into, problem(ve))
 		return
 	}
 	for _, c := range ve.Causes {
 		collect(c, into)
 	}
+}
+
+// problem is the text of one failed check. The texts of the library can have the value
+// of the field, so only the ones that are known to have none are used.
+func problem(ve *jsonschema.ValidationError) string {
+	var text string
+	switch k := ve.ErrorKind.(type) {
+	case *kind.Type, *kind.Enum, *kind.Const, *kind.Required, *kind.Dependency, *kind.DependentRequired, *kind.AdditionalProperties,
+		*kind.MinProperties, *kind.MaxProperties, *kind.MinItems, *kind.MaxItems, *kind.AdditionalItems, *kind.UniqueItems,
+		*kind.MinLength, *kind.MaxLength:
+		return ve.Error()
+	case *kind.Pattern:
+		text = fmt.Sprintf("does not match pattern '%s'", k.Want)
+	case *kind.Format:
+		text = "is not a valid " + k.Want
+	case *kind.Minimum:
+		text = "must be at least " + k.Want.RatString()
+	case *kind.Maximum:
+		text = "must be at most " + k.Want.RatString()
+	case *kind.ExclusiveMinimum:
+		text = "must be more than " + k.Want.RatString()
+	case *kind.ExclusiveMaximum:
+		text = "must be less than " + k.Want.RatString()
+	case *kind.MultipleOf:
+		text = "must be a multiple of " + k.Want.RatString()
+	default:
+		text = "does not match the schema"
+		if path := ve.ErrorKind.KeywordPath(); len(path) > 0 {
+			text = fmt.Sprintf("'%s' failed", path[0])
+		}
+	}
+	at := ""
+	for _, p := range ve.InstanceLocation {
+		at += "/" + p
+	}
+	return fmt.Sprintf("at '%s': %s", at, text)
 }
 
 // Outside returns the dotted paths in v that the schema does not declare

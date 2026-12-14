@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { Link, Route, Routes, useParams } from 'react-router'
+import { Link, Route, Routes, useLocation, useParams } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { redirectToLogin } from '../api/redirect'
 import { server } from '../test/msw'
@@ -736,6 +736,58 @@ describe('Drafts', () => {
     show(['operator'], '/clusters/c1/instances/podinfo')
     await screen.findByLabelText('Replicas')
     expect(sessionStorage.length).toBe(0)
+  })
+})
+
+describe('The addon in the link', () => {
+  const route = '/clusters/c1/install?addon=podinfo'
+  const key = 'rm-draft:/clusters/c1/install'
+  const draft = (addon: string) =>
+    JSON.stringify({ addon, version: '', name: null, diff: { replicas: 7 }, freeform: '' })
+
+  it('is chosen already', async () => {
+    show(['operator'], route)
+    await waitFor(() => expect(screen.getByLabelText('Addon')).toHaveValue('podinfo'))
+    expect(await screen.findByLabelText('Replicas')).toHaveValue(1)
+  })
+
+  it('wins over a draft of another addon', async () => {
+    sessionStorage.setItem(key, draft('other'))
+    show(['operator'], route)
+    await waitFor(() => expect(screen.getByLabelText('Addon')).toHaveValue('podinfo'))
+    expect(await screen.findByLabelText('Replicas')).toHaveValue(1)
+  })
+
+  it('keeps a draft of the same addon', async () => {
+    sessionStorage.setItem(key, draft('podinfo'))
+    show(['operator'], route)
+    expect(await screen.findByLabelText('Replicas')).toHaveValue(7)
+  })
+
+  it('leaves the address when the user picks another addon, so the draft of that one counts', async () => {
+    function Search() {
+      return <p>search {useLocation().search || 'none'}</p>
+    }
+    loginAs(['operator'])
+    mock({})
+    renderWithProviders(
+      <Routes>
+        <Route
+          path="/clusters/:c/install"
+          element={
+            <>
+              <Install />
+              <Search />
+            </>
+          }
+        />
+      </Routes>,
+      route,
+    )
+    await screen.findByLabelText('Replicas')
+    expect(screen.getByText('search ?addon=podinfo')).toBeInTheDocument()
+    await userEvent.setup().selectOptions(screen.getByLabelText('Addon'), '')
+    expect(await screen.findByText('search none')).toBeInTheDocument()
   })
 })
 

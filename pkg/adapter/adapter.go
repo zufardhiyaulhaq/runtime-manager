@@ -200,6 +200,8 @@ type DriverInput struct {
 // Driver turns an instance into an ArgoCD Application. Selected by addons.type.
 type Driver interface {
 	Type() string
+	// Application builds the Application. Its error is shown to viewers and can be
+	// stored, so it must hold nothing of in.Values.
 	Application(in DriverInput) (argocd.Application, error)
 }
 

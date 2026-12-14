@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
-import { useLocation, useNavigate, useParams } from 'react-router'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { api } from '@/api/client'
 import { ApiError } from '@/api/errors'
 import type { components } from '@/api/schema'
@@ -362,15 +362,21 @@ function Editor({
   const existingValues = instance?.values ?? EMPTY
   const valuesTitle = useId()
 
+  // A link can name the addon of a new instance. A draft of another addon is older
+  // than the link, because pickAddon takes the name out of the address.
+  const [params, setParams] = useSearchParams()
+  const [linked] = useState(existing ? '' : (params.get('addon') ?? ''))
+
   // The draft is read once, when the page opens.
   const [draft] = useState<Draft | null>(() => {
     if (!canWrite) return null
     const d = loadDraft(pathname)
     if (!isDraft(d)) return null
     if (instance && d.addon !== instance.addon) return null
+    if (linked && d.addon !== linked) return null
     return d
   })
-  const [addonName, setAddonName] = useState(instance?.addon ?? draft?.addon ?? '')
+  const [addonName, setAddonName] = useState(instance?.addon ?? draft?.addon ?? linked)
   const [version, setVersion] = useState(draft?.version ?? instance?.version ?? '')
   const [name, setName] = useState<string | null>(draft?.name ?? null)
   // baseTyped is the typed name the base uses: the last valid one, after
@@ -582,6 +588,7 @@ function Editor({
   }
 
   function pickAddon(a: string) {
+    if (params.has('addon')) setParams({}, { replace: true })
     setAddonName(a)
     setVersion('')
     setFormData(null)

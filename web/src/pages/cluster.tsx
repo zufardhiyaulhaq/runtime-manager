@@ -85,6 +85,7 @@ export default function Cluster() {
   // cluster, so it cannot change them, and the delete is a release.
   const adopted = cluster.origin === 'adopted'
   const onboarding = cluster.state === 'ONBOARDING'
+  const notInstalled = cluster.auto_install_errors ?? []
   const labels = Object.entries(cluster.labels ?? {}).map(([k, v]) => `${k}=${v}`)
 
   return (
@@ -175,6 +176,32 @@ export default function Cluster() {
           <p className="text-muted-foreground">{cluster.last_error.slice(NOTE.length)}</p>
         ) : (
           cluster.last_error && <Problem error={new Error(cluster.last_error)} />
+        )}
+        {notInstalled.length > 0 && (
+          <Problem
+            error={
+              new Error(
+                'These addons were not installed when the cluster became ready. They are not tried again.' +
+                  (canWrite ? ' Install each one when its problem is solved.' : ''),
+              )
+            }
+          >
+            <ul className="mt-2 flex list-disc flex-col gap-1 pl-5">
+              {notInstalled.map((f) => (
+                <li key={f.addon}>
+                  <span className="font-mono">{f.addon}</span>: {f.error}{' '}
+                  {canWrite && (
+                    <Link
+                      className="font-medium underline"
+                      to={`/clusters/${encodeURIComponent(c)}/install?addon=${encodeURIComponent(f.addon)}`}
+                    >
+                      Install {f.addon}
+                    </Link>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </Problem>
         )}
         {isAdmin && noRv && <p role="alert">{RELOAD}</p>}
         {rotated && <p role="status">Token rotated.</p>}

@@ -439,6 +439,46 @@ describe('An adopted cluster', () => {
   })
 })
 
+describe('Automatic installs that failed', () => {
+  const failed = {
+    ...cluster,
+    auto_install_errors: [
+      { addon: 'cert-manager', error: "the cluster's Kubernetes version is not known yet" },
+      { addon: 'web', error: '<b>depends</b> on "dns"' },
+    ],
+  }
+
+  it('lists each addon with its error, and links to its install page', async () => {
+    show(['operator'], { cluster: failed })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('These addons were not installed when the cluster became ready')
+    const items = within(alert).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(items[0]).toHaveTextContent(
+      "cert-manager: the cluster's Kubernetes version is not known yet",
+    )
+    expect(items[1]).toHaveTextContent('<b>depends</b> on "dns"')
+    expect(within(alert).getByRole('link', { name: 'Install cert-manager' })).toHaveAttribute(
+      'href',
+      '/clusters/c1/install?addon=cert-manager',
+    )
+  })
+
+  it('shows a viewer the errors, without a link', async () => {
+    show(['viewer'], { cluster: failed })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('cert-manager')
+    expect(alert).not.toHaveTextContent('Install each one')
+    expect(within(alert).queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  it('shows nothing when none failed', async () => {
+    show(['operator'], { cluster: { ...cluster, auto_install_errors: [] } })
+    expect(await screen.findByText('Ready')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
 describe('An onboarded cluster that is ONBOARDING', () => {
   const onboarding = { ...cluster, origin: 'onboarded', state: 'ONBOARDING' }
 
