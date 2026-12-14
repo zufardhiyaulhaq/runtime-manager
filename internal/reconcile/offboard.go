@@ -52,7 +52,8 @@ import (
 // delete, because an offboard with more cascade deletes than the breaker allows in
 // one minute waits between them (see takeSlot). A failure of ArgoCD on the project,
 // the list or a record is a clusterError: its time counts only when ArgoCD works
-// for another cluster (see pass).
+// for another cluster (see pass). A delete of a record that fails while the list of
+// records works always counts (see clusterlogin.DeleteRecord).
 func (m *Manager) offboard(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, op *store.Operation) error {
 	if err := m.clearProjectError(ctx, cl); err != nil {
 		return err

@@ -451,3 +451,43 @@ func TestOffboardServerErrorIsPerCluster(t *testing.T) {
 		})
 	}
 }
+
+// A proxy that refuses the path of one cluster record (it has %2F in it) stops
+// only the offboard that needs it. That one shows what to do and times out.
+func TestRefusedRecordDeleteDoesNotStopOthers(t *testing.T) {
+	const server = "https://10.0.0.10:6443"
+	e := newEnv(t, config.Reconcile{Interval: time.Minute, OperationTimeout: 15 * time.Minute})
+	advance := e.clock()
+	e.cluster("c2")
+	e.addon("a", "cascade")
+	storetest.Exec(t, e.store, `UPDATE clusters SET record_servers = $1 WHERE name = 'c1'`, []string{server})
+	e.argo.PutCluster(api.Cluster{Name: "c1", Server: server})
+	e.argo.ProxyNotFound("DELETE /api/v1/clusters")
+	off, op := e.offboarding("c1", "orphan"), e.install("c2", "a")
+	m := reconcile.New(e.deps)
+	e.pass(m)
+	e.healthy("c2-a")
+	e.pass(m)
+	if got := e.op(op.ID); got.State != store.OpSucceeded {
+		t.Errorf("install on c2 = %s %q, want SUCCEEDED", got.State, got.Message)
+	}
+	if got := e.op(off.ID); got.State != store.OpRunning || !strings.Contains(got.Message, "allow %2F in paths") {
+		t.Errorf("offboard = %s %q, want RUNNING with what to do", got.State, got.Message)
+	}
+	e.spend(m, advance, 18*time.Minute)
+	if got := e.op(off.ID); got.State != store.OpFailed || !strings.Contains(got.Message, "timed out after 15m0s: deleting the ArgoCD cluster record: delete the record at "+server) {
+		t.Errorf("offboard = %s %q, want FAILED", got.State, got.Message)
+	}
+	cl, err := e.store.GetCluster(bg, "c1")
+	if err != nil || cl.State != store.ClusterOffboarding || len(cl.RecordServers) != 1 || len(e.argo.ClustersNamed("c1")) != 1 {
+		t.Errorf("c1 = %s, record_servers %v, %v: want OFFBOARDING with its record", cl.State, cl.RecordServers, err)
+	}
+
+	// The proxy is corrected: a new offboard ends.
+	e.argo.EndProxyNotFound()
+	off = e.offboarding("c1", "orphan")
+	e.pass(m)
+	if got := e.op(off.ID); got.State != store.OpSucceeded || len(e.argo.ClustersNamed("c1")) != 0 {
+		t.Errorf("offboard = %s %q, want SUCCEEDED", got.State, got.Message)
+	}
+}

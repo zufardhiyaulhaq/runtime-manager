@@ -39,9 +39,14 @@ func CheckURL(tx *store.Tx, ac *argocd.Client) (store.ArgoCDInstance, error) {
 		return now, err
 	}
 	if !now.SameURL(inst.URL) {
-		return now, fail(http.StatusConflict, "the url of ArgoCD instance %s changed during this call: send the call again", inst.Name)
+		return now, URLChanged(inst.Name)
 	}
 	return now, nil
+}
+
+// URLChanged is the *Error 409 of CheckURL.
+func URLChanged(instance string) error {
+	return fail(http.StatusConflict, "the url of ArgoCD instance %s changed during this call: send the call again", instance)
 }
 
 // CheckURLNow is CheckURL in its own transaction, for right before a push.
@@ -143,6 +148,27 @@ func MineOf(ctx context.Context, st *store.Store, cl store.Cluster) *Mine {
 	}}
 	if cl.State != store.ClusterOffboarded {
 		m.Servers = cl.RecordServers
+	}
+	return m
+}
+
+// MineOfOnboarding is MineOf for an onboarding that works with ac. A change of the
+// url of the ArgoCD instance empties the list of an unfinished onboarding, because
+// its records are in the old ArgoCD. So Save refuses, with the error of CheckURL,
+// once the url is another one than that of ac: the list would come back, and count
+// as proof in the new ArgoCD. cl must be from the time when the instance had the url
+// of ac.
+func MineOfOnboarding(ctx context.Context, st *store.Store, ac *argocd.Client, cl store.Cluster) *Mine {
+	m := MineOf(ctx, st, cl)
+	m.Save = func(servers []string) error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), RowTimeout)
+		defer cancel()
+		return st.InTx(ctx, func(tx *store.Tx) error {
+			if _, err := CheckURL(tx, ac); err != nil {
+				return err
+			}
+			return tx.SetRecordServers(cl.Name, servers)
+		})
 	}
 	return m
 }
@@ -355,6 +381,11 @@ func Foreign(recs []api.Cluster, name string, ours []string) []string {
 // record that is already gone, and 404 for a path its gateway cannot route.
 // So after any error the server is listed again, and the record counts as
 // deleted only when it is no longer listed.
+//
+// When the list still shows it, ArgoCD works and only this delete does not. The
+// error then has the text of the delete's error, but wraps nothing: its kind would
+// say that ArgoCD is down, or that the record is gone. When the list fails too, the
+// error wraps both.
 func DeleteRecord(ctx context.Context, c *argocd.Client, server string) error {
 	derr := c.DeleteClusterByServer(ctx, server)
 	if derr == nil {
@@ -366,10 +397,21 @@ func DeleteRecord(ctx context.Context, c *argocd.Client, server string) error {
 	}
 	for _, r := range recs {
 		if r.Server == server {
-			return derr
+			return errors.New(derr.Error() + proxyHint(derr))
 		}
 	}
 	return nil
+}
+
+// proxyHint says what to do when something in front of ArgoCD refused the delete of
+// a record. That path is the only one with a server in it, and so with "%2F": some
+// proxies refuse it, or change it.
+func proxyHint(err error) string {
+	var ae *argocd.Error
+	if !errors.As(err, &ae) || ae.Own() || errors.Is(err, argocd.ErrTimeout) {
+		return ""
+	}
+	return "; a proxy in front of ArgoCD may refuse an encoded slash (%2F) in a path: allow %2F in paths there, or delete the record in ArgoCD by hand"
 }
 
 // ShownServers lists servers for a message, each as validate.ShownURL shows it.

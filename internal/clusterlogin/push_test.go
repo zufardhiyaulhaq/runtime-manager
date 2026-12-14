@@ -224,6 +224,61 @@ func TestPushDeleteMissingIsGone(t *testing.T) {
 	}
 }
 
+// A record that cannot be deleted while the list works is a problem of that one
+// record. The kind of the delete's error says nothing more, so it is left out:
+// callers would take it for a failure of the whole ArgoCD, or for "gone".
+func TestDeleteRecordStillThere(t *testing.T) {
+	const hint = "a proxy in front of ArgoCD may refuse an encoded slash (%2F) in a path"
+	for name, tc := range map[string]struct {
+		fail func(f *argocdfake.Server)
+		text string
+		hint bool
+	}{
+		"a proxy's 404":         {func(f *argocdfake.Server) { f.ProxyNotFound("DELETE /api/v1/clusters") }, "404", true},
+		"a proxy's 400":         {func(f *argocdfake.Server) { f.FailNext("DELETE /api/v1/clusters", 400) }, "400", true},
+		"a proxy's 401":         {func(f *argocdfake.Server) { f.FailNext("DELETE /api/v1/clusters", 401) }, "401", true},
+		"a proxy's 504":         {func(f *argocdfake.Server) { f.FailNext("DELETE /api/v1/clusters", 504) }, "504", false},
+		"no answer":             {func(f *argocdfake.Server) { f.Hang("DELETE", "https:") }, "no answer in time", false},
+		"ArgoCD's own 500":      {func(f *argocdfake.Server) { f.FailNextWith("DELETE /api/v1/clusters", 500, 13) }, "500", false},
+		"ArgoCD's own 403":      {func(f *argocdfake.Server) { f.FailNextWith("DELETE /api/v1/clusters", 403, 7) }, "403", false},
+		"ArgoCD's own 404":      {func(f *argocdfake.Server) { f.FailNextWith("DELETE /api/v1/clusters", 404, 5) }, "404", false},
+		"ArgoCD's own 401 (16)": {func(f *argocdfake.Server) { f.FailNextWith("DELETE /api/v1/clusters", 401, 16) }, "401", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, f := argo(t)
+			c := argocd.New(adapter.ArgoCDInstance{Name: "a1", URL: f.URL(), Token: "argo-token"}, &http.Client{Timeout: 300 * time.Millisecond})
+			f.PutCluster(rec("c1", oldServer, "old"))
+			tc.fail(f)
+			err := clusterlogin.DeleteRecord(ctx, c, oldServer)
+			if err == nil {
+				t.Fatal("no error, and the record is still there")
+			}
+			for _, kind := range []error{argocd.ErrUnavailable, argocd.ErrServer, argocd.ErrTimeout, argocd.ErrNotFound, argocd.ErrUnauthorized} {
+				if errors.Is(err, kind) {
+					t.Errorf("err is a %q: %v", kind, err)
+				}
+			}
+			var ae *argocd.Error
+			if errors.As(err, &ae) {
+				t.Errorf("err has the status of the delete: %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.text) || strings.Contains(err.Error(), hint) != tc.hint {
+				t.Errorf("err = %v, want %q, and what to do about a proxy: %v", err, tc.text, tc.hint)
+			}
+		})
+	}
+}
+
+// When the list fails too, the whole ArgoCD can be down.
+func TestDeleteRecordListFailsToo(t *testing.T) {
+	c, f := argo(t)
+	f.PutCluster(rec("c1", oldServer, "old"))
+	f.ProxyNotFound("/api/v1/clusters")
+	if err := clusterlogin.DeleteRecord(ctx, c, oldServer); !errors.Is(err, argocd.ErrUnavailable) {
+		t.Errorf("err = %v, want ErrUnavailable", err)
+	}
+}
+
 // mine is a Mine that saves nowhere.
 func mine(servers ...string) *clusterlogin.Mine {
 	return &clusterlogin.Mine{Servers: servers, Save: func([]string) error { return nil }}

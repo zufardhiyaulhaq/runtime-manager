@@ -57,7 +57,7 @@ func TestOnboardConcurrentDifferentSpecs(t *testing.T) {
 func TestOnboardForeignSameNameRecord409(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
-	const foreign = "https://10.9.9.9:6443"
+	const foreign = "https://10.0.0.99:6443"
 	h.argo.PutCluster(argoapi.Cluster{Name: "c1", Server: foreign})
 	r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
 	if r.Code != 409 || !strings.Contains(r.Body.String(), "c1") || !strings.Contains(r.Body.String(), foreign) {

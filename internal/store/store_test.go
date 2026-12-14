@@ -222,3 +222,25 @@ func TestPoolSize(t *testing.T) {
 		s.Close()
 	}
 }
+
+// A build stays ready on the schema of a later one: during a rollout, the old
+// replicas serve while the first new one has migrated already.
+func TestMigratedOnALaterSchema(t *testing.T) {
+	t.Parallel()
+	s := storetest.Open(t)
+	want := func(when string, want bool) {
+		t.Helper()
+		if ok, err := s.Migrated(ctx); err != nil || ok != want {
+			t.Errorf("%s: Migrated = %v, %v, want %v", when, ok, err, want)
+		}
+	}
+	want("an empty database", false)
+	migrateTo(t, s, len(store.MigrationNames())-1)
+	want("one migration is missing", false)
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want("all migrations", true)
+	storetest.Exec(t, s, `INSERT INTO schema_migrations VALUES ($1)`, len(store.MigrationNames())+1)
+	want("a later build migrated", true)
+}

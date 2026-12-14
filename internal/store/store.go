@@ -208,7 +208,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return nil
 }
 
-// Migrated reports whether every embedded migration has been applied.
+// Migrated reports whether every embedded migration has been applied. More of them
+// is fine: a later build ran its own. So during a rollout the replicas of this build
+// stay ready, also after the first new one has migrated.
 func (s *Store) Migrated(ctx context.Context) (bool, error) {
 	var n int
 	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n)
@@ -219,7 +221,7 @@ func (s *Store) Migrated(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return n == len(MigrationNames()), nil
+	return n >= len(MigrationNames()), nil
 }
 
 func migrationVersion(name string) (int, error) {

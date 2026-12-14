@@ -78,6 +78,10 @@ const (
 	maxProxyText = 200
 )
 
+// Own reports whether ArgoCD itself gave this error, and not something in front of
+// it.
+func (e *Error) Own() bool { return e.code != 0 }
+
 // Refused reports whether ArgoCD itself refused the request, so it changed
 // nothing: its own error with a 4xx status. A 408 is a timeout, not an answer.
 func (e *Error) Refused() bool {

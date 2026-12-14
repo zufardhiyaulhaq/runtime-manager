@@ -5,12 +5,13 @@
 - Versions follow SemVer. The chart version and the image tag move together: chart `X.Y.Z` runs image `vX.Y.Z`.
 - Before 1.0, a minor version (`0.Y.0`) may change the config or the API. This page says so.
 - A published chart version is never changed. A fix is a new version.
-- Database migrations run at start, once, even with many replicas. They only move forward. Back up PostgreSQL before an upgrade, and keep `RUNTIME_MANAGER_DB_KEY`.
+- Database migrations run at start, once, even with many replicas. They only move forward.
+- **Back up PostgreSQL before every upgrade, and keep `RUNTIME_MANAGER_DB_KEY`.** After a migration, the backup is the only way back to the older version. See [Roll back](#roll-back).
 
 ## How to upgrade
 
 1. Read the entry for your target version below.
-2. Back up the database.
+2. Back up the database. Check that you can restore the backup.
 3. Run:
 
    ```console
@@ -21,7 +22,19 @@
 
 4. [Verify the image](setup/install.md#verify-the-image) if you want to check the release.
 
-To roll back the chart, use `helm rollback`. A new version may have changed the database, so restore the backup if the old version does not start. Read the [notes on older builds](#changes-of-milestone-m7-adopt-clusters) before you roll back from a build that has adopted clusters.
+When the new version has a migration, the first new pod runs it at start. The old pods then work on the new schema until they stop. A build from before 0.1.0 can be not Ready from that moment: see [its notes](#changes-of-milestone-m7-adopt-clusters).
+
+## Roll back
+
+When no migration ran since the older version, `helm rollback` is enough. The entry of each version names its migrations.
+
+After a migration, `helm rollback` alone is not enough. The older version starts on the newer schema, but it was not made for it, and no migration goes back. You need the backup from before the upgrade:
+
+1. Stop all replicas. For the chart: `kubectl scale deployment runtime-manager -n runtime-manager --replicas=0`. Wait until no pod is left.
+2. Restore the backup.
+3. Start the older version with `helm rollback`. Check that its pods are Ready.
+
+The restored database does not have the changes that were made after the backup. Compare it with ArgoCD before you change anything: clusters and addons from that time can still be there.
 
 ## 0.1.0 (first release)
 
@@ -36,6 +49,11 @@ Known limits:
 
 No version has this yet. Read it if you run a build from `main` before 0.1.0.
 
+- **This upgrade has migrations `0006` to `0009`, so a rollback needs the backup.** An older build starts on the new schema, but its `/readyz` answers `503` and never gets better, so it gets no traffic. This has 2 results:
+  - During the rollout, the old replicas are not Ready as soon as the first new pod has migrated. The API does not answer until that pod is Ready. If that pod fails, no replica serves the API. Then correct the cause, or [roll back](#roll-back) with the backup.
+  - `helm rollback` without a restore gives pods that are never Ready.
+
+  From this build on, a replica stays Ready on the schema of a later version. So the next upgrades do not have this gap.
 - **Migration `0006_cluster_origin.sql`** runs at start. It adds `origin` to every cluster (`onboarded` for the ones you have) and a list of servers for onboardings that are not finished. It also replaces the function that writes the cluster events. It only moves forward.
 - **Onboarding never takes over a record it did not make.** Before, an onboard call replaced the login in an ArgoCD record with the same name and server. Now it answers `409` and names `:adopt`, and nothing is stored. To use runtime-manager on such a cluster, [adopt it](concepts/clusters.md#adopt-a-cluster-argocd-already-has). A script that relied on the old behavior must change.
 - **Only labelled objects are changed.** runtime-manager changes or deletes an AppProject or an Application only when it has the label `runtime-manager.io/managed-by=runtime-manager`. Onboarding answers `409` when a project `addons-<cluster>` without the label exists. Before, onboarding replaced the spec of such a project, and ArgoCD did not add the label. After the upgrade, the cluster of such a project shows a `last_error` that starts with `project:`, and nothing on it is changed. If the project is only for runtime-manager, add the label to it. See [What belongs to runtime-manager](concepts/clusters.md#what-belongs-to-runtime-manager).
@@ -62,18 +80,18 @@ No version has this yet. Read it if you run a build from `main` before 0.1.0.
   2. If the endpoint comes from an inventory, correct the inventory too. Until then, it reports this cluster as an error and does not update its env and labels.
   3. Send `PATCH /v1/clusters/<c>/argocd-endpoint` with the new `proxy_url` or `server`. An empty `proxy_url` removes the proxy. For an ArgoCD instance, send `PATCH /v1/argocd-instances/<i>` with the new `url`. The endpoint of an adopted cluster cannot change: release it, correct its record in ArgoCD, and adopt it again.
   4. Change the password itself, at the proxy, the API server or ArgoCD. The old value stays readable in the audit log, which is never deleted, and in the params of old Operations. The entries of step 3 have it too. It can also be in the `inventory_note` of a cluster until the inventory is corrected, and in an old `last_error`.
-- **A new `url` of an ArgoCD instance needs the token again.** Before, a `PATCH` of the `url` kept the stored token and sent it to the new address. Now it removes the token, and nothing runs on the clusters of the instance until `PUT /v1/argocd-instances/<i>/credentials`. That call answers `409` when the ArgoCD has no record of the clusters of the instance, also when you only replace a token. The `namespace` cannot change while a cluster uses the instance. A script that changes the `url` must set the token after it. See [Move an ArgoCD to a new URL](setup/argocd.md#move-an-argocd-to-a-new-url).
+- **A new `url` of an ArgoCD instance needs the token again.** Before, a `PATCH` of the `url` kept the stored token and sent it to the new address. Now it removes the token, and nothing runs on the clusters of the instance until `PUT /v1/argocd-instances/<i>/credentials`. That call answers `409` when the ArgoCD has no record of the clusters of the instance, also when you only replace a token. A cluster whose onboarding is not finished loses the proof of its record, so its next onboard call can answer `409` and name `:adopt`. The `namespace` cannot change while a cluster uses the instance. A script that changes the `url` must set the token after it. See [Move an ArgoCD to a new URL](setup/argocd.md#move-an-argocd-to-a-new-url).
 - **Slow connections are closed.** A client has 30 seconds to send a whole request, and a connection with no request is closed after 2 minutes. Long calls such as an onboarding are not cut.
 - **A replica that stops lets running calls end.** Before, it waited 30 seconds and then ended calls that still worked, also one that had already changed ArgoCD. Now the reconciler stops first, and calls have up to 75 seconds. The chart sets `terminationGracePeriodSeconds: 90`, so a rollout can take longer. If you do not use the chart, set at least 90 seconds in your own Deployment.
-- **The timeout of an Operation counts only the time in which runtime-manager works on it.** Before, it counted from the start, so every Operation that waited in an outage of ArgoCD failed right after it. Migration `0009_operation_active_time.sql` adds 2 columns for this. Operations that run during the upgrade start at 0. An older build ignores the columns.
+- **The timeout of an Operation counts only the time in which runtime-manager works on it.** Before, it counted from the start, so every Operation that waited in an outage of ArgoCD failed right after it. Migration `0009_operation_active_time.sql` adds 2 columns for this. Operations that run during the upgrade start at 0. An older build can still be the leader during the rollout. It does not use the columns, and it counts from the start as before.
 - **A large offboard with `mode=uninstall` does not trip the delete breaker.** It sends its cascade deletes over some minutes. See [ArgoCD instances](concepts/clusters.md#argocd-instances).
 - **An addon can depend on an `IMPORTED` one.** Before, its install waited until it timed out. Now it runs at once.
 - **Event data has `origin`.** Every `cluster.` event now has `origin` in `data` (`onboarded` or `adopted`). A sink that reads `data` with a strict schema must allow the new field. Two new types are added: `cluster.adopted` and `cluster.released` (see [Events](concepts/events.md)).
-- **Older builds can delete an ArgoCD record.** A build from before M7 does not know adopted clusters. When it runs the release of an adopted cluster, it deletes the ArgoCD record. During a rolling upgrade an old replica can be the leader for a while, and after a rollback it can be the leader again. So:
+- **Older builds can delete an ArgoCD record.** A build from before M7 does not know adopted clusters. When it runs the release of an adopted cluster, it deletes the ArgoCD record. During a rolling upgrade an old replica can be the leader for a while, also when it is not Ready. So:
   - Adopt nothing until every replica runs the new build.
   - Do not run an older build against a database that has adopted clusters.
-  - Before a rollback, check that no adopted cluster is `OFFBOARDING`. While the old build runs, adopt and release nothing.
-- **An older build does not keep the list of servers.** This is also true for a build of M7 from before migration `0007`. It deletes every ArgoCD record with the cluster's name. When an onboarding ends, it empties the list, and it does not update the list when it moves a cluster. Migration `0007` does not run a second time. So after a rollback, or while old and new replicas run together, onboard and move nothing. If it happened, run this statement after all replicas run the new build again. First check in ArgoCD that runtime-manager made the records at these servers:
+  - Roll back only with the backup from before the upgrade. It has no adopted clusters. Their ArgoCD records and addons stay as they are, and you can adopt the clusters again after the next upgrade.
+- **An older build does not keep the list of servers.** This is also true for a build of M7 from before migration `0007`. It deletes every ArgoCD record with the cluster's name. When an onboarding ends, it empties the list, and it does not update the list when it moves a cluster. Migration `0007` does not run a second time on the same database. So while old and new replicas run together, onboard and move nothing. If it happened, run this statement after all replicas run the new build. First check in ArgoCD that runtime-manager made the records at these servers:
 
   ```sql
   UPDATE clusters SET record_servers = ARRAY[rtrim(argocd_endpoint->>'server', '/')]

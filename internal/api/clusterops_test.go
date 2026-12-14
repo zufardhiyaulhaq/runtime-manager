@@ -286,7 +286,7 @@ func TestRotateLeftoverSetsLastError(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
 	cur := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
-	const other = "https://10.9.9.9:6443"
+	const other = "https://10.0.0.99:6443"
 	h.argo.PutCluster(argoapi.Cluster{Name: "c1", Server: other})
 	storetest.Exec(t, h.store, `UPDATE clusters SET record_servers = $1`, []string{argoServer, other}) // from a move
 	h.argo.FailClusterDelete(other)

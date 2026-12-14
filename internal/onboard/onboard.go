@@ -254,10 +254,11 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	// is in record_servers, which step 0 does not change.
 	var row store.Cluster
 	done := false
-	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
+	err = s.Store.InTx(ctx, func(tx *store.Tx) (err error) {
 		// First: after this the instance cannot change its namespace, so what
-		// the rest of the call reads of it stays true.
-		inst, err := tx.ShareArgoCDInstance(req.ArgoCDInstance)
+		// the rest of the call reads of it stays true. Its url can change, and
+		// argoCD checks that.
+		inst, err = tx.ShareArgoCDInstance(req.ArgoCDInstance)
 		if err != nil {
 			return err
 		}
@@ -343,13 +344,14 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 			}
 		}
 	}
-	resolved, err := s.Registry.Get(ctx, req.ArgoCDInstance)
+	// inst and row are from one transaction, so the record_servers of row are in
+	// the ArgoCD of ac.
+	ac, err := s.argoCD(ctx, inst)
 	if err != nil {
-		return row, false, fail(http.StatusUnprocessableEntity, "%v", err)
+		return row, false, err
 	}
-	ac := s.NewArgoCD(resolved)
 	// The push checks the records again, for one made since checkStart.
-	if err := clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, clusterlogin.MineOf(ctx, s.Store, row)); err != nil {
+	if err := clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, clusterlogin.MineOfOnboarding(ctx, s.Store, ac, row)); err != nil {
 		return row, false, recordErr(err)
 	}
 	repos, err := s.Store.CatalogRepoURLs(ctx)
@@ -389,6 +391,11 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		if cur.State != store.ClusterOnboarding {
 			return fail(http.StatusConflict, "cluster %s is %s", req.Name, cur.State)
 		}
+		if !slices.Contains(cur.RecordServers, row.Endpoint.Server) {
+			// The push added it. Only a url that changed, and then changed back,
+			// takes it out. Without it, nothing knows that the record is ours.
+			return loginErr(clusterlogin.URLChanged(req.ArgoCDInstance))
+		}
 		if _, err := tx.SetClusterLogin(req.Name, row.Endpoint, row.AuthConfig, login.RefsHash); err != nil {
 			return err
 		}
@@ -402,6 +409,19 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	return row, err == nil && created, err
 }
 
+// argoCD is a client for inst with its token, or an *Error: 422 without a token, and
+// 409 when the url changed since inst was read.
+func (s *Service) argoCD(ctx context.Context, inst store.ArgoCDInstance) (*argocd.Client, error) {
+	resolved, err := s.Registry.Get(ctx, inst.Name)
+	if err != nil {
+		return nil, fail(http.StatusUnprocessableEntity, "%v", err)
+	}
+	if !inst.SameURL(resolved.URL) {
+		return nil, loginErr(clusterlogin.URLChanged(inst.Name))
+	}
+	return s.NewArgoCD(resolved), nil
+}
+
 // loginErr turns a *clusterlogin.Error into an error of this package.
 func loginErr(err error) error {
 	var le *clusterlogin.Error
@@ -413,7 +433,10 @@ func loginErr(err error) error {
 
 // recordErr maps an error of CheckNew or PushNew.
 func recordErr(err error) error {
+	var le *clusterlogin.Error
 	switch {
+	case errors.As(err, &le): // the url of the ArgoCD changed
+		return loginErr(le)
 	case errors.Is(err, clusterlogin.ErrSave):
 		return err
 	case errors.Is(err, clusterlogin.ErrServerTaken), errors.Is(err, clusterlogin.ErrNameTaken):
@@ -464,12 +487,11 @@ func (s *Service) checkStart(ctx context.Context, want store.Cluster, inst store
 	if err := s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, cur, want) }); err != nil {
 		return err
 	}
-	resolved, err := s.Registry.Get(ctx, want.ArgoCDInstance)
+	ac, err := s.argoCD(ctx, inst)
 	if err != nil {
-		return fail(http.StatusUnprocessableEntity, "%v", err)
+		return err
 	}
-	ac := s.NewArgoCD(resolved)
-	if err := clusterlogin.CheckNew(ctx, ac, want.Name, want.Endpoint.Server, clusterlogin.MineOf(ctx, s.Store, cur)); err != nil {
+	if err := clusterlogin.CheckNew(ctx, ac, want.Name, want.Endpoint.Server, clusterlogin.MineOfOnboarding(ctx, s.Store, ac, cur)); err != nil {
 		return recordErr(err)
 	}
 	_, err = CheckProject(ctx, ac, want.Name)

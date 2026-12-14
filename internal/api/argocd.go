@@ -138,6 +138,14 @@ func (s *Server) updateArgoCDInstance(w http.ResponseWriter, r *http.Request) {
 		if i, err = tx.UpdateArgoCDInstance(i, rv); err != nil {
 			return err
 		}
+		if moved {
+			// Their records can be in another ArgoCD. An onboarding that runs now
+			// cannot write its list again: see clusterlogin.MineOfOnboarding. The
+			// lists of other clusters stay: sameArgoCD checks that these are here.
+			if err := tx.ForgetOnboardingRecords(i.Name); err != nil {
+				return err
+			}
+		}
 		return audit(tx, r, "update", "argocd_instance", i.Name, cur, i)
 	})
 	if err != nil {

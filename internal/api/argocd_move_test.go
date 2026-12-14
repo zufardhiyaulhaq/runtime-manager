@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -836,5 +837,170 @@ func TestApprovedMoveWhileURLChanges(t *testing.T) {
 	}
 	if got := h.op(op.ID); got.State != store.OpSucceeded || h.cluster("c1").Endpoint.Server != newServer {
 		t.Errorf("operation = %+v", got)
+	}
+}
+
+// wrongArgoCD is an instance a1 with the url of the wrong ArgoCD (h.argo, behind
+// old), and the right one, in which a team has a record c1 at server.
+func wrongArgoCD(t *testing.T, server string) (h *harness, old *front, right *argocdfake.Server) {
+	t.Helper()
+	h = newHarness(t)
+	old = newFront(t, h.argo.URL())
+	if r := h.do("POST", "/v1/argocd-instances", map[string]any{"name": "a1", "url": old.URL}); r.Code != 201 {
+		t.Fatalf("create: %d %s", r.Code, r.Body)
+	}
+	if r := h.putToken("a1", "argo-token"); r.Code != 204 {
+		t.Fatalf("credentials: %d %s", r.Code, r.Body)
+	}
+	right = argocdfake.New("argo-token")
+	t.Cleanup(right.Close)
+	right.PutCluster(owned("c1", server, map[string]string{"env": "prod"}))
+	return h, old, right
+}
+
+// correctURL gives a1 the url and the token of the right ArgoCD.
+func (h *harness) correctURL(right *argocdfake.Server) {
+	h.t.Helper()
+	h.moveArgoCD("a1", right.URL())
+	if r := h.putToken("a1", "argo-token"); r.Code != 204 {
+		h.t.Errorf("credentials: %d %s", r.Code, r.Body)
+	}
+}
+
+// teamRecordIsSafe fails unless an onboarding of c1 at server leaves the team's
+// record in the right ArgoCD as it is, and names the way on, which works.
+func (h *harness) teamRecordIsSafe(right *argocdfake.Server, server string) {
+	h.t.Helper()
+	if got := h.cluster("c1"); got.State != store.ClusterOnboarding || len(got.RecordServers) != 0 {
+		h.t.Errorf("c1 is %s with record_servers %v, want ONBOARDING with none", got.State, got.RecordServers)
+	}
+	wantError(h.t, h.do("POST", "/v1/clusters", onboardAt(server)), 409, "/v1/clusters/c1:adopt")
+	want := map[string]argoapi.Cluster{server: owned("c1", server, map[string]string{"env": "prod"})}
+	if got := right.Clusters(); !reflect.DeepEqual(got, want) {
+		h.t.Errorf("the records in the right ArgoCD changed: %d, the team's is the same: %v", len(got), reflect.DeepEqual(got[server], want[server]))
+	}
+	if r := h.adopt("c1", map[string]any{"argocd_instance": "a1"}); r.Code != 201 {
+		h.t.Errorf("adopt: %d %s", r.Code, r.Body)
+	}
+}
+
+// An onboarding made its record in the wrong ArgoCD and failed. That proves nothing
+// about a record at the same server in the right one.
+func TestURLChangeForgetsRecordsOfOnboarding(t *testing.T) {
+	h, _, right := wrongArgoCD(t, argoServer)
+	h.argo.FailNext("POST /api/v1/projects", 500)
+	wantError(t, h.do("POST", "/v1/clusters", onboardAt(argoServer)), 502, "project")
+	h.wantRecordServers(argoServer)
+	h.correctURL(right)
+	h.teamRecordIsSafe(right, argoServer)
+}
+
+// The url changes while an onboarding runs. Whatever the onboarding still does, it
+// does not bring the servers of the old ArgoCD back into the row, and it does not
+// use them in the new one.
+func TestURLChangeDuringOnboard(t *testing.T) {
+	// atList runs f when the old ArgoCD gets the nth list of records from now.
+	atList := func(old *front, nth int, f func()) {
+		old.mu.Lock()
+		defer old.mu.Unlock()
+		old.hold = func(r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/clusters" {
+				return
+			}
+			if nth--; nth == 0 {
+				f()
+			}
+		}
+	}
+	// half leaves c1 ONBOARDING with our record at argoServer.
+	half := func(h *harness) {
+		h.argo.FailNext("POST /api/v1/projects", 500)
+		wantError(h.t, h.do("POST", "/v1/clusters", onboardAt(argoServer)), 502, "project")
+	}
+	for name, tc := range map[string]struct {
+		server string // of the onboarding
+		setup  func(h *harness, old *front, change func())
+	}{
+		"before the first check": {argoServer, func(h *harness, old *front, change func()) {
+			half(h)
+			// The list is shorter after the check: there is no record at otherServer.
+			storetest.Exec(h.t, h.store, `UPDATE clusters SET record_servers = $1`, []string{argoServer, otherServer})
+			h.argo.PutCluster(owned("c1", teamServer, nil))
+			atList(old, 1, change)
+		}},
+		"during the login": {argoServer, func(h *harness, _ *front, change func()) {
+			half(h)
+			*h.beforeLogin = change
+		}},
+		"before the list is saved": {argoServer, func(_ *harness, old *front, change func()) {
+			atList(old, 3, change) // the first check, the second check, the push
+		}},
+		"after the create": {otherServer, func(h *harness, old *front, change func()) {
+			half(h)
+			atList(old, 4, change) // the push lists again to delete the old record
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, old, right := wrongArgoCD(t, tc.server)
+			var once sync.Once
+			changed := false
+			tc.setup(h, old, func() { once.Do(func() { changed = true; h.correctURL(right) }) })
+			r := h.do("POST", "/v1/clusters", onboardAt(tc.server))
+			*h.beforeLogin = nil
+			if !changed {
+				t.Fatalf("the url did not change during the call: %d %s", r.Code, r.Body)
+			}
+			wantError(t, r, 409, "the url of ArgoCD instance a1 changed during this call")
+			h.teamRecordIsSafe(right, tc.server)
+		})
+	}
+}
+
+// The url changes and comes back while an onboarding runs. The list of our records
+// is lost, so the cluster does not become READY without it.
+func TestURLChangesBackDuringOnboard(t *testing.T) {
+	h, old, right := wrongArgoCD(t, argoServer)
+	entered, release := h.argo.HoldNextClusterCreate()
+	defer release()
+	out := async(func() resp { return h.do("POST", "/v1/clusters", onboardAt(argoServer)) })
+	<-entered
+	h.moveArgoCD("a1", right.URL())
+	h.moveArgoCD("a1", old.URL)
+	release()
+	wantError(t, <-out, 409, "the url of ArgoCD instance a1 changed during this call")
+	if c := h.cluster("c1"); c.State != store.ClusterOnboarding {
+		t.Errorf("state = %s", c.State)
+	}
+}
+
+// Only the url matters, and only an onboarding of this instance that is not
+// finished: PUT credentials checks that a READY or OFFBOARDING cluster is there.
+func TestURLChangeKeepsOtherLists(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	h.seedArgoCD("a2")
+	for i, r := range [][3]string{{"on", "a1", store.ClusterOnboarding}, {"ready", "a1", store.ClusterReady}, {"off", "a1", store.ClusterOffboarding}, {"on2", "a2", store.ClusterOnboarding}} {
+		server := fmt.Sprintf("https://10.0.0.%d:6443", i+1)
+		h.putRow(r[0], r[1], server, r[2])
+		storetest.Exec(t, h.store, `UPDATE clusters SET record_servers = $2 WHERE name = $1`, r[0], []string{server})
+	}
+	lists := func() string {
+		var got string
+		for _, n := range []string{"on", "ready", "off", "on2"} {
+			got += fmt.Sprintf("%s:%d ", n, len(h.cluster(n).RecordServers))
+		}
+		return got
+	}
+	for _, change := range []map[string]any{{"status": "draining"}, {"url": h.argo.URL() + "/"}} {
+		if r := h.patchArgoCD("a1", change); r.Code != 200 {
+			t.Fatalf("%v: %d %s", change, r.Code, r.Body)
+		}
+		if got := lists(); got != "on:1 ready:1 off:1 on2:1 " {
+			t.Errorf("after %v = %s", change, got)
+		}
+	}
+	h.moveArgoCD("a1", "https://argocd.example.com")
+	if got := lists(); got != "on:0 ready:1 off:1 on2:1 " {
+		t.Errorf("after the new url = %s", got)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
@@ -128,21 +129,40 @@ func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 // record after an offboard started. It does not bump rv: nothing a caller sees
 // changed.
 func (s *Store) SetRecordServers(ctx context.Context, name string, servers []string) error {
-	return s.setRecordServers(ctx, name, servers, ClusterOnboarding, ClusterReady)
+	return setRecordServers(ctx, s.pool, name, servers, ClusterOnboarding, ClusterReady)
+}
+
+// SetRecordServers is Store.SetRecordServers inside the transaction.
+func (t *Tx) SetRecordServers(name string, servers []string) error {
+	return setRecordServers(t.ctx, t.tx, name, servers, ClusterOnboarding, ClusterReady)
+}
+
+// ForgetOnboardingRecords empties record_servers of every onboarding of an ArgoCD
+// instance that is not finished. The list does not say in which ArgoCD the records
+// are, so call it when the url of the instance changes, in the same transaction and
+// after UpdateArgoCDInstance, which has the first lock (see ShareArgoCDInstance). It
+// does not bump rv.
+func (t *Tx) ForgetOnboardingRecords(argocdInstance string) error {
+	return t.Exec(`UPDATE clusters SET record_servers = '{}' WHERE argocd_instance = $1 AND state = 'ONBOARDING' AND record_servers <> '{}'`, argocdInstance)
 }
 
 // SetRecordServersOffboarding is SetRecordServers for the offboard, which takes
 // out the server of each record that it deleted. The cluster must be
 // OFFBOARDING.
 func (s *Store) SetRecordServersOffboarding(ctx context.Context, name string, servers []string) error {
-	return s.setRecordServers(ctx, name, servers, ClusterOffboarding)
+	return setRecordServers(ctx, s.pool, name, servers, ClusterOffboarding)
 }
 
-func (s *Store) setRecordServers(ctx context.Context, name string, servers []string, states ...string) error {
+// execer is the pool or a transaction.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func setRecordServers(ctx context.Context, db execer, name string, servers []string, states ...string) error {
 	if servers == nil {
 		servers = []string{}
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state = ANY ($3) AND origin = 'onboarded'`, name, servers, states)
+	tag, err := db.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state = ANY ($3) AND origin = 'onboarded'`, name, servers, states)
 	if err != nil {
 		return err
 	}

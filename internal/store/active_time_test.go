@@ -9,7 +9,8 @@ import (
 )
 
 // An Operation that runs during the upgrade starts with no active time, whatever
-// its age. An older build that writes rows on the new schema still works.
+// its age. The same for one that an older build writes on the new schema: such a
+// build can still be the leader during a rollout, although its /readyz answers 503.
 func TestMigrate0009RunningOperation(t *testing.T) {
 	t.Parallel()
 	s := storetest.Open(t)

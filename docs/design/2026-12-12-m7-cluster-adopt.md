@@ -74,6 +74,7 @@ Onboard knows its own records from `record_servers`:
 - The server is added right before ArgoCD is asked to create the record. A lost answer or a crash then does not lose the record.
 - A server that this call added is removed when ArgoCD itself refused to create a new record there, or when a new list shows no record of this name there. After any other failure it stays. A refused create also removes a server that was in the list before, but not when ArgoCD refused because of the token (`401`, `403`): our record there was gone, so a record that is there now belongs to someone else. A refused change of our own record removes nothing.
 - A retry may use the same server or another one. It replaces the record at its own server and deletes the other records in the list.
+- The list does not say in which ArgoCD the records are. So a change of the `url` of the ArgoCD instance empties it for each onboarding that is not finished, and an onboarding that runs at that time cannot write it again. After a plain rename, the next onboard call answers `409` and names `:adopt`.
 - A refused check also removes the servers where ArgoCD has no record of ours any more, so its advice to adopt is correct.
 
 `GET /v1/clusters` and `GET /v1/clusters/{c}` return `origin`. A list filter `?origin=` is added.

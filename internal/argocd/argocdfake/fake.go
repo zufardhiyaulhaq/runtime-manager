@@ -753,7 +753,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if name := about(r); name != "" {
 		if b, ok := s.broken[name]; ok && (b.method == "" || b.method == r.Method) {
-			msg := fmt.Sprintf("cannot work on %s: read tcp 10.0.9.9:%d->10.0.0.10:6443: i/o timeout (fake)", name, 40000+s.total)
+			msg := fmt.Sprintf("cannot work on %s: read tcp 10.0.0.9:%d->10.0.0.10:6443: i/o timeout (fake)", name, 40000+s.total)
 			writeJSON(w, b.code, map[string]any{"error": msg, "message": msg, "code": b.grpc})
 			return
 		}

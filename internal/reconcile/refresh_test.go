@@ -289,7 +289,7 @@ func TestRefreshKeepsLeftoverError(t *testing.T) {
 	e.refreshCluster(true)
 	e.start()
 	e.storedHash()
-	const other = "https://10.9.9.9:6443"
+	const other = "https://10.0.0.99:6443"
 	storetest.Exec(t, e.store, `UPDATE clusters SET record_servers = record_servers || $1`, []string{other})
 	e.argo.PutCluster(api.Cluster{Name: "c1", Server: other})
 	e.argo.FailClusterDelete(other)
@@ -387,7 +387,7 @@ func TestRefreshFailureKeepsLeftoverMessage(t *testing.T) {
 	e.refreshCluster(true)
 	e.start()
 	e.storedHash()
-	leftover := clusterlogin.LeftoverMessage([]string{"https://10.9.9.9:6443"}, nil)
+	leftover := clusterlogin.LeftoverMessage([]string{"https://10.0.0.99:6443"}, nil)
 	storetest.Exec(t, e.store, `UPDATE clusters SET last_error = $1 WHERE name = 'c1'`, leftover)
 	// The CA ref goes away: the refs cannot be read, so the refresh fails.
 	if err := e.creds.Delete(bg, caRef); err != nil {
@@ -415,7 +415,7 @@ func TestRefreshFailureKeepsLeftoverMessage(t *testing.T) {
 func TestRefreshKeepsForeignRecord(t *testing.T) {
 	e := newEnv(t, config.Reconcile{CredentialRefresh: 50 * time.Millisecond})
 	e.refreshCluster(true)
-	const team = "https://10.9.9.9:6443"
+	const team = "https://10.0.0.99:6443"
 	e.argo.PutCluster(api.Cluster{Name: "c1", Server: "https://10.0.0.10:6443"})
 	e.argo.PutCluster(api.Cluster{Name: "c1", Server: team, Config: api.ClusterConfig{BearerToken: "team"}})
 	e.start()
@@ -550,7 +550,7 @@ func TestForeignRecordCheckTriesAgain(t *testing.T) {
 		storetest.Exec(t, e.store, `INSERT INTO clusters (name, argocd_instance, auth_strategy, state) VALUES ($1, 'a1', 'provided-token', 'READY')`, fmt.Sprintf("d%d", i))
 	}
 	storetest.Exec(t, e.store, `UPDATE clusters SET k8s_version = '1.31', k8s_version_checked_at = now() + interval '1 day'`)
-	const team = "https://10.9.9.9:6443"
+	const team = "https://10.0.0.99:6443"
 	e.argo.PutCluster(api.Cluster{Name: "c1", Server: team})
 	m := reconcile.New(e.deps)
 	e.argo.FailNext("GET /api/v1/clusters", 503)
