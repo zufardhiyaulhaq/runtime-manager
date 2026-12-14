@@ -167,8 +167,10 @@ type recordCheck struct {
 
 // checkRecords keeps the last_error about the ArgoCD records with the name of cl in
 // step with ArgoCD: one of someone else, which can come and go without a push, and
-// one of ours at a server that the cluster does not use. A move whose answer got
-// lost leaves the second kind, and so does a crash before the row was written.
+// one of ours at a server that the cluster does not use. It also tells about such a
+// server without a record, because no other cluster can use it. A move that failed
+// while ArgoCD did not answer leaves these, and so does a crash before the row was
+// written.
 //
 // It runs at most once per credential_refresh for each cluster. But it runs in every
 // pass after record_servers changed, and while record_servers names a server that
@@ -198,9 +200,9 @@ func (m *Manager) checkRecords(ctx context.Context, list func() ([]api.Cluster, 
 	if err != nil {
 		return nil
 	}
-	others, ownThere := clusterlogin.OtherRecords(recs, cl.Name, own, cl.RecordServers)
-	if len(others) > 0 {
-		// A move that runs has 2 records for a moment. It ends in one transaction
+	unused := clusterlogin.FindUnused(recs, cl.Name, own, cl.RecordServers)
+	if unused.Any() {
+		// A move that runs has a second server for a moment. It ends in one transaction
 		// with the row, so look for it before the row is read. One that a crash left
 		// RUNNING is ended by endpoint, and then the next pass gets here.
 		op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, approval.KindUpdateEndpoint)
@@ -217,7 +219,7 @@ func (m *Manager) checkRecords(ctx context.Context, list func() ([]api.Cluster, 
 	}
 	_, rotates := m.d.Login.Strategies[cl.AuthStrategy].(adapter.TokenRotator)
 	msg := clusterlogin.JoinRecordMessages(
-		clusterlogin.OtherRecordsMessage(cl.Name, own, others, ownThere, rotates),
+		unused.Message(cl.Name, own, rotates),
 		clusterlogin.ForeignMessage(cl.Name, clusterlogin.Foreign(recs, cl.Name, append(slices.Clone(now.RecordServers), own))))
 	// A rotation may have added its note after the same text.
 	if msg == "" || !strings.HasPrefix(now.LastError, msg+"; "+clusterops.RotatedNote) {

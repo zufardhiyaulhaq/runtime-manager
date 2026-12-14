@@ -148,7 +148,10 @@ func TestRedirectTextShowsNoSecret(t *testing.T) {
 	for name, tc := range map[string]struct{ location, want string }{
 		"login page":  {"https://svc:CANARY@login.example.com/auth?return=CANARY#CANARY", "a redirect to https://login.example.com/auth: set the url"},
 		"record":      {"https://argocd.example.com/api/v1/clusters/https%3A%2F%2Fu%3ACANARY%4010.0.0.10", "a redirect to https://argocd.example.com/api/v1/clusters: set the url"},
-		"no location": {"", "a redirect to an address that it does not name: set the url"},
+		"no location": {"", "a redirect to an address that is missing or not valid: set the url"},
+		"bad port":    {"https://svc:CANARY@login.example.com:x/auth?t=CANARY", "a redirect to an address that is missing or not valid: set the url"},
+		"bad escape":  {"https://login.example.com/%zzCANARY?t=CANARY", "a redirect to an address that is missing or not valid: set the url"},
+		"bad header":  {"https://CANARY\x7f@login.example.com", "the answer has a header that is not valid"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -15,7 +15,7 @@ import (
 // teamServer has a record of another team that is also named c1.
 const teamServer = "https://10.0.0.66:6443"
 
-const foreignRecordMsg = "cluster record: another ArgoCD record named c1 is at " + teamServer + "; runtime-manager did not make it; Applications that use the name can fail until one of them is gone"
+const foreignRecordMsg = "cluster record: another ArgoCD record named c1 is at " + teamServer + "; runtime-manager cannot prove that it made it, so it leaves it there; Applications that use the name can fail until one of them is gone; if nobody else uses that record, for example because an endpoint change that failed made it, delete it in ArgoCD by its server"
 
 func (h *harness) wantRecordServers(want ...string) {
 	h.t.Helper()

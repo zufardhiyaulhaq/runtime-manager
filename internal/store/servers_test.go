@@ -158,6 +158,38 @@ func TestCheckServerSeesRecordServers(t *testing.T) {
 	}
 }
 
+// The text says why a cluster has a server that is not its current one, and what
+// ends that.
+func TestServerUsedText(t *testing.T) {
+	const used, other = "server " + srv + " is already used by cluster c1 of ArgoCD instance a1", "https://10.0.0.2:6443"
+	for name, tc := range map[string]struct{ state, server, want string }{
+		"current":                {store.ClusterReady, srv, used},
+		"reserved":               {store.ClusterReady, other, used + "; it is not the current server of c1, but it stays reserved for it: the last_error of c1 says why, and how to free it"},
+		"unfinished onboarding":  {store.ClusterOnboarding, other, used + "; its onboarding did not finish, and it can have an ArgoCD record there: send the onboard call of c1 again, and the server is free when that call works"},
+		"offboarding":            {store.ClusterOffboarding, other, used + "; c1 is being offboarded: the server is free when that ends"},
+		"a move that runs there": {"move", other, used + "; an endpoint change of c1 to this server runs now"},
+	} {
+		s := serverStore(t)
+		err := s.InTx(t.Context(), func(tx *store.Tx) error {
+			state := tc.state
+			if state == "move" {
+				state = store.ClusterReady
+				if _, err := tx.CreateOperation(store.Operation{Kind: "update-endpoint", Cluster: "c1", Params: []byte(`{"to": {"server": "` + srv + `"}}`)}); err != nil {
+					return err
+				}
+			}
+			return putCluster(tx, "c1", "a1", tc.server, state)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		storetest.Exec(t, s, `UPDATE clusters SET record_servers = $1`, []string{srv})
+		if err := checkServer(s, "c2", "a2", srv); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
 // An onboarding can finish after CheckServer read its row and before it tries
 // the cluster lock. The free lock then does not mean that it failed.
 func TestCheckServerOnboardingFinishedMeanwhile(t *testing.T) {

@@ -29,7 +29,7 @@ Onboarding never takes over an ArgoCD record it did not make. ArgoCD may already
 
 The same holds for the AppProject. When ArgoCD already has a project `addons-<cluster>` that runtime-manager did not make, the call answers `409` and nothing is stored. Rename or delete the project, then send the call again. If runtime-manager made the project and someone removed the label, add the label again instead. runtime-manager checks the project a second time before it writes it. When someone made the project during the call, the answer is also `409`. The cluster then stays `ONBOARDING`, and the same call finishes it after the project is gone.
 
-**One API server belongs to one live cluster.** Onboard, adopt and a move of the address answer `409` when another cluster uses the server: `server https://10.0.0.11:6443 is already used by cluster prod-eu-1 of ArgoCD instance main`. This also holds for clusters of 2 ArgoCD instances, because both would use the same ServiceAccount on the cluster. To move a cluster to another ArgoCD instance, [offboard](#offboard) it with `mode=orphan` first, then onboard it there. An `OFFBOARDED` cluster does not hold its server, and neither does a failed onboarding that made no ArgoCD record. If the cluster that the `409` names is `ONBOARDING`, its onboarding failed after it may have made a record. Send its onboard call again to finish it, then offboard it. Every ArgoCD uses `https://kubernetes.default.svc` for the cluster it runs in, so this address is compared only within one ArgoCD instance.
+**One API server belongs to one live cluster.** Onboard, adopt and a move of the address answer `409` when another cluster uses the server: `server https://10.0.0.11:6443 is already used by cluster prod-eu-1 of ArgoCD instance main`. This also holds for clusters of 2 ArgoCD instances, because both would use the same ServiceAccount on the cluster. To move a cluster to another ArgoCD instance, [offboard](#offboard) it with `mode=orphan` first, then onboard it there. An `OFFBOARDED` cluster does not hold its server, and neither does a failed onboarding that made no ArgoCD record. If the cluster that the `409` names is `ONBOARDING`, its onboarding failed after it may have made a record. Send its onboard call again to finish it, then offboard it. A `READY` cluster can also hold a server that is not its current one, after a move that was cut. The `409` says so, and the `last_error` of that cluster names the calls that [free the server](#argocd-cluster-records). Every ArgoCD uses `https://kubernetes.default.svc` for the cluster it runs in, so this address is compared only within one ArgoCD instance.
 
 runtime-manager compares the address, not the cluster behind it. So 2 separate runtime-manager installs, or 2 URLs of one API server, can still register a cluster twice. [Rotate and offboard](#the-serviceaccount-on-the-cluster) are safe then when the 2 cluster names are different and each cluster logs in with a token Secret that has its own name in the label `runtime-manager.io/token-cluster`. A cluster from an older build gets such a Secret with its first rotation.
 
@@ -57,14 +57,26 @@ ArgoCD keeps one cluster record per server address, so 2 records can have the sa
 
 ArgoCD can refuse Applications that use a name with 2 records. Delete or rename the other record in ArgoCD, or ask its owner to do it. runtime-manager looks for such records every hour (`reconcile.credential_refresh`) and at each change of the login or the address. The message goes away when the other record is gone. Any other error of the cluster is shown first, and the message comes back after that error is fixed. The list of [unmanaged records](#find-the-records) does not show such a record, because its name is in use.
 
-**A move can leave 2 records of runtime-manager.** ArgoCD can save the new record and its answer can get lost, for example when a proxy has a timeout. runtime-manager then looks in the list of ArgoCD. When the new record is there, the move goes on. When the list fails too, or does not show the record, the call answers `502` and the cluster keeps its address. The same can happen when runtime-manager stops during a move. Its Operation then ends `FAILED`.
+**A move can fail with no clear answer.** The answer of ArgoCD to the new record can get lost, for example when a proxy has a timeout. runtime-manager then looks in the list of ArgoCD:
 
-The next check finds the second record. The cluster's `last_error` starts with `cluster record:` and names the server of each record. Until only one is left, ArgoCD can refuse Applications of the cluster. One of these calls deletes the record that is not used:
+| What the list shows | What happens |
+|---|---|
+| The new record | The move goes on. |
+| No new record | The call answers `502`, the cluster keeps its address, and runtime-manager makes no claim on the new one. If ArgoCD saves the record later, it counts as the record of someone else. runtime-manager does not delete it, and `last_error` says where it is. If nobody else uses it, delete it in ArgoCD by its server. |
+| Nothing, because the list fails too | The call answers `502`, the cluster keeps its address, and the new server stays reserved for this cluster. The same happens when runtime-manager stops during a move. The Operation then ends `FAILED`. |
 
-- Send the same `PATCH argocd-endpoint` again. The cluster then uses the new address.
-- Rotate the token, or send the login again with `PUT argocd-auth` when the login has no rotation. The cluster then stays at its old address. A `PATCH argocd-endpoint` with an empty `argocd_endpoint` does the same.
+While a server is reserved, no other cluster can use it. An onboarding there answers `409`. It says that this is not the current server of the cluster, and it points to the `last_error` of that cluster. This `last_error` starts with `cluster record:` and says one of these:
 
-runtime-manager looks at every check while such a record can exist, so the message is not one hour late. Until one of these calls works, no other cluster can use either of the 2 servers.
+- ArgoCD has a second record of the cluster at the reserved server. ArgoCD can refuse Applications of the cluster until only one record is left.
+- ArgoCD shows no record there.
+
+In both cases, one of these calls deletes the record that is not used and frees its server:
+
+- `PATCH argocd-endpoint` with an empty `argocd_endpoint`. The cluster stays at its old address. With an approval rule, this works only after the approval.
+- Rotate the token, or send the login again with `PUT argocd-auth` when the login has no rotation. The cluster stays at its old address.
+- The same `PATCH argocd-endpoint` as before, when the cluster must move. The cluster then uses the new address, and its old server is free.
+
+runtime-manager looks in every pass (`reconcile.interval`) while a server is reserved. So the message comes after about one interval, and not after `reconcile.credential_refresh`.
 
 ## How ArgoCD logs in
 

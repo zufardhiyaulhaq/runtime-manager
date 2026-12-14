@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -20,10 +21,13 @@ const InClusterServer = "https://kubernetes.default.svc"
 // makes on it. Callers map it to 409.
 type ServerUsedError struct {
 	Server, Cluster, ArgoCDInstance string
+	// why says why the cluster has the server when it is not its current one, and
+	// what ends that. It is empty for the current one.
+	why string
 }
 
 func (e *ServerUsedError) Error() string {
-	return fmt.Sprintf("server %s is already used by cluster %s of ArgoCD instance %s", validate.ShownURL(e.Server), e.Cluster, e.ArgoCDInstance)
+	return fmt.Sprintf("server %s is already used by cluster %s of ArgoCD instance %s%s", validate.ShownURL(e.Server), e.Cluster, e.ArgoCDInstance, e.why)
 }
 
 // ServerUse is a server (no trailing '/') that a live cluster uses.
@@ -34,6 +38,39 @@ type ServerUse struct {
 	// NoRecord is Cluster.MadeNoRecord: the cluster has the server only while
 	// its onboarding runs.
 	NoRecord bool `db:"no_record"`
+	// State is the state of Cluster.
+	State string `db:"state"`
+	// Source says where the server is from: useCurrent, useMove or useRecord.
+	Source string `db:"source"`
+}
+
+const (
+	useCurrent = "current" // the server in the cluster row
+	useMove    = "move"    // a running move goes to it
+	useRecord  = "record"  // it is in record_servers
+)
+
+// usedError is the error for u, which blocks a cluster. uses tells whether Cluster
+// has the server for a better reason too.
+func (u ServerUse) usedError(uses []ServerUse) *ServerUsedError {
+	e := &ServerUsedError{Server: u.Server, Cluster: u.Cluster, ArgoCDInstance: u.ArgoCDInstance}
+	has := func(source string) bool {
+		return slices.ContainsFunc(uses, func(o ServerUse) bool {
+			return o.Cluster == u.Cluster && o.Server == u.Server && o.Source == source
+		})
+	}
+	switch {
+	case has(useCurrent):
+	case has(useMove):
+		e.why = fmt.Sprintf("; an endpoint change of %s to this server runs now", u.Cluster)
+	case u.State == ClusterOnboarding:
+		e.why = fmt.Sprintf("; its onboarding did not finish, and it can have an ArgoCD record there: send the onboard call of %s again, and the server is free when that call works", u.Cluster)
+	case u.State == ClusterOffboarding:
+		e.why = fmt.Sprintf("; %s is being offboarded: the server is free when that ends", u.Cluster)
+	default:
+		e.why = fmt.Sprintf("; it is not the current server of %s, but it stays reserved for it: the last_error of %s says why, and how to free it", u.Cluster, u.Cluster)
+	}
+	return e
 }
 
 // blocks reports whether u stops another cluster, name of ArgoCD instance
@@ -49,7 +86,7 @@ func (u ServerUse) blocks(name, instance, server string) bool {
 func ServerUsed(uses []ServerUse, name, instance, server string) error {
 	for _, u := range uses {
 		if !u.NoRecord && u.blocks(name, instance, server) {
-			return &ServerUsedError{Server: server, Cluster: u.Cluster, ArgoCDInstance: u.ArgoCDInstance}
+			return u.usedError(uses)
 		}
 	}
 	return nil
@@ -64,13 +101,14 @@ func ServerUsed(uses []ServerUse, name, instance, server string) error {
 // change are {"to": ...}, or {"request": {"to": ...}} when it was gated.
 const serverUsesSQL = `
 	SELECT rtrim(argocd_endpoint->>'server', '/') AS server, name AS cluster, argocd_instance,
-		state = 'ONBOARDING' AND origin = 'onboarded' AND record_servers = '{}' AS no_record
+		state = 'ONBOARDING' AND origin = 'onboarded' AND record_servers = '{}' AS no_record,
+		state, 'current' AS source
 	FROM clusters WHERE state <> 'OFFBOARDED' AND argocd_endpoint->>'server' <> ''
 	UNION ALL
-	SELECT rtrim(r, '/'), name, argocd_instance, false
+	SELECT rtrim(r, '/'), name, argocd_instance, false, state, 'record'
 	FROM clusters, unnest(record_servers) AS r WHERE state <> 'OFFBOARDED'
 	UNION ALL
-	SELECT rtrim(coalesce(o.params#>>'{request,to,server}', o.params#>>'{to,server}'), '/'), c.name, c.argocd_instance, false
+	SELECT rtrim(coalesce(o.params#>>'{request,to,server}', o.params#>>'{to,server}'), '/'), c.name, c.argocd_instance, false, c.state, 'move'
 	FROM operations o JOIN clusters c ON c.name = o.cluster
 	WHERE o.kind = 'update-endpoint' AND o.state = 'RUNNING' AND c.state <> 'OFFBOARDED'
 		AND coalesce(o.params#>>'{request,to,server}', o.params#>>'{to,server}') <> ''
@@ -133,7 +171,7 @@ func (t *Tx) checkRunningOnboards(uses []ServerUse, name, instance, server strin
 			return err
 		}
 		if !free {
-			return &ServerUsedError{Server: server, Cluster: u.Cluster, ArgoCDInstance: u.ArgoCDInstance}
+			return u.usedError(uses)
 		}
 	}
 	if !locked {

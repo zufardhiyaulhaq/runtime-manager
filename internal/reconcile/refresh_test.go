@@ -426,7 +426,7 @@ func TestRefreshKeepsForeignRecord(t *testing.T) {
 	waitFor(t, 5*time.Second, "new CA in ArgoCD", func() bool {
 		return string(e.argo.Clusters()["https://10.0.0.10:6443"].Config.TLSClientConfig.CAData) == "ca-two"
 	})
-	const want = "cluster record: another ArgoCD record named c1 is at " + team + "; runtime-manager did not make it; Applications that use the name can fail until one of them is gone"
+	const want = "cluster record: another ArgoCD record named c1 is at " + team + "; runtime-manager cannot prove that it made it, so it leaves it there; Applications that use the name can fail until one of them is gone; if nobody else uses that record, for example because an endpoint change that failed made it, delete it in ArgoCD by its server"
 	waitFor(t, 5*time.Second, "the message", func() bool { return e.lastError() == want })
 	if got := e.argo.Clusters()[team]; got.Config.BearerToken != "team" {
 		t.Errorf("the team's record changed (there: %v)", got.Server != "")
@@ -507,7 +507,7 @@ func TestForeignRecordCheckSkipsAChangedRow(t *testing.T) {
 		t.Errorf("last_error = %q, want none", got)
 	}
 	snap.RecordServers = []string{next}
-	if got := check(snap); strings.Contains(got, "did not make it") || !strings.HasPrefix(got, "cluster record: there are 2 records named c1 in ArgoCD, at "+old+" and "+next) {
+	if got := check(snap); strings.Contains(got, "cannot prove") || !strings.HasPrefix(got, "cluster record: there are 2 records named c1 in ArgoCD, at "+old+" and "+next) {
 		t.Errorf("the record at the cluster's own server: last_error = %q, want both as ours", got)
 	}
 }
@@ -546,8 +546,12 @@ func TestLeftoverRecordCheck(t *testing.T) {
 	if got := check([]string{own}, own); got != "" {
 		t.Errorf("one record: last_error = %q", got)
 	}
-	if got := check([]string{own, other}, own); got != "" {
-		t.Errorf("no leftover yet: last_error = %q", got)
+	const reserved = "cluster record: an endpoint change to " + other + " did not finish, and ArgoCD shows no record there;"
+	if got := check([]string{own, other}, own); !strings.HasPrefix(got, reserved) {
+		t.Errorf("no leftover yet: last_error = %q, want %q", got, reserved)
+	}
+	if got := check([]string{own, other, team}, own, other); !strings.HasPrefix(got, two) || !strings.Contains(got, "; an endpoint change to "+team+" did not finish") {
+		t.Errorf("a leftover and a reserved server: last_error = %q", got)
 	}
 	leftover := check([]string{own, other}, own, other)
 	if !strings.HasPrefix(leftover, two) {

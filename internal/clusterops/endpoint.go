@@ -238,8 +238,9 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, ac *argocd.Clie
 	case errors.Is(err, clusterlogin.ErrSave):
 		return cl, op, failOp(http.StatusInternalServerError, err.Error())
 	default:
-		// The create failed. ArgoCD can still have the record, or save it later: the
-		// reconciler then shows it in last_error.
+		// The create failed. ArgoCD can still have the record, or save it later, and
+		// the new server can stay in record_servers. The reconciler shows each of
+		// these in last_error.
 		return cl, op, failOp(http.StatusBadGateway, fmt.Sprintf("ArgoCD cluster record: %v", err))
 	}
 

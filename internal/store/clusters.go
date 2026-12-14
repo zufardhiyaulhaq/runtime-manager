@@ -309,7 +309,8 @@ const NotePrefix = "note: "
 const RefreshErrorPrefix = "credential refresh: "
 
 // RecordErrorPrefix starts the last_error about a second ArgoCD record that has
-// the cluster's name: one of someone else, or one that a failed move left. It can
+// the cluster's name: one of someone else, or one that a failed move left. It is
+// also about a server that such a move reserved. It can
 // stay for long, because the user may not own that record. So every other error may
 // replace it, like a note. The reconciler looks again at least once per
 // credential_refresh, and then it comes back.

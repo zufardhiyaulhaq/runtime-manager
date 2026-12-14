@@ -84,6 +84,7 @@ type lost struct {
 	code     int
 	body     string
 	thenDown bool // the next cluster list fails too
+	request  bool // the request got lost, so nothing is saved
 }
 
 // broken is what Break injects: the answer, for one method or for all ("").
@@ -425,6 +426,14 @@ func (s *Server) LoseNextClusterCreateAnswerAndList(code int, body string) {
 	s.lostCreate = &lost{code: code, body: body, thenDown: true}
 }
 
+// LoseNextClusterCreateAndList makes a proxy answer the next cluster create with
+// code before it reaches ArgoCD, and fails the next cluster list after it with 503.
+func (s *Server) LoseNextClusterCreateAndList(code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lostCreate = &lost{code: code, body: "bad gateway", thenDown: true, request: true}
+}
+
 // ClusterCalls lists every cluster request in order, as "METHOD path" with
 // "?query" when there is one. The path is the escaped path as sent.
 func (s *Server) ClusterCalls() []string {
@@ -634,7 +643,9 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c.Info = old.Info
-		s.clusters[c.Server] = c
+		if l := s.lostCreate; l == nil || !l.request {
+			s.clusters[c.Server] = c
+		}
 		if l := s.lostCreate; l != nil {
 			s.lostCreate = nil
 			if l.thenDown {

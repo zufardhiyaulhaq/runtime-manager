@@ -11,6 +11,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 // behindRedirect returns an address that answers every request with a 301 to the
@@ -72,9 +73,12 @@ func TestMoveAnswerLost(t *testing.T) {
 const twoRecordsMsg = "cluster record: there are 2 records named c1 in ArgoCD, at " + argoServer + " and " + newServer +
 	"; ArgoCD can refuse Applications of the cluster until only one is left; send the endpoint change again (PATCH argocd-endpoint), or "
 
+// approvalNote makes the texts true with an approval rule too.
+const approvalNote = " (an endpoint change that needs an approval does it only after the approval)"
+
 const (
-	rotateStep = "rotate the token to stay at " + argoServer + ": each of them deletes the record that is not used"
-	authStep   = "send the login again with PUT argocd-auth to stay at " + argoServer + ": each of them deletes the record that is not used"
+	rotateStep = "rotate the token to stay at " + argoServer + ": each of them deletes the record that is not used" + approvalNote
+	authStep   = "send the login again with PUT argocd-auth to stay at " + argoServer + ": each of them deletes the record that is not used" + approvalNote
 )
 
 func (h *harness) waitLastError(want string) {
@@ -202,8 +206,15 @@ func TestCrashDuringMove(t *testing.T) {
 	}
 }
 
-// A move has 2 records while it runs. That is not a leftover.
+// A move has 2 records while it runs, or none yet at the new server. Neither is a
+// problem.
 func TestRunningMoveIsNoLeftover(t *testing.T) {
+	for name, want := range map[string]string{"created": twoRecordsMsg + authStep, "not created": reservedMsg("send the login again with PUT argocd-auth")} {
+		t.Run(name, func(t *testing.T) { runningMove(t, name == "created", want) })
+	}
+}
+
+func runningMove(t *testing.T, created bool, want string) {
 	h := newHarness(t)
 	endpointCluster(t, h, "c1")
 	unlock, err := h.store.LockCluster(context.Background(), "c1")
@@ -211,7 +222,9 @@ func TestRunningMoveIsNoLeftover(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := h.directMove()
-	h.argo.PutCluster(owned("c1", newServer, nil))
+	if created {
+		h.argo.PutCluster(owned("c1", newServer, nil))
+	}
 	storetest.Exec(t, h.store, `UPDATE clusters SET record_servers = $1`, []string{argoServer, newServer})
 	h.startReconciler(config.Reconcile{CredentialRefresh: time.Hour})
 	h.passes(4)
@@ -220,5 +233,156 @@ func TestRunningMoveIsNoLeftover(t *testing.T) {
 	}
 	unlock()
 	h.waitOp(id, store.OpFailed)
-	h.waitLastError(twoRecordsMsg + authStep)
+	h.waitLastError(want)
+}
+
+// A move whose create never reached ArgoCD makes no claim on the new server. What
+// somebody else registers there later is theirs.
+func TestRecordAfterLostRequestIsForeign(t *testing.T) {
+	foreign := strings.ReplaceAll(foreignRecordMsg, teamServer, newServer)
+	lost := func(h *harness, ep map[string]any) {
+		h.t.Helper()
+		h.argo.FailNext("POST /api/v1/clusters", 502)
+		body := map[string]any{"argocd_endpoint": ep, "access": rotateKubeconfig["access"]}
+		wantError(h.t, h.do("PATCH", "/v1/clusters/c1/argocd-endpoint", body, "If-Match", etag(h.do("GET", "/v1/clusters/c1", nil))), 502)
+		h.wantRecordServers(argoServer)
+		h.argo.PutCluster(owned("c1", newServer, nil))
+	}
+	t.Run("rotation", func(t *testing.T) {
+		h := newHarness(t)
+		h.seedArgoCD("a1")
+		if r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1")); r.Code != 201 {
+			t.Fatalf("onboard: %d %s", r.Code, r.Body)
+		}
+		lost(h, map[string]any{"server": newServer})
+		if r := h.do("POST", "/v1/clusters/c1:rotate-token", rotateKubeconfig, "If-Match", etag(h.do("GET", "/v1/clusters/c1", nil))); r.Code != 200 {
+			t.Fatalf("rotate: %d %s", r.Code, r.Body)
+		}
+		h.wantTeamRecord(newServer)
+		if got := h.cluster("c1").LastError; got != foreign {
+			t.Errorf("last_error = %q", got)
+		}
+	})
+	t.Run("credential refresh", func(t *testing.T) {
+		h := newHarness(t)
+		h.seedArgoCD("a1")
+		_ = h.creds.Put(t.Context(), "db://tok", []byte("tok-1"))
+		if r := h.do("POST", "/v1/clusters", providedTokenBody("c1", map[string]any{"strategy": "provided-token", "config": map[string]any{"token_ref": "db://tok"}})); r.Code != 201 {
+			t.Fatalf("onboard: %d %s", r.Code, r.Body)
+		}
+		lost(h, map[string]any{"server": newServer})
+		_ = h.creds.Put(t.Context(), "db://tok", []byte("tok-2"))
+		h.startReconciler(config.Reconcile{CredentialRefresh: time.Millisecond})
+		eventually(t, 10*time.Second, "the new token in ArgoCD", func() bool { return h.argo.Clusters()[argoServer].Config.BearerToken == "tok-2" })
+		h.waitLastError(foreign)
+		h.wantTeamRecord(newServer)
+	})
+}
+
+// ArgoCD saves the record after our list. It is reported, not deleted, and the
+// step that the text names ends it.
+func TestLateSaveIsReported(t *testing.T) {
+	h := newHarness(t)
+	cur := endpointCluster(t, h, "c1")
+	h.startReconciler(config.Reconcile{CredentialRefresh: time.Millisecond})
+	h.argo.FailNext("POST /api/v1/clusters", 504)
+	wantError(t, h.patchEndpoint("c1", map[string]any{"server": newServer}, cur), 502)
+	h.passes(2)
+	h.argo.PutCluster(owned("c1", newServer, nil))
+	h.waitLastError(strings.ReplaceAll(foreignRecordMsg, teamServer, newServer))
+	h.passes(2)
+	h.wantTeamRecord(newServer)
+	if err := h.argoClient().DeleteClusterByServer(t.Context(), newServer); err != nil {
+		t.Fatal(err)
+	}
+	h.waitLastError("")
+}
+
+func reservedMsg(login string) string {
+	return "cluster record: an endpoint change to " + newServer + " did not finish, and ArgoCD shows no record there; the server stays reserved for this cluster, because ArgoCD can still save a record there; to free it, send PATCH argocd-endpoint (an empty argocd_endpoint is fine), or " + login + approvalNote
+}
+
+const reservedHint = "; it is not the current server of c1, but it stays reserved for it: the last_error of c1 says why, and how to free it"
+
+// A server that a cut move reserved is free again after each call that last_error
+// names.
+func TestReservedServer(t *testing.T) {
+	material := func(h *harness) resp { return endpointCluster(h.t, h, "c1") }
+	saToken := func(h *harness) resp {
+		h.seedArgoCD("a1")
+		return h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
+	}
+	emptyPatch := func(h *harness, cur resp) resp {
+		return h.do("PATCH", "/v1/clusters/c1/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{}, "material": map[string]any{"token": "tok"}, "access": rotateKubeconfig["access"]}, "If-Match", etag(cur))
+	}
+	const auth, rotate = "send the login again with PUT argocd-auth", "rotate the token"
+	for name, tc := range map[string]struct {
+		onboard func(h *harness) resp
+		crash   bool
+		login   string
+		free    func(h *harness, cur resp) resp
+	}{
+		"empty change":              {material, false, auth, emptyPatch},
+		"empty change, after crash": {material, true, auth, emptyPatch},
+		"empty change, rotator":     {saToken, false, rotate, emptyPatch},
+		"login again": {material, false, auth, func(h *harness, cur resp) resp {
+			return h.put("/v1/clusters/c1/argocd-auth", map[string]any{"material": map[string]any{"token": "tok2"}}, cur)
+		}},
+		"rotation": {saToken, false, rotate, func(h *harness, cur resp) resp {
+			return h.do("POST", "/v1/clusters/c1:rotate-token", rotateKubeconfig, "If-Match", etag(cur))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			cur := tc.onboard(h)
+			if cur.Code != 201 {
+				t.Fatalf("onboard: %d %s", cur.Code, cur.Body)
+			}
+			if tc.crash {
+				h.directMove()
+				storetest.Exec(t, h.store, `UPDATE clusters SET record_servers = $1`, []string{argoServer, newServer})
+			} else {
+				h.argo.LoseNextClusterCreateAndList(502)
+				body := map[string]any{"argocd_endpoint": map[string]any{"server": newServer}, "material": map[string]any{"token": "tok"}, "access": rotateKubeconfig["access"]}
+				wantError(t, h.do("PATCH", "/v1/clusters/c1/argocd-endpoint", body, "If-Match", etag(cur)), 502)
+			}
+			h.wantRecordServers(argoServer, newServer)
+			h.startReconciler(config.Reconcile{CredentialRefresh: time.Hour})
+			h.waitLastError(reservedMsg(tc.login))
+			c2 := onboardOn("c2", "a1", newServer)
+			wantError(t, h.do("POST", "/v1/clusters", c2), 409, usedBy(newServer, "c1", "a1")+reservedHint)
+
+			if r := tc.free(h, h.do("GET", "/v1/clusters/c1", nil)); r.Code != 200 {
+				t.Fatalf("free: %d %s", r.Code, r.Body)
+			}
+			h.passes(3)
+			h.wantOneRecord(argoServer)
+			if r := h.do("POST", "/v1/clusters", c2); r.Code != 201 {
+				t.Errorf("c2 at the free server: %d %s", r.Code, r.Body)
+			}
+		})
+	}
+}
+
+// With an approval rule the change frees the server only after the approval, as the
+// text says.
+func TestReservedServerWithApproval(t *testing.T) {
+	h := gatedCluster(t)
+	h.startReconciler(config.Reconcile{CredentialRefresh: time.Hour})
+	op := h.requestEndpoint()
+	h.argo.LoseNextClusterCreateAndList(502)
+	h.decide(adapter.ApprovalApproved, "")
+	h.waitOp(op.ID, store.OpFailed)
+	h.waitLastError(reservedMsg("send the login again with PUT argocd-auth"))
+
+	r := h.do("PATCH", "/v1/clusters/c1/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{}}, "If-Match", etag(h.do("GET", "/v1/clusters/c1", nil)))
+	if r.Code != 202 {
+		t.Fatalf("patch: %d %s", r.Code, r.Body)
+	}
+	h.passes(2)
+	h.wantRecordServers(argoServer, newServer)
+	h.decide(adapter.ApprovalApproved, "")
+	h.waitOp(opOf(t, r)["id"].(string), store.OpSucceeded)
+	h.passes(2)
+	h.wantOneRecord(argoServer)
 }

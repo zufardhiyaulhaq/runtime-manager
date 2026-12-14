@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -125,6 +126,10 @@ func New(inst adapter.ArgoCDInstance, hc *http.Client) *Client {
 	}
 	own := *hc
 	own.CheckRedirect = followRedirect
+	if own.Transport == nil {
+		own.Transport = http.DefaultTransport
+	}
+	own.Transport = checkedLocation{own.Transport}
 	inst.URL = strings.TrimRight(inst.URL, "/")
 	return &Client{inst: inst, hc: &own, target: &own}
 }
@@ -146,11 +151,25 @@ func followRedirect(req *http.Request, via []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
+// checkedLocation takes a Location that is not a valid URL out of an answer. The
+// error of http.Client has the whole text of such a one, which can hold a secret.
+type checkedLocation struct{ http.RoundTripper }
+
+func (t checkedLocation) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.RoundTripper.RoundTrip(req)
+	if err == nil {
+		if _, perr := req.URL.Parse(resp.Header.Get("Location")); perr != nil {
+			resp.Header.Del("Location")
+		}
+	}
+	return resp, err
+}
+
 // redirectError is the error for a redirect that was not followed. The address may
 // hold a secret in its user or query, and the path of a delete has the server of a
 // cluster (see callName), so it leaves these out.
 func redirectError(resp *http.Response) error {
-	to := "an address that it does not name"
+	to := "an address that is missing or not valid"
 	if u, err := resp.Location(); err == nil && u.Host != "" {
 		path := u.EscapedPath()
 		if i := strings.Index(path, clustersPath+"/"); i >= 0 {
@@ -227,6 +246,11 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, in, 
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err
+		}
+		// This one has the whole line of a header, a Location for example.
+		var header textproto.ProtocolError
+		if errors.As(err, &header) {
+			err = errors.New("the answer has a header that is not valid")
 		}
 		kind := ErrUnavailable
 		if timedOut(ctx, err) {
