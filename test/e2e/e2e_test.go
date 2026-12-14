@@ -2240,13 +2240,15 @@ func TestE2E(t *testing.T) {
 			return err
 		}
 		m, _ := c.must(201, "POST", "/v1/clusters", t2Spec(t2))
-		auto, _ := m["auto_installs"].([]any)
-		if len(auto) != 1 {
-			t.Fatalf("auto_installs = %v, want podinfo only", auto)
+		// The cluster had podinfo before the offboard above, so its row is still
+		// there, disabled. The automatic install leaves such an addon out: the
+		// objects that mode=orphan left have the values of that time.
+		if auto, _ := m["auto_installs"].([]any); len(auto) != 0 {
+			t.Fatalf("auto_installs = %v, want none: the cluster had podinfo before", auto)
 		}
-		ai, _ := auto[0].(map[string]any)
-		id, _ := ai["operation_id"].(string)
-		c.succeeds(id, 6*time.Minute, "install of podinfo")
+		inst := clusterPath(t2) + "/instances/podinfo"
+		m, _ = c.must(200, "PUT", inst, map[string]any{"addon": "podinfo"}, "If-Match", c.etag(inst))
+		c.succeeds(opID(m), 6*time.Minute, "install of podinfo")
 		c.waitForArgoCD(ad, t2)
 
 		// Nothing may stay behind when this fails: the Deployment could never

@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,12 +12,12 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
-// breakInstalls makes the database refuse every new instance of cluster, as when it
-// goes away right after READY. It returns the repair.
-func (h *harness) breakInstalls(cluster string) (repair func()) {
+// breakInstalls makes the database refuse each new instance that matches when, as when
+// it goes away right after READY. It returns the repair.
+func (h *harness) breakInstalls(when string) (repair func()) {
 	h.t.Helper()
 	h.exec(`CREATE OR REPLACE FUNCTION break_installs() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'secret-db-detail'; END $$`)
-	h.exec(`CREATE TRIGGER break_installs BEFORE INSERT ON instances FOR EACH ROW WHEN (NEW.cluster = '` + cluster + `') EXECUTE FUNCTION break_installs()`)
+	h.exec(`CREATE TRIGGER break_installs BEFORE INSERT ON instances FOR EACH ROW WHEN (` + when + `) EXECUTE FUNCTION break_installs()`)
 	return func() { h.t.Helper(); h.exec(`DROP TRIGGER break_installs ON instances`) }
 }
 
@@ -27,7 +28,7 @@ func cutShort(t *testing.T) *harness {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
 	h.selectorCatalog([4]string{"a", "env=prod", "", ""})
-	repair := h.breakInstalls("c1")
+	repair := h.breakInstalls("NEW.cluster = 'c1'")
 	r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
 	if r.Code != 201 || r.json(t)["state"] != "READY" {
 		t.Fatalf("onboard: %d %s", r.Code, r.Body)
@@ -122,7 +123,7 @@ func TestAutoInstallsAddOnlyWhatIsMissing(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
 	h.selectorCatalog([4]string{"a", "env=prod", "", ""}, [4]string{"b", "env=prod", "a", ""})
-	repair := h.breakInstalls("c1")
+	repair := h.breakInstalls("NEW.cluster = 'c1'")
 	h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
 	repair()
 	if r := put(h, "mine", map[string]any{"addon": "a"}); r.Code != 201 {
@@ -157,7 +158,7 @@ func TestAutoInstallsAfterListFailed(t *testing.T) {
 // A cluster whose installs fail each time does not stop the others.
 func TestAutoInstallsOfOtherClusterGoOn(t *testing.T) {
 	h := cutShort(t)
-	h.breakInstalls("c1")
+	h.breakInstalls("NEW.cluster = 'c1'")
 	b := onboardBody("c2", "a1")
 	b["argocd_endpoint"] = map[string]any{"server": otherServer}
 	if r := h.do("POST", "/v1/clusters", b); r.Code != 201 {
@@ -229,6 +230,139 @@ func TestAutoInstallFailureShown(t *testing.T) {
 	if got := h.failedInstalls(); len(got) != 0 {
 		t.Errorf("after the uninstall: auto_install_errors = %v", got)
 	}
+}
+
+// lastingError leaves c1 READY with addon a refused, b with an error of the database
+// that lasts, and c that depends on b. a would work from now on.
+func lastingError(t *testing.T) (h *harness, repair func()) {
+	t.Helper()
+	h = newHarness(t)
+	h.seedArgoCD("a1")
+	h.selectorCatalog([4]string{"a", "env=prod", "", "1.30"}, [4]string{"b", "env=prod", "", ""}, [4]string{"c", "env=prod", "b", ""})
+	repair = h.breakInstalls("NEW.addon = 'b'")
+	r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
+	if ai := autoInstalls(t, r); r.Code != 201 || len(ai) != 3 {
+		t.Fatalf("onboard: %d %s", r.Code, r.Body)
+	}
+	if l, _ := r.json(t)["auto_install_errors"].([]any); len(l) != 1 {
+		t.Errorf("the answer: auto_install_errors = %v, want a", l)
+	}
+	h.wantFailedInstalls("a")
+	h.exec(`UPDATE clusters SET k8s_version = '1.31'`)
+	return h, repair
+}
+
+// wantFailedInstalls fails unless the failed installs of c1 are these, each with one audit row
+// and one log line.
+func (h *harness) wantFailedInstalls(addons ...string) {
+	h.t.Helper()
+	got := []string{}
+	for _, f := range h.failedInstalls() {
+		got = append(got, fmt.Sprint(f.(map[string]any)["addon"]))
+	}
+	if !slices.Equal(got, addons) {
+		h.t.Errorf("auto_install_errors has %v, want %v", got, addons)
+	}
+	for _, a := range addons {
+		if n := h.count(`SELECT count(*) FROM audit_log WHERE action = 'auto-install-failed' AND after->>'addon' = $1`, a); n != 1 {
+			h.t.Errorf("%d audit rows for %s, want 1", n, a)
+		}
+		if n := strings.Count(h.logs.String(), `msg="automatic install failed" cluster=c1 addon=`+a+" "); n != 1 {
+			h.t.Errorf("%d log lines for %s, want 1", n, a)
+		}
+	}
+}
+
+// waitTries waits until the leader tried the installs 2 more times.
+func (h *harness) waitTries() {
+	h.t.Helper()
+	tries := func() int { return strings.Count(h.logs.String(), "automatic installs not finished") }
+	from := tries()
+	eventually(h.t, 5*time.Second, "2 more tries", func() bool { return tries() >= from+2 })
+}
+
+func TestAutoInstallLastingErrorHidesNoOther(t *testing.T) {
+	h, _ := lastingError(t)
+	h.startReconciler(config.Reconcile{})
+	h.age("30 minutes")
+	h.waitTries()
+	h.wantFailedInstalls("a")
+	if n := h.count(`SELECT count(*) FROM instances`); n != 0 {
+		t.Errorf("%d instances: a was tried again", n)
+	}
+	h.age("31 minutes")
+	eventually(t, 5*time.Second, "the end of the wait", func() bool { return h.pendingInstalls() == 0 })
+	h.wantFailedInstalls("a", "b", "c")
+	got := fmt.Sprint(h.failedInstalls())
+	if strings.Contains(got, "secret-db-detail") || strings.Contains(got, "tries it again") || !strings.Contains(got, "depends on \"b\"") {
+		t.Errorf("auto_install_errors = %s", got)
+	}
+	if n := h.count(`SELECT count(*) FROM instances`); n != 0 {
+		t.Errorf("%d instances", n)
+	}
+}
+
+func TestAutoInstallShortErrorLeavesNoEntry(t *testing.T) {
+	h, repair := lastingError(t)
+	h.startReconciler(config.Reconcile{})
+	h.age("4 minutes")
+	h.waitTries()
+	repair()
+	eventually(t, 5*time.Second, "the installs", func() bool { return h.pendingInstalls() == 0 })
+	h.wantFailedInstalls("a")
+	if n := h.count(`SELECT count(*) FROM instances WHERE desired AND instance IN ('b', 'c')`); n != 2 || h.count(`SELECT count(*) FROM instances`) != 2 {
+		t.Errorf("%d of b and c are installed, want these 2 only", n)
+	}
+}
+
+// A person did the failed install and took it away again, while another one waits. The
+// entry is not shown any more, and the addon still does not come back by itself.
+func TestAutoInstallNotRetriedAfterUninstall(t *testing.T) {
+	h, repair := lastingError(t)
+	if r := put(h, "mine", map[string]any{"addon": "a"}); r.Code != 201 {
+		t.Fatalf("put: %d %s", r.Code, r.Body)
+	}
+	i := h.do("GET", "/v1/clusters/c1/instances/mine", nil)
+	if r := h.do("DELETE", "/v1/clusters/c1/instances/mine", nil, "If-Match", etag(i)); r.Code != 202 {
+		t.Fatalf("uninstall: %d %s", r.Code, r.Body)
+	}
+	repair()
+	ai := autoInstalls(t, h.do("POST", "/v1/clusters", onboardBody("c1", "a1")))
+	if len(ai) != 2 || ai[0]["addon"] != "b" || ai[1]["addon"] != "c" {
+		t.Errorf("auto_installs = %v, want b and c", ai)
+	}
+	if n := h.pendingInstalls(); n != 0 {
+		t.Error("the cluster still waits")
+	}
+}
+
+// Without the list of addons, nobody knows what failed. So the wait has no end.
+func TestAutoInstallsWaitForList(t *testing.T) {
+	h := cutShort(t)
+	h.exec(`ALTER TABLE addons RENAME COLUMN install_selector TO gone`)
+	h.startReconciler(config.Reconcile{})
+	h.age("2 hours")
+	h.waitTries()
+	if n := h.pendingInstalls(); n != 1 {
+		t.Error("the cluster does not wait any more")
+	}
+	h.wantFailedInstalls()
+}
+
+// Somebody takes the name of the addon for another one while the installs run.
+func TestAutoInstallNameTaken(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	h.selectorCatalog([4]string{"a", "env=prod", "", ""}, [4]string{"x", "", "", ""})
+	release := h.hold("overlays")
+	out := async(func() resp { return h.do("POST", "/v1/clusters", onboardBody("c1", "a1")) })
+	h.waitHeld(1)
+	h.exec(`INSERT INTO instances (cluster, instance, addon, namespace, version, desired) VALUES ('c1', 'a', 'x', 'x', '1.0.0', true)`)
+	release()
+	if ai := autoInstalls(t, <-out); len(ai) != 1 || !strings.Contains(fmt.Sprint(ai[0]["error"]), "addon x") {
+		t.Errorf("auto_installs = %v, want an error that names addon x", ai)
+	}
+	h.wantFailedInstalls("a")
 }
 
 // Nobody can install an addon that is not in the catalog any more.
@@ -384,6 +518,30 @@ func TestOffboardEndsAutoInstalls(t *testing.T) {
 		t.Errorf("onboard again: %d, auto_install_errors = %v", r.Code, got)
 	}
 	h.wantInstalledOnce("token:admin")
+}
+
+// mode=orphan leaves the objects of an addon on the cluster. So the next cluster with the
+// name does not get it by itself, whatever the name of the instance was.
+func TestAutoInstallLeavesOutAddonFromBeforeOffboard(t *testing.T) {
+	for _, name := range []string{"a", "mine"} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.seedArgoCD("a1")
+			h.selectorCatalog([4]string{"a", "env=dev", "", ""})
+			h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
+			if r := put(h, name, map[string]any{"addon": "a"}); r.Code != 201 {
+				t.Fatalf("put: %d %s", r.Code, r.Body)
+			}
+			h.startReconciler(config.Reconcile{})
+			h.waitOp(h.offboardOp(h.offboard("c1", "orphan")), store.OpSucceeded)
+			h.exec(`UPDATE addons SET install_selector = 'env=prod'`)
+			r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
+			if ai := autoInstalls(t, r); r.Code != 201 || len(ai) != 0 {
+				t.Errorf("onboard again: %d, auto_installs = %v, want none", r.Code, ai)
+			}
+			h.wantFailedInstalls()
+		})
+	}
 }
 
 func TestAdoptedClusterHasNoAutoInstalls(t *testing.T) {

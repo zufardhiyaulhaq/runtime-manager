@@ -67,9 +67,16 @@ func TestAutoInstallColumns(t *testing.T) {
 	if got := waiting(0); !slices.Equal(got, []string{"c1"}) {
 		t.Errorf("waiting = %v", got)
 	}
-	finish := func(since time.Time, failed ...store.AutoInstallError) (c store.Cluster, err error) {
-		err = s.InTx(ctx, func(tx *store.Tx) (err error) { c, err = tx.FinishAutoInstalls("c1", since, failed); return err })
+	var added []store.AutoInstallError
+	save := func(since time.Time, done bool, failed ...store.AutoInstallError) (c store.Cluster, err error) {
+		err = s.InTx(ctx, func(tx *store.Tx) (err error) {
+			c, added, err = tx.StoreAutoInstalls("c1", since, failed, done)
+			return err
+		})
 		return c, err
+	}
+	finish := func(since time.Time, failed ...store.AutoInstallError) (store.Cluster, error) {
+		return save(since, true, failed...)
 	}
 	waits := func(since time.Time) (ok bool) {
 		t.Helper()
@@ -86,8 +93,22 @@ func TestAutoInstallColumns(t *testing.T) {
 		t.Error("WaitsForAutoInstalls takes one life for another")
 	}
 
+	// One fails while the other one waits. 2 runs at the same time add it once.
+	for i, want := range [][]store.AutoInstallError{failed[:1], {}} {
+		c, err := save(*first.AutoInstallSince, false, failed[0])
+		if err != nil || c.AutoInstallSince == nil || !slices.Equal(c.AutoInstallErrors, failed[:1]) || !slices.Equal(added, want) {
+			t.Errorf("save %d: %+v, added %v, err %v", i, c, added, err)
+		}
+	}
+	for limit, late := range map[time.Duration]bool{0: true, time.Hour: false} {
+		names, got, err := s.AutoInstallsSoFar(ctx, "c1", *first.AutoInstallSince, limit)
+		if err != nil || !slices.Equal(names, []string{"b"}) || got != late {
+			t.Errorf("so far: %v, late %v after %s, err %v", names, got, limit, err)
+		}
+	}
+
 	c, err := finish(*first.AutoInstallSince, failed...)
-	if err != nil || c.AutoInstallSince != nil || !slices.Equal(c.AutoInstallErrors, failed) || c.RV != first.RV {
+	if err != nil || c.AutoInstallSince != nil || !slices.Equal(c.AutoInstallErrors, failed) || c.RV != first.RV || !slices.Equal(added, failed[1:]) {
 		t.Errorf("finish: %+v, err %v", c, err)
 	}
 	if _, err := finish(*first.AutoInstallSince); !errors.Is(err, store.ErrNotFound) || waits(*first.AutoInstallSince) {

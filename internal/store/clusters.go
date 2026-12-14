@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -244,7 +245,7 @@ func (t *Tx) SetClusterState(name, state string) (Cluster, error) {
 }
 
 // StartAutoInstalls marks a cluster that becomes READY in this transaction: its
-// automatic installs must still be tried. FinishAutoInstalls ends that. It does not
+// automatic installs must still be tried. StoreAutoInstalls ends that. It does not
 // bump rv.
 func (t *Tx) StartAutoInstalls(name string) (Cluster, error) {
 	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET auto_install_since = now() WHERE name = $1 AND state = 'READY' RETURNING `+clusterCols, name)
@@ -253,7 +254,7 @@ func (t *Tx) StartAutoInstalls(name string) (Cluster, error) {
 
 // WaitsForAutoInstalls reports whether the automatic installs of the cluster that
 // became READY at since must still be tried. It is false when the cluster was
-// offboarded, when the name is used again, and after FinishAutoInstalls. It holds a
+// offboarded, when the name is used again, and after the wait ended. It holds a
 // share lock on the row, as ClusterState does, so a true stays true in this
 // transaction.
 func (t *Tx) WaitsForAutoInstalls(name string, since time.Time) (bool, error) {
@@ -266,21 +267,43 @@ func (t *Tx) WaitsForAutoInstalls(name string, since time.Time) (bool, error) {
 	return err == nil && state == ClusterReady && cur != nil && cur.Equal(since), err
 }
 
-// FinishAutoInstalls stores that the automatic installs of WaitsForAutoInstalls were
-// tried, and which ones failed. When nothing waits for them any more, it writes nothing
-// and returns ErrNotFound. It does not bump rv.
-func (t *Tx) FinishAutoInstalls(name string, since time.Time, failed []AutoInstallError) (Cluster, error) {
-	if failed == nil {
-		failed = []AutoInstallError{}
-	}
-	list, err := json.Marshal(failed)
+// StoreAutoInstalls adds the automatic installs that failed to the row of the cluster of
+// WaitsForAutoInstalls, and with done ends its wait. An addon that the row has already
+// is left out; added are the others. When the cluster does not wait any more, it writes
+// nothing and returns ErrNotFound. It does not bump rv.
+func (t *Tx) StoreAutoInstalls(name string, since time.Time, failed []AutoInstallError, done bool) (c Cluster, added []AutoInstallError, err error) {
+	var have []string
+	err = t.tx.QueryRow(t.ctx, `SELECT `+failedAutoInstalls+` FROM clusters WHERE name = $1 AND state = 'READY' AND auto_install_since = $2 FOR UPDATE`, name, since).Scan(&have)
 	if err != nil {
-		return Cluster{}, err
+		return c, nil, mapErr(err)
 	}
-	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET auto_install_since = NULL, auto_install_errors =
-			(SELECT COALESCE(jsonb_agg(f || jsonb_build_object('at', now()) ORDER BY n), '[]') FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS t (f, n))
-		WHERE name = $1 AND state = 'READY' AND auto_install_since = $2 RETURNING `+clusterCols, name, since, string(list))
-	return one[Cluster](rows, err)
+	added = []AutoInstallError{}
+	for _, f := range failed {
+		if !slices.Contains(have, f.Addon) {
+			added, have = append(added, f), append(have, f.Addon)
+		}
+	}
+	list, err := json.Marshal(added)
+	if err != nil {
+		return c, nil, err
+	}
+	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET auto_install_since = CASE WHEN $3 THEN NULL ELSE auto_install_since END,
+		auto_install_errors = auto_install_errors ||
+			(SELECT COALESCE(jsonb_agg(f || jsonb_build_object('at', now()) ORDER BY n), '[]') FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS t (f, n))
+		WHERE name = $1 RETURNING `+clusterCols, name, string(list), done)
+	c, err = one[Cluster](rows, err)
+	return c, added, err
+}
+
+// failedAutoInstalls names every addon in auto_install_errors, also the ones that
+// shownAutoInstallErrors leaves out.
+const failedAutoInstalls = `ARRAY(SELECT f->>'addon' FROM jsonb_array_elements(clusters.auto_install_errors) AS t (f))`
+
+// AutoInstallsSoFar returns the addons whose automatic install failed already in this
+// life of the cluster, and whether since is more than limit ago.
+func (s *Store) AutoInstallsSoFar(ctx context.Context, name string, since time.Time, limit time.Duration) (failed []string, late bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT `+failedAutoInstalls+`, $2::timestamptz < now() - make_interval(secs => $3) FROM clusters WHERE name = $1`, name, since, limit.Seconds()).Scan(&failed, &late)
+	return failed, late, mapErr(err)
 }
 
 // ClustersWaitingForAutoInstalls names the clusters that became READY more than age

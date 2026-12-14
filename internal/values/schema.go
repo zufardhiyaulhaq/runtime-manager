@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"sort"
 	"strings"
@@ -65,56 +66,106 @@ func (s *Schema) Validate(v map[string]any) error {
 	if !errors.As(err, &ve) {
 		return err
 	}
-	var out []string
-	collect(ve, &out)
-	sort.Strings(out)
-	return &SchemaError{Problems: slices.Compact(out)}
+	const nowhere = "\x00" // no problem is there, so each text says where it is
+	return &SchemaError{Problems: texts(problems(ve), nowhere)}
 }
 
-func collect(ve *jsonschema.ValidationError, into *[]string) {
-	if len(ve.Causes) == 0 {
-		*into = append(*into, problem(ve))
-		return
-	}
-	for _, c := range ve.Causes {
-		collect(c, into)
-	}
-}
+// problem is one failed check: the JSON pointer of the field, and why.
+type problem struct{ at, text string }
 
-// problem is the text of one failed check. The texts of the library can have the value
-// of the field, so only the ones that are known to have none are used.
-func problem(ve *jsonschema.ValidationError) string {
-	var text string
-	switch k := ve.ErrorKind.(type) {
-	case *kind.Type, *kind.Enum, *kind.Const, *kind.Required, *kind.Dependency, *kind.DependentRequired, *kind.AdditionalProperties,
-		*kind.MinProperties, *kind.MaxProperties, *kind.MinItems, *kind.MaxItems, *kind.AdditionalItems, *kind.UniqueItems,
-		*kind.MinLength, *kind.MaxLength:
-		return ve.Error()
-	case *kind.Pattern:
-		text = fmt.Sprintf("does not match pattern '%s'", k.Want)
-	case *kind.Format:
-		text = "is not a valid " + k.Want
-	case *kind.Minimum:
-		text = "must be at least " + k.Want.RatString()
-	case *kind.Maximum:
-		text = "must be at most " + k.Want.RatString()
-	case *kind.ExclusiveMinimum:
-		text = "must be more than " + k.Want.RatString()
-	case *kind.ExclusiveMaximum:
-		text = "must be less than " + k.Want.RatString()
-	case *kind.MultipleOf:
-		text = "must be a multiple of " + k.Want.RatString()
-	default:
-		text = "does not match the schema"
-		if path := ve.ErrorKind.KeywordPath(); len(path) > 0 {
-			text = fmt.Sprintf("'%s' failed", path[0])
+// texts are the problems as sorted texts, each one once. A problem at here does not
+// say where it is.
+func texts(list []problem, here string) []string {
+	out := make([]string, 0, len(list))
+	for _, p := range list {
+		if p.at == here {
+			out = append(out, p.text)
+		} else {
+			out = append(out, fmt.Sprintf("at '%s': %s", p.at, p.text))
 		}
 	}
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
+// problems lists the failed checks of ve. The texts of the library can have the value
+// of a field, so only the ones that are known to have none are used. The name of a key
+// is the name of a field, so it can be in a text.
+func problems(ve *jsonschema.ValidationError) []problem {
 	at := ""
 	for _, p := range ve.InstanceLocation {
 		at += "/" + p
 	}
-	return fmt.Sprintf("at '%s': %s", at, text)
+	one := func(format string, a ...any) []problem { return []problem{{at, fmt.Sprintf(format, a...)}} }
+	switch k := ve.ErrorKind.(type) {
+	case *kind.Type, *kind.Enum, *kind.Const, *kind.Required, *kind.Dependency, *kind.DependentRequired, *kind.AdditionalProperties,
+		*kind.MinProperties, *kind.MaxProperties, *kind.MinItems, *kind.MaxItems, *kind.AdditionalItems, *kind.UniqueItems,
+		*kind.MinLength, *kind.MaxLength:
+		bare := &jsonschema.ValidationError{SchemaURL: ve.SchemaURL, ErrorKind: ve.ErrorKind}
+		return one("%s", strings.TrimPrefix(bare.Error(), "at '': "))
+	case *kind.Pattern:
+		return one("does not match pattern '%s'", k.Want)
+	case *kind.Format:
+		return one("is not a valid %s", k.Want)
+	case *kind.Minimum:
+		return one("must be at least %s", decimal(k.Want))
+	case *kind.Maximum:
+		return one("must be at most %s", decimal(k.Want))
+	case *kind.ExclusiveMinimum:
+		return one("must be more than %s", decimal(k.Want))
+	case *kind.ExclusiveMaximum:
+		return one("must be less than %s", decimal(k.Want))
+	case *kind.MultipleOf:
+		return one("must be a multiple of %s", decimal(k.Want))
+	case *kind.PropertyNames:
+		// The causes are about the name, so their place is empty.
+		why := texts(causes(ve), "")
+		if len(why) == 0 {
+			why = []string{"does not match the schema"}
+		}
+		return one("the name of the key '%s' is wrong: %s", k.Property, strings.Join(why, " and "))
+	case *kind.AnyOf:
+		return one("%s", rules(ve, at))
+	case *kind.OneOf:
+		if len(k.Subschemas) > 0 {
+			return one("only one of the rules of 'oneOf' may match, and more than one does")
+		}
+		return one("%s", rules(ve, at))
+	case *kind.Contains, *kind.MinContains:
+		// The causes are about each item, but not every item must match.
+		return one("'%s' failed", ve.ErrorKind.KeywordPath()[0])
+	}
+	if len(ve.Causes) > 0 {
+		return causes(ve)
+	}
+	if path := ve.ErrorKind.KeywordPath(); len(path) > 0 {
+		return one("'%s' failed", path[0])
+	}
+	return one("does not match the schema")
+}
+
+func causes(ve *jsonschema.ValidationError) []problem {
+	var out []problem
+	for _, c := range ve.Causes {
+		out = append(out, problems(c)...)
+	}
+	return out
+}
+
+// rules is the text of an anyOf or a oneOf at which no rule matches. Each cause is one
+// rule.
+func rules(ve *jsonschema.ValidationError, at string) string {
+	var out []string
+	for _, c := range ve.Causes {
+		out = append(out, "("+strings.Join(texts(problems(c), at), " and ")+")")
+	}
+	return "one of these rules must match: " + strings.Join(out, " or ")
+}
+
+// decimal writes a limit as a schema does, and not as a fraction.
+func decimal(r *big.Rat) string {
+	digits, _ := r.FloatPrec()
+	return r.FloatString(digits)
 }
 
 // Outside returns the dotted paths in v that the schema does not declare
