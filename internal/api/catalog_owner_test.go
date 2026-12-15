@@ -133,6 +133,8 @@ func TestCheckFunctionsMatchAPI(t *testing.T) {
 		{"version defaults", "/v1/addons/a/versions", map[string]any{"version": "1", "artifact": art, "values_schema": schema, "default_values": map[string]any{"replicas": "two"}}, versionCheck},
 		{"overlay name", "/v1/addons/a/overlays", map[string]any{"name": "Bad_Name", "selector": "env=dev"}, overlayCheck},
 		{"overlay selector", "/v1/addons/a/overlays", map[string]any{"name": "dev", "selector": "env in ("}, overlayCheck},
+		{"overlay priority too high", "/v1/addons/a/overlays", map[string]any{"name": "dev", "priority": 2147483648}, overlayCheck},
+		{"overlay priority too low", "/v1/addons/a/overlays", map[string]any{"name": "dev", "priority": -2147483649}, overlayCheck},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -154,6 +156,16 @@ func TestCheckFunctionsMatchAPI(t *testing.T) {
 				t.Fatalf("api %q / %q, pure %q / %q", p["title"], p["detail"], inv.Title, inv.Detail)
 			}
 		})
+	}
+	// The largest and the smallest priority that the database can store.
+	for name, priority := range map[string]int{"max": 2147483647, "min": -2147483648} {
+		o := h.do("POST", "/v1/addons/a/overlays", map[string]any{"name": name, "priority": priority})
+		if o.Code != 201 || o.json(t)["priority"] != float64(priority) {
+			t.Errorf("priority %d: %d %s, want 201", priority, o.Code, o.Body)
+		}
+		if r := h.do("PATCH", "/v1/addons/a/overlays/"+name, map[string]any{"priority": priority * 2}, "If-Match", etag(o)); r.Code != 422 {
+			t.Errorf("change to priority %d: %d %s, want 422", priority*2, r.Code, r.Body)
+		}
 	}
 	// Valid input passes the pure checks.
 	if err := versionCheck([]byte(`{"version":"1","artifact":{"repo_url":"u","chart":"c","target_revision":"1"}}`)); err != nil {

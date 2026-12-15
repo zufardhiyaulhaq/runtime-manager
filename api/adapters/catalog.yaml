@@ -289,7 +289,7 @@ components:
       properties:
         name: {type: string}
         selector: {type: [string, 'null'], description: Kubernetes label selector, examples: [env=prod]}
-        priority: {type: [integer, 'null']}
+        priority: {type: [integer, 'null'], minimum: -2147483648, maximum: 2147483647}
         values: {type: [object, 'null'], additionalProperties: true}
     Artifact:
       type: object

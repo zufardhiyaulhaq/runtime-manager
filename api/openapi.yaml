@@ -1180,7 +1180,7 @@ components:
             addon: {type: string, readOnly: true}
             name: {type: string}
             selector: {type: string, description: Kubernetes label selector, examples: ["env=prod"]}
-            priority: {type: integer}
+            priority: {type: integer, minimum: -2147483648, maximum: 2147483647}
             values: {$ref: '#/components/schemas/Values'}
             source: {type: string, readOnly: true}
     Endpoint:

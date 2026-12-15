@@ -239,6 +239,30 @@ func TestSyncBrokenAddonKeepsLastGood(t *testing.T) {
 	}
 }
 
+// A priority that the database cannot store breaks its own addon, and not the
+// addons after it.
+func TestSyncOverlayPriorityOutOfRange(t *testing.T) {
+	for _, priority := range []string{"2147483648", "-2147483649"} {
+		e := newSyncEnv(t)
+		files := merge(folder("db", "", map[string]string{"1.0.0": "default"}, "prod"), folder("web", "", map[string]string{"1.0.0": "default"}, "prod"))
+		files["addons/db/overlays/prod.yaml"] = "priority: " + priority + "\n"
+		files["addons/web/overlays/prod.yaml"] = "priority: 2147483647\n"
+		e.src.set("r1", files)
+		if err := e.sy.Sync(bg, "git1", false); err != nil {
+			t.Fatalf("priority %s: the sync failed: %v", priority, err)
+		}
+		if o, err := e.st.GetOverlay(bg, "web", "prod"); err != nil || o.Priority != 2147483647 {
+			t.Errorf("web overlay = %+v, %v", o, err)
+		}
+		if _, err := e.st.GetAddon(bg, "db"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("db: %v, want not found", err)
+		}
+		if st := e.status(); st.Revision != "r1" || st.Error != "" || len(st.Errors) != 1 || !strings.Contains(st.Errors["db"], "priority") {
+			t.Errorf("status = %+v", st)
+		}
+	}
+}
+
 // Review Focus 2: the version a running instance uses goes from git.
 func TestVersionGoneKeepsRunningInstance(t *testing.T) {
 	e := newSyncEnv(t)

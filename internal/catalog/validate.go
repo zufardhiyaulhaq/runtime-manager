@@ -5,6 +5,7 @@ package catalog
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"k8s.io/apimachinery/pkg/labels"
 
@@ -116,13 +117,18 @@ func CheckVersion(v store.AddonVersion) error {
 	return nil
 }
 
-// CheckOverlay checks an overlay's name and selector.
+// CheckOverlay checks an overlay's name, selector and priority. The database
+// stores the priority as a 32-bit integer.
 func CheckOverlay(o store.Overlay) error {
 	if err := checkName("overlay name", o.Name); err != nil {
 		return err
 	}
 	if _, err := labels.Parse(o.Selector); err != nil {
 		return invalid("selector is not a valid label selector", "selector: %s", err)
+	}
+	if o.Priority < math.MinInt32 || o.Priority > math.MaxInt32 {
+		rule := fmt.Sprintf("priority must be from %d to %d", math.MinInt32, math.MaxInt32)
+		return invalid(rule, "%s", rule)
 	}
 	return nil
 }

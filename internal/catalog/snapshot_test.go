@@ -131,6 +131,8 @@ func TestParseErrorsAreLocal(t *testing.T) {
 		"bad status":         {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\n", "addons/bad/versions/1.yaml": okVersion + "status: gone\n"}, `status "gone" is not valid`},
 		"values vs schema":   {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\n", "addons/bad/versions/1.yaml": okVersion + "values_schema: {type: object, properties: {n: {type: integer}}}\ndefault_values: {n: x}\n"}, "addons/bad/versions/1.yaml"},
 		"bad selector":       {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\n", "addons/bad/overlays/o.yaml": "selector: 'env in (('\n"}, "selector"},
+		"priority too high":  {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\n", "addons/bad/overlays/o.yaml": "priority: 2147483648\n"}, "priority must be from -2147483648 to 2147483647"},
+		"priority too low":   {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\n", "addons/bad/overlays/o.yaml": "priority: -2147483649\n"}, "priority must be from -2147483648 to 2147483647"},
 		"two documents":      {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\n---\ntarget_namespace: other\n"}, "one YAML document"},
 		"empty file":         {map[string]string{"addons/bad/addon.yaml": ""}, "addons/bad/addon.yaml"},
 		"not a mapping":      {map[string]string{"addons/bad/addon.yaml": "- a\n- b\n"}, "addons/bad/addon.yaml"},
