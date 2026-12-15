@@ -99,4 +99,6 @@ POST https://<runtime-manager>/v1/catalog-sources/<source>:sync
 
 It needs no token and ignores the body: the content always comes from `GET <url>/catalog`. It answers `202`, or `404` for an unknown source. The leader starts at most one sync of a source every 10 seconds; calls in between merge into one sync at the end of the 10 seconds.
 
+A sync needs memory for the whole catalog, many times its size: in a test, 10 MB of normal versions took about 211 MB. The default memory limit of the chart is `512Mi` (`resources.limits.memory`). Raise it for a large catalog.
+
 `GET /v1/catalog-sources` shows the last revision that was applied, the times and the errors of each source. See [When it syncs](git-catalog.md#when-it-syncs) for each field.

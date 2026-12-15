@@ -58,7 +58,7 @@ The owner picked OpenAPI, all 5 adapters including the catalog, the checker now,
 | `approval.yaml` | `POST /` with `{operation_id, kind, cluster, instance, actor, approval_ref, summary, callback_url}`, answer `{ref}`. `GET /{ref}`, answer `{state, message}`. | All 8 keys are always sent. `callback_url` (and `instance`, for a change with no instance) can be an empty string, and the file allows it. The callback body and its 2 signature headers are documented in the description, with a link to `/v1/operations/{id}:approval-callback` in `api/openapi.yaml`. The rules from `approval.md` (same ref for the same `operation_id`, answer within 10 seconds, Status works after a decision) are in the description. |
 | `inventory.yaml` | `GET /clusters`, answer `{clusters: [...]}`. `GET /clusters/{name}`, answer one cluster or `404`. | |
 | `access.yaml` | `POST /kubeconfig` with `{cluster: {name, env, provider, labels, endpoint, access_config}}`, answer `{kubeconfig}` or `404`. | States that the kubeconfig may hold only inline data, as `access-providers.md` says. |
-| `events.yaml` | `POST /` with the event envelope `{id, type, time, subject, data}` and the 4 `X-Event-*` headers. | `type` is an enum of today's event types. `data` is described per type with its known fields and allows more fields. |
+| `events.yaml` | `POST /` with the event envelope `{id, type, time, subject, data}` and the 4 `X-Event-*` headers. | `type` lists today's event types and allows any other string, so a generated server does not refuse a later type. `data` is described per type with its known fields and allows more fields. |
 | `catalog.yaml` | `GET /catalog?since=<revision>` | Section 5. |
 
 ## 5. The HTTP catalog

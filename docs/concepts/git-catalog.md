@@ -78,5 +78,7 @@ POST https://<runtime-manager>/v1/catalog-sources/<source>:sync
 
 It needs no token and ignores the body: the content always comes from git. It answers `202`, or `404` for an unknown source. The leader runs at most one sync of a source every 10 seconds; calls in between merge into one sync at the end of the 10 seconds.
 
+A sync needs memory for the whole catalog, many times its size: in a test, 10 MB of normal versions took about 211 MB. The default memory limit of the chart is `512Mi` (`resources.limits.memory`). Raise it for a large catalog.
+
 A failed fetch changes no catalog row. An empty or missing catalog folder (or branch) is a failed fetch too, and so is a folder that has files but no `addons/<addon>/` folder (error `no addons/<addon>/ folder under the source path`). So a wrong `path`, or a commit that moves the folder, cannot mark the whole catalog `missing` or delete its overlays: the last good state stays. `GET /v1/catalog-sources` shows each source with `type`, `revision` (the last one applied), `last_attempt_at`, `last_success_at`, `error` (empty after a good sync) and `errors` (per addon). A failed fetch keeps `errors` from the last good sync. A `catalog.sync_failed` event is written when the error or the addon errors change and something fails, not on every attempt.
 
