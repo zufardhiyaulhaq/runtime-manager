@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -67,6 +68,37 @@ func TestFilesStandAlone(t *testing.T) {
 			}
 		}
 		walk(&root)
+	}
+}
+
+// A code generator reads "type: object" alone as an object with no fields, so
+// an object with free content says additionalProperties.
+func TestFreeObjectsSaySo(t *testing.T) {
+	for name, b := range adapterspec.Files {
+		var root yaml.Node
+		if err := yaml.Unmarshal(b, &root); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		var walk func(n *yaml.Node, example bool)
+		walk = func(n *yaml.Node, example bool) {
+			object, says := false, false
+			for i := 0; n.Kind == yaml.MappingNode && i+1 < len(n.Content); i += 2 {
+				switch k, v := n.Content[i].Value, n.Content[i+1]; k {
+				case "type":
+					object = v.Value == "object" || slices.ContainsFunc(v.Content, func(t *yaml.Node) bool { return t.Value == "object" })
+				case "properties", "additionalProperties":
+					says = true
+				}
+			}
+			if object && !says && !example {
+				t.Errorf("%s:%d: an object with no properties and no additionalProperties", name, n.Line)
+			}
+			for i, c := range n.Content {
+				walk(c, example || n.Kind == yaml.MappingNode && i%2 == 1 && strings.HasPrefix(n.Content[i-1].Value, "example"))
+			}
+		}
+		walk(&root, false)
 	}
 }
 
@@ -216,6 +248,12 @@ func TestCleanUnknownContract(t *testing.T) {
 
 func TestValidateRequest(t *testing.T) {
 	const body = `{"cluster":{"name":"c1","env":"","provider":"","labels":null,"endpoint":{"server":"https://10.0.0.10:6443"}}}`
+	const approval = `{"operation_id":"1","kind":"update","cluster":"c1","instance":"","actor":"","approval_ref":"","summary":"","callback_url":""}`
+	const evt = `{"id":"1","type":"breaker.reset","time":"2026-12-11T08:00:00Z","subject":{"kind":"k","key":"a"},"data":{}}`
+	event := func(typ string) http.Header {
+		return http.Header{"Content-Type": {"application/json"}, "X-Event-Id": {"1"}, "X-Event-Type": {typ},
+			"X-Event-Timestamp": {"1"}, "X-Event-Signature": {"sha256=" + strings.Repeat("0", 64)}}
+	}
 	for _, c := range []struct {
 		name, contract, method, path string
 		header                       http.Header
@@ -230,6 +268,11 @@ func TestValidateRequest(t *testing.T) {
 		{"not JSON", "access", "POST", "/kubeconfig", jsonHeader, "s3cr3t", "body: not valid JSON"},
 		{"content type", "access", "POST", "/kubeconfig", http.Header{"Content-Type": {"text/s3cr3t"}}, body, "header Content-Type: not in the contract"},
 		{"no cluster name", "access", "POST", "/kubeconfig", jsonHeader, strings.Replace(body, `"name":"c1",`, "", 1), "/cluster/name: required"},
+		// A later minor version can add a kind. A server made from the file
+		// must not refuse it.
+		{"a kind of a later version", "approval", "POST", "/", jsonHeader, strings.Replace(approval, "update", "s3cr3t", 1), ""},
+		{"a kind that is not a string", "approval", "POST", "/", jsonHeader, strings.Replace(approval, `"update"`, "5", 1), "/kind: enum\n/kind: type"},
+		{"a type of a later version", "events", "POST", "/", event("cluster.s3cr3t"), strings.Replace(evt, "breaker.reset", "cluster.s3cr3t", 1), ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			// The body of r was read already, as in a server that records its calls.

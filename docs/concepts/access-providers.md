@@ -27,7 +27,7 @@ Only the cluster and the user of the `current-context` are checked:
 | `client-certificate`, `client-key` | `client-certificate-data`, `client-key-data` |
 | `certificate-authority` | `certificate-authority-data` |
 
-`username` with `password` is accepted too. The `server` must not hold a user, a password, a query or a fragment, and a redirect from it is not followed. A refused kubeconfig answers `422` with the name of the field, and nothing is sent to the cluster. An offboard does not stop: it keeps the ServiceAccount on the cluster, and its last message says why.
+`username` with `password` is accepted too. The `server` must start with `https://`: with `http://`, the login is not sent and the cluster refuses the calls. It must not hold a user, a password, a query or a fragment, and a redirect from it is not followed. A refused kubeconfig answers `422` with the name of the field, and nothing is sent to the cluster. An offboard does not stop: it keeps the ServiceAccount on the cluster, and its last message says why.
 
 This command puts the content of the certificate files into the kubeconfig:
 

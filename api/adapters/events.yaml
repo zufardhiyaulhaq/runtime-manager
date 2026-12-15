@@ -27,9 +27,7 @@ info:
     - Ignore a field or a header that you do not know. A later minor version
       can add one.
     - Do not refuse a `type` that is not in the list of this file. A later
-      minor version can add one. Answer with a `2xx` and drop the event. This
-      is also true for a server that a tool made from this file: it must not
-      check `type` against the list.
+      minor version can add one. Answer with a `2xx` and drop the event.
 
     How runtime-manager reads your answer:
 
@@ -63,7 +61,7 @@ paths:
           in: header
           required: true
           description: The `type` in the body.
-          schema: {$ref: '#/components/schemas/EventType'}
+          schema: {type: string, minLength: 1}
           example: operation.failed
         - name: X-Event-Timestamp
           in: header
@@ -189,29 +187,31 @@ paths:
 components:
   schemas:
     EventType:
-      type: string
       description: |
-        The event type. A later version can add a type. Do not refuse a type
-        that is not in this list: answer with a `2xx` and drop the event.
-      enum:
-        - operation.waiting_approval
-        - operation.running
-        - operation.succeeded
-        - operation.failed
-        - operation.superseded
-        - operation.cancelled
-        - cluster.onboarded
-        - cluster.offboarded
-        - cluster.adopted
-        - cluster.released
-        - cluster.inventory_missing
-        - instance.health_changed
-        - breaker.tripped
-        - breaker.reset
-        - orphan.found
-        - catalog.synced
-        - catalog.sync_failed
-        - adapter.check
+        The event type. A later version can add a type, so any string is
+        correct. Do not refuse a type that is not in this list: answer with a
+        `2xx` and drop the event.
+      anyOf:
+        - enum:
+            - operation.waiting_approval
+            - operation.running
+            - operation.succeeded
+            - operation.failed
+            - operation.superseded
+            - operation.cancelled
+            - cluster.onboarded
+            - cluster.offboarded
+            - cluster.adopted
+            - cluster.released
+            - cluster.inventory_missing
+            - instance.health_changed
+            - breaker.tripped
+            - breaker.reset
+            - orphan.found
+            - catalog.synced
+            - catalog.sync_failed
+            - adapter.check
+        - type: string
     Event:
       type: object
       required: [id, type, time, subject, data]
@@ -222,6 +222,7 @@ components:
         subject: {$ref: '#/components/schemas/Subject'}
         data:
           type: object
+          additionalProperties: true
           description: |
             Ids, names, states, a message, generations and the API path of the
             object. It never holds addon values, tokens or other secrets. The

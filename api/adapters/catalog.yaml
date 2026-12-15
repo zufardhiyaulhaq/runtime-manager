@@ -276,14 +276,14 @@ components:
         version: {type: string}
         artifact: {$ref: '#/components/schemas/Artifact'}
         default_values: {type: [object, 'null'], additionalProperties: true}
-        values_schema: {type: object, description: JSON Schema of the final values}
+        values_schema: {type: object, additionalProperties: true, description: JSON Schema of the final values}
         k8s_min: {type: [string, 'null'], examples: ['1.30']}
         k8s_max: {type: [string, 'null']}
         argocd:
           type: [object, 'null']
           properties:
             sync_options: {type: [array, 'null'], items: {type: string}}
-            ignore_differences: {type: [array, 'null'], items: {type: object}}
+            ignore_differences: {type: [array, 'null'], items: {type: object, additionalProperties: true}}
             sync_wave: {type: [integer, 'null']}
         requires_secrets: {type: [array, 'null'], items: {$ref: '#/components/schemas/SecretRef'}}
         status: {type: [string, 'null'], enum: [available, default, deprecated, blocked, '', null]}

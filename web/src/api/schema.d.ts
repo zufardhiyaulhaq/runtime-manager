@@ -824,13 +824,17 @@ export interface components {
             artifact: components["schemas"]["Artifact"];
             default_values?: components["schemas"]["Values"];
             /** @description JSON Schema of the final values */
-            values_schema?: Record<string, never>;
+            values_schema?: {
+                [key: string]: unknown;
+            };
             /** @example 1.30 */
             k8s_min?: string;
             k8s_max?: string;
             argocd?: {
                 sync_options?: string[];
-                ignore_differences?: Record<string, never>[];
+                ignore_differences?: {
+                    [key: string]: unknown;
+                }[];
                 sync_wave?: number;
             };
             requires_secrets?: components["schemas"]["SecretRef"][] | null;

@@ -36,6 +36,9 @@ info:
     `token`, or `client-certificate-data` with `client-key-data`, or `username`
     with `password`. Use `certificate-authority-data` for the CA.
 
+    The `server` in the kubeconfig must start with `https://`. With `http://`,
+    runtime-manager does not send the login, and the cluster refuses the calls.
+
     Your service must ignore a field in the request that it does not know. A
     later minor version can add one.
   license: {name: Apache-2.0, identifier: Apache-2.0}

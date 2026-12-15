@@ -90,7 +90,8 @@ func TestContractRequests(t *testing.T) {
 	if got := slices.Sorted(slices.Values(schema.Required)); !slices.Equal(got, keys) {
 		t.Errorf("the contract requires %v, want all of %v", got, keys)
 	}
-	if got := len(schema.Properties["kind"].Value.Enum); got != len(approval.Kinds) {
+	// anyOf the list of today and any string.
+	if got := len(schema.Properties["kind"].Value.AnyOf[0].Value.Enum); got != len(approval.Kinds) {
 		t.Errorf("the contract has %d kinds, want %d", got, len(approval.Kinds))
 	}
 }

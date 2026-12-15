@@ -32,7 +32,8 @@ info:
       reads the other clusters of the list.
     - It ignores a field in an answer that it does not know.
     - An optional field can be `null`. That is the same as a field that is not
-      there. It is better to leave the field out.
+      there. It is better to leave the field out. The value of a label can be
+      `null` too, but that is an empty value: the label stays.
 
     Your service must ignore a request header or a query parameter that it
     does not know. A later minor version can add one.

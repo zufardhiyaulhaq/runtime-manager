@@ -121,7 +121,7 @@ func TestValidateEvent(t *testing.T) {
 	for _, c := range []struct{ name, typ, data, want string }{
 		{"good", "breaker.reset", `{"argocd_instance":"a1","message":"","path":"/v1/argocd-instances/a1"}`, ""},
 		{"a field of a later version", "breaker.reset", `{"argocd_instance":"a1","message":"","path":"/v1/argocd-instances/a1","s3cr3t":1}`, ""},
-		{"unknown type", "breaker.s3cr3t", `{}`, "/type: enum"},
+		{"unknown type", "breaker.s3cr3t", `{}`, "event type: not in the contract"},
 		{"wrong type of a field", "adapter.check", `{"message":["s3cr3t"]}`, "/data/message: type"},
 		{"missing field", "breaker.reset", `{"argocd_instance":"s3cr3t","message":""}`, "/data/path: required"},
 		{"2 problems", "breaker.reset", `{"argocd_instance":"s3cr3t","message":5}`, "/data/message: type\n/data/path: required"},

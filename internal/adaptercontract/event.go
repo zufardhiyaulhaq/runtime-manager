@@ -36,13 +36,17 @@ func EventTypes() ([]string, error) {
 	if typ == nil {
 		return nil, &fileError{name: "events", err: fmt.Errorf("no schema EventType")}
 	}
+	// The schema is anyOf the list of today and any string, so that a server
+	// made from the file takes a later type.
 	var out []string
-	for _, v := range typ.Value.Enum {
-		s, ok := v.(string)
-		if !ok {
-			return nil, &fileError{name: "events", err: fmt.Errorf("the type %v is not a string", v)}
+	for _, part := range typ.Value.AnyOf {
+		for _, v := range part.Value.Enum {
+			s, ok := v.(string)
+			if !ok {
+				return nil, &fileError{name: "events", err: fmt.Errorf("the type %v is not a string", v)}
+			}
+			out = append(out, s)
 		}
-		out = append(out, s)
 	}
 	return out, nil
 }

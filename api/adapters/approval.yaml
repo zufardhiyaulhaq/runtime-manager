@@ -153,11 +153,12 @@ components:
       properties:
         operation_id: {type: string, minLength: 1, description: The id of the change. Open one ticket for each id.}
         kind:
-          type: string
-          enum: [install, update, uninstall, adopt, offboard, update-endpoint, namespace-delete]
+          anyOf:
+            - enum: [install, update, uninstall, adopt, offboard, update-endpoint, namespace-delete]
+            - type: string
           description: |
-            The kind of change. A later version can add a kind. Do not refuse a
-            kind that is not in this list.
+            The kind of change. A later version can add a kind, so any string is
+            correct. Do not refuse a kind that is not in this list.
         cluster: {type: string, description: The cluster name.}
         instance: {type: string, description: The addon instance. Empty for a change that has no instance.}
         actor: {type: string, description: Who asked for the change.}
