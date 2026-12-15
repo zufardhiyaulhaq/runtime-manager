@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract/contracttest"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -128,8 +131,22 @@ func (e *syncEnv) count(sql string, args ...any) int {
 	return n
 }
 
+// events counts the events of one type. It checks each one, as the sinks get
+// it, against api/adapters/events.yaml.
 func (e *syncEnv) events(typ string) int {
-	return e.count(`SELECT count(*) FROM events WHERE type = $1`, typ)
+	e.t.Helper()
+	rows, err := e.st.Pool().Query(bg, `SELECT id::text AS id, seq, type, subject_kind, subject_key, at, data FROM events WHERE type = $1`, typ)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByName[store.Event])
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	for _, ev := range list {
+		contracttest.CheckEvent(e.t, adapter.Event{ID: ev.ID, Type: ev.Type, Time: ev.At, Subject: adapter.EventSubject{Kind: ev.SubjectKind, Key: ev.SubjectKey}, Data: ev.Data})
+	}
+	return len(list)
 }
 
 // folder returns the files of one addon folder: versions maps a version to
@@ -772,6 +789,9 @@ func TestRenamedSourceTakesOver(t *testing.T) {
 	if err := json.Unmarshal(items[0].AfterRaw, &after); err != nil || !reflect.DeepEqual(after.Addons, []string{"web"}) ||
 		!reflect.DeepEqual(after.TakenOver, map[string]string{"web": "old-name"}) {
 		t.Errorf("after = %s, %v", items[0].AfterRaw, err)
+	}
+	if n := e.events("catalog.synced"); n != 1 {
+		t.Errorf("catalog.synced = %d, want 1", n)
 	}
 	// An addon of the API is never taken over.
 	if err := e.st.InTx(bg, func(tx *store.Tx) error {

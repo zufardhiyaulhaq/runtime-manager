@@ -9,61 +9,34 @@ import (
 	"testing"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract/contracttest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	invhttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/inventory/http"
 )
 
-// basePath is the path of the configured url. The paths of the contract are
-// relative to it.
-const basePath = "/rm"
-
-// contractServer gives one answer to every call and records the calls, with
-// basePath removed.
-type contractServer struct {
-	status int
-	body   []byte
-	reqs   []*http.Request
-}
-
-func (s *contractServer) inventory(t *testing.T, token string) *invhttp.Inventory {
+func inventory(t *testing.T, s *contracttest.Server, token string) *invhttp.Inventory {
 	t.Helper()
-	ts := httptest.NewServer(http.StripPrefix(basePath, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.reqs = append(s.reqs, r)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(s.status)
-		_, _ = w.Write(s.body)
-	})))
-	t.Cleanup(ts.Close)
-	inv, err := invhttp.New(invhttp.Options{Name: "inv", URL: ts.URL + basePath, Token: token})
+	inv, err := invhttp.New(invhttp.Options{Name: "inv", URL: s.Start(t), Token: token})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return inv
 }
 
-func examples(t *testing.T, path string) [][]byte {
-	t.Helper()
-	ex, err := adaptercontract.Examples("inventory", "GET", path, 200)
-	if err != nil || len(ex) == 0 {
-		t.Fatalf("GET %s: %d examples, err %v", path, len(ex), err)
-	}
-	return ex
-}
-
 // What the adapter sends is what api/adapters/inventory.yaml says.
 func TestContractRequests(t *testing.T) {
 	for _, token := range []string{"", "tok-1"} {
-		one := &contractServer{status: 200, body: examples(t, "/clusters/{name}")[0]}
+		one := &contracttest.Server{Status: 200, Body: contracttest.Examples(t, "inventory", "GET", "/clusters/{name}")[0]}
 		for _, name := range []string{"c1", "a/b c"} {
-			if _, err := one.inventory(t, token).Get(t.Context(), name); err != nil {
+			if _, err := inventory(t, one, token).Get(t.Context(), name); err != nil {
 				t.Fatal(err)
 			}
 		}
-		list := &contractServer{status: 200, body: examples(t, "/clusters")[0]}
-		if _, err := list.inventory(t, token).List(t.Context()); err != nil {
+		list := &contracttest.Server{Status: 200, Body: contracttest.Examples(t, "inventory", "GET", "/clusters")[0]}
+		if _, err := inventory(t, list, token).List(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		reqs := append(one.reqs, list.reqs...)
+		reqs := append(one.Reqs, list.Reqs...)
 		if len(reqs) != 3 {
 			t.Fatalf("%d requests, want 3", len(reqs))
 		}
@@ -84,10 +57,10 @@ func TestContractRequests(t *testing.T) {
 
 // The adapter accepts every answer that the contract shows.
 func TestContractExamples(t *testing.T) {
-	for _, body := range examples(t, "/clusters") {
+	for _, body := range contracttest.Examples(t, "inventory", "GET", "/clusters") {
 		var want struct{ Clusters []wireCluster }
 		decodeExample(t, body, &want)
-		got, err := (&contractServer{status: 200, body: body}).inventory(t, "").List(t.Context())
+		got, err := inventory(t, &contracttest.Server{Status: 200, Body: body}, "").List(t.Context())
 		if err != nil || len(got) != len(want.Clusters) {
 			t.Fatalf("List = %d clusters, want %d; err %v", len(got), len(want.Clusters), err)
 		}
@@ -95,10 +68,10 @@ func TestContractExamples(t *testing.T) {
 			sameCluster(t, got[i], want.Clusters[i])
 		}
 	}
-	for _, body := range examples(t, "/clusters/{name}") {
+	for _, body := range contracttest.Examples(t, "inventory", "GET", "/clusters/{name}") {
 		var want wireCluster
 		decodeExample(t, body, &want)
-		got, err := (&contractServer{status: 200, body: body}).inventory(t, "").Get(t.Context(), want.Name)
+		got, err := inventory(t, &contracttest.Server{Status: 200, Body: body}, "").Get(t.Context(), want.Name)
 		if err != nil {
 			t.Fatalf("Get of the example %q: %v", want.Name, err)
 		}
@@ -108,7 +81,7 @@ func TestContractExamples(t *testing.T) {
 	if ex, err := adaptercontract.Examples("inventory", "GET", "/clusters/{name}", 404); err != nil || len(ex) != 0 {
 		t.Errorf("the contract must have a 404 with no body: %d examples, %v", len(ex), err)
 	}
-	if _, err := (&contractServer{status: 404}).inventory(t, "").Get(t.Context(), "c1"); !errors.Is(err, adapter.ErrNotFound) {
+	if _, err := inventory(t, &contracttest.Server{Status: 404}, "").Get(t.Context(), "c1"); !errors.Is(err, adapter.ErrNotFound) {
 		t.Errorf("Get of a 404: err = %v, want ErrNotFound", err)
 	}
 }
@@ -126,14 +99,14 @@ func TestContractNullFields(t *testing.T) {
 				t.Errorf("GET %s: the contract refuses null: %s", path, adaptercontract.Clean(err))
 			}
 		}
-		got, err := (&contractServer{status: 200, body: []byte(body)}).inventory(t, "").Get(t.Context(), "c1")
+		got, err := inventory(t, &contracttest.Server{Status: 200, Body: []byte(body)}, "").Get(t.Context(), "c1")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got.Env != "" || got.Provider != "" || got.Labels["team"] != "" || got.Endpoint != (adapter.Endpoint{Server: "https://10.0.0.10:6443"}) {
 			t.Errorf("a null field is not empty: %+v", got)
 		}
-		if l, err := (&contractServer{status: 200, body: []byte(list)}).inventory(t, "").List(t.Context()); err != nil || len(l) != 1 {
+		if l, err := inventory(t, &contracttest.Server{Status: 200, Body: []byte(list)}, "").List(t.Context()); err != nil || len(l) != 1 {
 			t.Errorf("List = %d clusters, %v", len(l), err)
 		}
 	}

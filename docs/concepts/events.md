@@ -26,12 +26,13 @@ A sink name is a DNS label and is used once; `builtin`, `inline` and `api` are r
 | `breaker.tripped`, `breaker.reset` | `argocd_instance`, the name | the delete breaker of an ArgoCD instance trips or is reset |
 | `orphan.found` | `orphan`, `<argocd>/<project>/<app>` | a new orphan Application is found |
 | `catalog.synced`, `catalog.sync_failed` | `catalog_source`, the name | a catalog sync changed rows, or its error changed |
+| `adapter.check` | `adapter_check`, `adapter-check` | only from `runtime-manager adapter-check`; drop it |
 
 Every `cluster.` event has `origin` in `data`: `onboarded` or `adopted`. Use it to tell the 2 kinds of cluster apart, for example in a sink that has `types: [cluster.]`.
 
 ## The webhook
 
-Each event is one `POST <url>` with this body:
+Each event is one `POST <url>`. The full contract is the OpenAPI file [`api/adapters/events.yaml`](../../api/adapters/events.yaml), which also names the fields of `data` for each type. The body is:
 
 ```json
 {"id": "0b6f5d1c-...", "type": "operation.failed", "time": "2026-12-11T08:00:00Z",
@@ -58,7 +59,12 @@ want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 ok := hmac.Equal([]byte(want), []byte(r.Header.Get("X-Event-Signature")))
 ```
 
-Also refuse a timestamp that is far from your clock (for example more than 5 minutes), so an old call cannot be sent again. A retry is signed again, with a new timestamp.
+Your service must follow 2 rules:
+
+- **Refuse a call with a bad signature.** The call has no bearer token, so the signature is the only proof that it comes from runtime-manager.
+- **Refuse a timestamp more than 5 minutes from your clock**, so an old call cannot be sent again. A retry is signed again, with a new timestamp.
+
+To drop an event, answer with a `2xx`. Any other answer makes runtime-manager send it again.
 
 ## Retries
 

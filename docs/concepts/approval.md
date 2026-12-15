@@ -5,7 +5,7 @@ A change can wait for a person to approve it before it runs. You set this in the
 ```yaml
 approval:
   poll_interval: 2m              # how often a waiting change asks its gate (default 2m)
-  callback_base_url: ""          # builds the callback_url sent to a gate; empty means none is sent
+  callback_base_url: ""          # builds the callback_url sent to a gate; when empty, callback_url is sent as ""
   gates:
     - {name: change-board, type: http, url: https://approvals.example.com/api, secret_env: RM_APPROVAL_SECRET, token_env: RM_APPROVAL_TOKEN}
   rules:
@@ -33,7 +33,7 @@ A rule with any other kind stops the server at start, and the error lists the ki
 
 ## The http gate
 
-runtime-manager talks to your approval service in 3 calls.
+runtime-manager talks to your approval service in 3 calls. The full contract is the OpenAPI file [`api/adapters/approval.yaml`](../../api/adapters/approval.yaml).
 
 - **Request.** `POST <url>` with a JSON body `{operation_id, kind, cluster, instance, actor, approval_ref, summary, callback_url}`. The answer is `{"ref": "<ticket id>"}`. The same `operation_id` can come more than once, see [below](#what-your-approval-service-must-do). If `token_env` is set, the call carries `Authorization: Bearer <token>`.
 - **Status.** `GET <url>/<ref>` answers `{"state": "pending" | "approved" | "rejected", "message": "..."}`. runtime-manager asks every `poll_interval`.

@@ -1,0 +1,186 @@
+openapi: 3.1.0
+info:
+  title: runtime-manager approval gate
+  version: 1.0.0
+  description: |
+    The service that you build to be an approval gate of type `http`. A change
+    that matches a rule waits until your service approves or rejects it.
+
+    Set the base URL of your service in `approval.gates[].url`. Each path in
+    this file is relative to that URL. The path `/` is that URL itself, with no
+    `/` at the end: for `https://approvals.example.com/api` the call goes to
+    `/api`, not to `/api/`.
+
+    What your service must do:
+
+    - Answer with the same `ref` for the same `operation_id`. runtime-manager
+      sends a request again when it got no ref, and 2 replicas can send it at
+      the same time. Open one ticket for each `operation_id`. Answer a repeated
+      request with the ref of that ticket, also when it is already decided.
+    - Go on answering `GET /{ref}` after the decision. runtime-manager can read
+      the decision much later.
+    - Answer within 10 seconds. A call that takes longer is ended. When a
+      person must decide, answer with the ref first.
+
+    How runtime-manager calls your service:
+
+    - When `token_env` is set, each request has the header
+      `Authorization: Bearer <token>`. When it is not set, the header is absent.
+    - Your service must answer itself. It must not redirect.
+    - It reads at most 1 MiB of an answer. A larger answer is a failure.
+    - Send `200` for a good answer. runtime-manager reads any other `2xx` in
+      the same way.
+    - Send the header `Content-Type: application/json` with each answer that
+      has a body. runtime-manager does not read it today.
+    - Any other status is a failure. The change still waits, and
+      runtime-manager asks again after `approval.poll_interval`.
+    - It ignores a field in an answer that it does not know.
+
+    Your service must ignore a field or a header in the request that it does
+    not know. A later minor version can add one.
+
+    The callback (optional):
+
+    Your service can send a decision before runtime-manager asks for it. Send
+    the body of the schema `Callback` with `POST` to the `callback_url` of the
+    request. When `callback_url` is empty, send no callback. The call needs no
+    bearer token. It needs 2 headers:
+
+    - `X-Approval-Timestamp`: the time of the call, in Unix seconds.
+    - `X-Approval-Signature`: `sha256=<hex>`. The hex is the HMAC-SHA256 of
+      `<timestamp>.<body>` with the secret in the env var that `secret_env`
+      names. Sign the exact bytes of the body that you send.
+
+    runtime-manager refuses a timestamp more than 5 minutes from its clock. The
+    callback is the call `POST /v1/operations/{id}:approval-callback` in
+    `api/openapi.yaml`, which lists its answers.
+  license: {name: Apache-2.0, identifier: Apache-2.0}
+security:
+  - {}
+  - bearerAuth: []
+paths:
+  /:
+    post:
+      operationId: requestApproval
+      summary: Open a ticket for a change
+      description: |
+        The same `operation_id` can come more than once. Open one ticket for it
+        and always answer with the ref of that ticket.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ApprovalRequest'}
+            examples:
+              instance:
+                summary: An update of an addon instance
+                value:
+                  operation_id: 0b6f5d1c-1f7e-4a54-9d2c-7a1d5f6e8c90
+                  kind: update
+                  cluster: c1
+                  instance: web
+                  actor: alice
+                  approval_ref: CHG-1042
+                  summary: update web 1.2.0 (instance web) on cluster c1
+                  callback_url: https://rm.example.com/v1/operations/0b6f5d1c-1f7e-4a54-9d2c-7a1d5f6e8c90:approval-callback
+              cluster:
+                summary: A change of a cluster, with no callback_base_url in the config
+                value:
+                  operation_id: 5f0c2a9e-63b1-4c58-8a3e-2d9b7c4e1f06
+                  kind: offboard
+                  cluster: c1
+                  instance: ''
+                  actor: alice
+                  approval_ref: ''
+                  summary: offboard on cluster c1
+                  callback_url: ''
+      responses:
+        "200":
+          description: The ticket is open. It can be decided already.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Ticket'}
+              example: {ref: T-1}
+  /{ref}:
+    get:
+      operationId: getDecision
+      summary: Read the decision on a ticket
+      description: |
+        runtime-manager calls this after each `approval.poll_interval` while
+        the change waits.
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          description: The ref that your service gave, escaped for a URL path.
+          schema: {type: string}
+          example: T-1
+      responses:
+        "200":
+          description: The decision, or `pending` when there is none yet.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Decision'}
+              examples:
+                pending:
+                  summary: No decision yet
+                  value: {state: pending}
+                approved:
+                  summary: The change runs
+                  value: {state: approved, message: approved by bob}
+                rejected:
+                  summary: The change ends as FAILED
+                  value: {state: rejected, message: not during the sale}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: The token in the env var that `approval.gates[].token_env` names.
+  schemas:
+    ApprovalRequest:
+      type: object
+      description: The change that waits. Every field is always sent. A field with no value is an empty string.
+      required: [operation_id, kind, cluster, instance, actor, approval_ref, summary, callback_url]
+      properties:
+        operation_id: {type: string, minLength: 1, description: The id of the change. Open one ticket for each id.}
+        kind:
+          type: string
+          enum: [install, update, uninstall, adopt, offboard, update-endpoint, namespace-delete]
+          description: The kind of change.
+        cluster: {type: string, description: The cluster name.}
+        instance: {type: string, description: The addon instance. Empty for a change that has no instance.}
+        actor: {type: string, description: Who asked for the change.}
+        approval_ref: {type: string, description: 'The `approval_ref` that the caller sent with the change, for example a ticket id. Empty when there is none.'}
+        summary: {type: string, description: One line of text for the person who decides.}
+        callback_url: {type: string, description: Where to send the callback. Empty when `approval.callback_base_url` is not set.}
+    Ticket:
+      type: object
+      required: [ref]
+      properties:
+        ref: {type: string, minLength: 1, description: Your id of the ticket. It must not change.}
+    Decision:
+      type: object
+      required: [state]
+      properties:
+        state: {$ref: '#/components/schemas/State'}
+        message: {$ref: '#/components/schemas/Message'}
+    Callback:
+      type: object
+      description: The body of the callback that your service can send to `callback_url`.
+      required: [ref, state]
+      properties:
+        ref: {type: string, minLength: 1, description: The ref that your service gave for this change.}
+        state: {$ref: '#/components/schemas/State'}
+        message: {$ref: '#/components/schemas/Message'}
+      example: {ref: T-1, state: approved, message: approved by bob}
+    State:
+      type: string
+      enum: [pending, approved, rejected]
+      description: '`pending` means that there is no decision yet.'
+    Message:
+      type: [string, 'null']
+      description: |
+        Text for the user, for example who decided and why. It can be `null`,
+        which is the same as a field that is not there. It is better to leave
+        the field out.

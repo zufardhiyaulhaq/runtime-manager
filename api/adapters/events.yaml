@@ -1,0 +1,324 @@
+openapi: 3.1.0
+info:
+  title: runtime-manager event receiver
+  version: 1.0.0
+  description: |
+    The service that you build to receive events from a sink of type `webhook`.
+    runtime-manager sends one call for each event.
+
+    Set the URL of your service in `events.sinks[].url`. The path `/` in this
+    file is that URL itself, with no `/` at the end: for
+    `https://hooks.example.com/rm` the call goes to `/rm`, not to `/rm/`.
+
+    What your service must do:
+
+    - Refuse a call with a bad signature. There is no bearer token, so the
+      signature is the only proof of who sent the call. Compute the HMAC-SHA256
+      of `<X-Event-Timestamp>.<body>` with the secret in the env var that
+      `events.sinks[].secret_env` names. Compare `sha256=<hex>` with
+      `X-Event-Signature`. Use the raw body as it came, before you parse it.
+    - Refuse a timestamp more than 5 minutes from your clock. So nobody can
+      send an old call again.
+    - Drop an event with an `id` that you already have. The same event can come
+      more than once. A repeated event has a new timestamp and a new signature.
+    - Answer with a `2xx` within 10 seconds. Do this also for an event that you
+      drop and for a type that you do not use, because any other answer makes
+      runtime-manager send the event again.
+    - Ignore a field, a header or an event type that you do not know. A later
+      minor version can add one.
+
+    How runtime-manager reads your answer:
+
+    - Any `2xx` means that your service took the event. runtime-manager does
+      not use the body of an answer.
+    - It does not follow a redirect. A redirect is a failure.
+    - After a failure it sends the event again: after 10 seconds, then 20
+      seconds, 40 seconds and so on, at most 1 hour apart. It stops 24 hours
+      after the event.
+
+    Events can come in another order than they happened. Use `time` for the
+    order.
+
+    The type `adapter.check` comes only from the command
+    `runtime-manager adapter-check`. Your service can drop it, but it must
+    answer with a `2xx`.
+  license: {name: Apache-2.0, identifier: Apache-2.0}
+paths:
+  /:
+    post:
+      operationId: receiveEvent
+      summary: Receive one event
+      parameters:
+        - name: X-Event-Id
+          in: header
+          required: true
+          description: The `id` in the body.
+          schema: {type: string, minLength: 1}
+          example: 0b6f5d1c-1f7e-4a54-9d2c-7a1d5f6e8c90
+        - name: X-Event-Type
+          in: header
+          required: true
+          description: The `type` in the body.
+          schema: {$ref: '#/components/schemas/EventType'}
+          example: operation.failed
+        - name: X-Event-Timestamp
+          in: header
+          required: true
+          description: The time when the call was signed, in Unix seconds.
+          schema: {type: string, pattern: '^[0-9]+$'}
+          example: '1796976000'
+        - name: X-Event-Signature
+          in: header
+          required: true
+          description: '`sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with the sink secret.'
+          schema: {type: string, pattern: '^sha256=[0-9a-f]{64}$'}
+          example: sha256=a438e398bfafc57e4396bb7fc2304422f0f768e965d073ca313cb52e22e6ad03
+      requestBody:
+        required: true
+        description: |
+          The event. The fields of `data` depend on `type`:
+
+          | Type | Schema of `data` |
+          |---|---|
+          | `operation.*` | `EventDataOperation` |
+          | `cluster.*` | `EventDataCluster` |
+          | `instance.health_changed` | `EventDataInstance` |
+          | `breaker.*` | `EventDataBreaker` |
+          | `orphan.found` | `EventDataOrphan` |
+          | `catalog.*` | `EventDataCatalog` |
+          | `adapter.check` | `EventDataCheck` |
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Event'}
+            examples:
+              operation.failed:
+                summary: A change failed
+                value:
+                  id: 0b6f5d1c-1f7e-4a54-9d2c-7a1d5f6e8c90
+                  type: operation.failed
+                  time: '2026-12-11T08:00:00Z'
+                  subject: {kind: operation, key: 5f0c2a9e-63b1-4c58-8a3e-2d9b7c4e1f06}
+                  data:
+                    id: 5f0c2a9e-63b1-4c58-8a3e-2d9b7c4e1f06
+                    kind: install
+                    cluster: c1
+                    instance: web
+                    state: FAILED
+                    message: 'rejected by change-board: not during the sale'
+                    target_generation: 3
+                    actor: alice
+                    path: /v1/operations/5f0c2a9e-63b1-4c58-8a3e-2d9b7c4e1f06
+              cluster.onboarded:
+                summary: A cluster is ready
+                value:
+                  id: 1c7e6f2d-2a8f-4b65-8e3d-8b2e6a7f9da1
+                  type: cluster.onboarded
+                  time: '2026-12-11T08:00:00Z'
+                  subject: {kind: cluster, key: c1}
+                  data: {name: c1, env: prod, state: READY, origin: onboarded, path: /v1/clusters/c1}
+              cluster.inventory_missing:
+                summary: The inventory no longer lists a cluster
+                value:
+                  id: 2d8f7a3e-3b9a-4c76-9f4e-9c3f7b8a0eb2
+                  type: cluster.inventory_missing
+                  time: '2026-12-11T08:00:00Z'
+                  subject: {kind: cluster, key: c1}
+                  data: {name: c1, inventory: cmdb, origin: adopted, path: /v1/clusters/c1}
+              instance.health_changed:
+                summary: The health of an addon instance changed
+                value:
+                  id: 3e9a8b4f-4cab-4d87-8a5f-ad4a8c9b1fc3
+                  type: instance.health_changed
+                  time: '2026-12-11T08:00:00Z'
+                  subject: {kind: instance, key: c1/web}
+                  data:
+                    cluster: c1
+                    instance: web
+                    health: Degraded
+                    previous_health: Healthy
+                    state: READY
+                    generation: 3
+                    path: /v1/clusters/c1/instances/web
+              breaker.tripped:
+                summary: The delete breaker of an ArgoCD instance tripped
+                value:
+                  id: 4fab9c5a-5dbc-4e98-9b6a-be5b9dac2ad4
+                  type: breaker.tripped
+                  time: '2026-12-11T08:00:00Z'
+                  subject: {kind: argocd_instance, key: a1}
+                  data: {argocd_instance: a1, message: 11 deletes in a minute, path: /v1/argocd-instances/a1}
+              orphan.found:
+                summary: A new orphan Application
+                value:
+                  id: 5abcad6b-6ecd-4fa9-8c7b-cf6caebd3be5
+                  type: orphan.found
+                  time: '2026-12-11T08:00:00Z'
+                  subject: {kind: orphan, key: a1/addons-c1/c1-old}
+                  data: {argocd_instance: a1, cluster: c1, project: addons-c1, name: c1-old, path: '/v1/orphans?cluster=c1'}
+              catalog.synced:
+                summary: A catalog sync changed 2 addons
+                value:
+                  id: 6bcdbe7c-7fde-40ba-9d8c-da7dbfce4cf6
+                  type: catalog.synced
+                  time: '2026-12-11T08:00:00Z'
+                  subject: {kind: catalog_source, key: main}
+                  data: {revision: 4b825dc642cb6eb9a060e54bf8d69288fbee4904, addons: [db, web], taken_over: {web: old-source}}
+              catalog.sync_failed:
+                summary: A catalog sync failed for 1 addon
+                value:
+                  id: 7cdecf8d-8aef-41cb-8e9d-eb8ecadf5da7
+                  type: catalog.sync_failed
+                  time: '2026-12-11T08:00:00Z'
+                  subject: {kind: catalog_source, key: main}
+                  data: {source: main, error: '', addons_with_errors: [web]}
+              adapter.check:
+                summary: A test event from adapter-check
+                value:
+                  id: adapter-check-8defda9e
+                  type: adapter.check
+                  time: '2026-12-11T08:00:00Z'
+                  subject: {kind: adapter_check, key: adapter-check}
+                  data: {message: test event from runtime-manager adapter-check}
+      responses:
+        2XX:
+          description: Your service took the event. runtime-manager does not use the body.
+components:
+  schemas:
+    EventType:
+      type: string
+      enum:
+        - operation.waiting_approval
+        - operation.running
+        - operation.succeeded
+        - operation.failed
+        - operation.superseded
+        - operation.cancelled
+        - cluster.onboarded
+        - cluster.offboarded
+        - cluster.adopted
+        - cluster.released
+        - cluster.inventory_missing
+        - instance.health_changed
+        - breaker.tripped
+        - breaker.reset
+        - orphan.found
+        - catalog.synced
+        - catalog.sync_failed
+        - adapter.check
+    Event:
+      type: object
+      required: [id, type, time, subject, data]
+      properties:
+        id: {type: string, minLength: 1, description: The event id. Use it to drop a repeated event.}
+        type: {$ref: '#/components/schemas/EventType'}
+        time: {type: string, format: date-time, description: When it happened. It can have a UTC offset.}
+        subject: {$ref: '#/components/schemas/Subject'}
+        data:
+          type: object
+          description: |
+            Ids, names, states, a message, generations and the API path of the
+            object. It never holds addon values, tokens or other secrets. The
+            `EventData` schema of the type names the fields.
+    Subject:
+      type: object
+      description: The object that the event is about.
+      required: [kind, key]
+      properties:
+        kind:
+          type: string
+          description: |
+            `operation`, `cluster`, `instance`, `argocd_instance`, `orphan`,
+            `catalog_source` or `adapter_check`.
+        key:
+          type: string
+          description: |
+            The id of an operation, or the name of a cluster, an ArgoCD
+            instance or a catalog source. For an instance it is
+            `<cluster>/<instance>`, for an orphan `<argocd>/<project>/<app>`.
+    EventDataOperation:
+      type: object
+      description: The `data` of `operation.*`.
+      required: [id, kind, cluster, instance, state, message, target_generation, actor, path]
+      additionalProperties: true
+      properties:
+        id: {type: string, description: The id of the Operation.}
+        kind: {type: string, description: 'The kind of change, for example `install`.'}
+        cluster: {type: string, description: The cluster name.}
+        instance: {type: string, description: The addon instance. Empty for a change that has no instance.}
+        state: {type: string, description: 'The new state, for example `FAILED`.'}
+        message: {type: string, description: The first 1000 characters of the message. It can hold error text from ArgoCD.}
+        target_generation: {type: integer, description: The generation of the instance that the Operation applies. 0 when there is none.}
+        actor: {type: string, description: Who asked for the change.}
+        path: {type: string, description: The API path of the Operation.}
+    EventDataCluster:
+      type: object
+      description: The `data` of `cluster.*`.
+      required: [name, origin, path]
+      additionalProperties: true
+      properties:
+        name: {type: string, description: The cluster name.}
+        origin: {type: string, description: '`onboarded` or `adopted`.'}
+        path: {type: string, description: The API path of the cluster.}
+        env: {type: string, description: The environment of the cluster. Not in `cluster.inventory_missing`.}
+        state: {type: string, description: 'The new state, `READY` or `OFFBOARDED`. Not in `cluster.inventory_missing`.'}
+        inventory: {type: string, description: The name of the inventory. Only in `cluster.inventory_missing`.}
+    EventDataInstance:
+      type: object
+      description: The `data` of `instance.health_changed`.
+      required: [cluster, instance, health, previous_health, state, generation, path]
+      additionalProperties: true
+      properties:
+        cluster: {type: string, description: The cluster name.}
+        instance: {type: string, description: The addon instance.}
+        health: {type: string, description: 'The new health from ArgoCD, for example `Healthy`. It can be empty.'}
+        previous_health: {type: string, description: The health before. Empty when it was not known.}
+        state: {type: string, description: 'The state of the instance, for example `READY`.'}
+        generation: {type: integer, description: The generation of the instance.}
+        path: {type: string, description: The API path of the instance.}
+    EventDataBreaker:
+      type: object
+      description: The `data` of `breaker.*`.
+      required: [argocd_instance, message, path]
+      additionalProperties: true
+      properties:
+        argocd_instance: {type: string, description: The name of the ArgoCD instance.}
+        message: {type: string, description: Why the breaker tripped. It can be empty.}
+        path: {type: string, description: The API path of the ArgoCD instance.}
+    EventDataOrphan:
+      type: object
+      description: The `data` of `orphan.found`.
+      required: [argocd_instance, cluster, project, name, path]
+      additionalProperties: true
+      properties:
+        argocd_instance: {type: string, description: The name of the ArgoCD instance.}
+        cluster: {type: string, description: The cluster name.}
+        project: {type: string, description: The ArgoCD project of the Application.}
+        name: {type: string, description: The name of the Application.}
+        path: {type: string, description: The API path that lists the orphans of the cluster.}
+    EventDataCatalog:
+      type: object
+      description: |
+        The `data` of `catalog.*`. `catalog.synced` has `revision`, `addons`
+        and sometimes `taken_over`. `catalog.sync_failed` has `source`, `error`
+        and `addons_with_errors`.
+      additionalProperties: true
+      properties:
+        revision: {type: string, description: The revision of the catalog that was applied.}
+        addons: {type: array, items: {type: string}, description: The addons that changed.}
+        taken_over:
+          type: object
+          additionalProperties: {type: string}
+          description: |
+            The addons that this source took from a source that is no longer in
+            the config, each with the name of that source. Not there when there
+            are none.
+        source: {type: string, description: The name of the catalog source.}
+        error: {type: string, description: Why the sync failed. Empty when only some addons have an error.}
+        addons_with_errors: {type: array, items: {type: string}, description: The addons that were not applied.}
+    EventDataCheck:
+      type: object
+      description: The `data` of `adapter.check`.
+      required: [message]
+      additionalProperties: true
+      properties:
+        message: {type: string, description: Says that this is a test event.}

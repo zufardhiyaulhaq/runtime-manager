@@ -8,11 +8,19 @@ import _ "embed"
 //go:embed access.yaml
 var access []byte
 
+//go:embed approval.yaml
+var approval []byte
+
+//go:embed events.yaml
+var events []byte
+
 //go:embed inventory.yaml
 var inventory []byte
 
 // Files holds each contract file by its name.
 var Files = map[string][]byte{
 	"access":    access,
+	"approval":  approval,
+	"events":    events,
 	"inventory": inventory,
 }
