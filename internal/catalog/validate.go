@@ -14,15 +14,16 @@ import (
 )
 
 // Invalid is a catalog object that breaks a rule. The API answers it with 422
-// and the same Title and Detail. An empty Title means the default title.
+// and the same Title and Detail. An empty Title means the default title. Rule
+// says which rule it is, and holds no value of the object.
 type Invalid struct {
-	Title, Detail string
+	Title, Detail, Rule string
 }
 
 func (e *Invalid) Error() string { return e.Detail }
 
-func invalid(format string, args ...any) error {
-	return &Invalid{Detail: fmt.Sprintf(format, args...)}
+func invalid(rule, format string, args ...any) error {
+	return &Invalid{Detail: fmt.Sprintf(format, args...), Rule: rule}
 }
 
 // ErrOwned is matched (errors.Is) by the error CheckOwner returns.
@@ -67,7 +68,7 @@ func Released(a store.Addon, configured func(string) bool) bool {
 
 func checkName(what, name string) error {
 	if !validate.DNSLabel(name) {
-		return invalid("%s %q must be a DNS label (a-z, 0-9, -; at most 63)", what, name)
+		return invalid(what+" must be a DNS label", "%s %q must be a DNS label (a-z, 0-9, -; at most 63)", what, name)
 	}
 	return nil
 }
@@ -78,13 +79,13 @@ func CheckAddon(a store.Addon) error {
 		return err
 	}
 	if !validate.DNSLabel(a.TargetNamespace) {
-		return invalid("target_namespace must be a DNS label")
+		return invalid("target_namespace must be a DNS label", "target_namespace must be a DNS label")
 	}
 	if _, err := labels.Parse(a.InstallSelector); err != nil {
-		return invalid("install_selector: %s", err)
+		return invalid("install_selector is not a valid label selector", "install_selector: %s", err)
 	}
 	if a.Type != "" && a.Type != "argocd-helm" {
-		return invalid("addon type %q has no driver", a.Type)
+		return invalid("type must be argocd-helm", "addon type %q has no driver", a.Type)
 	}
 	return nil
 }
@@ -97,18 +98,19 @@ var versionStatus = map[string]bool{"available": true, "default": true, "depreca
 // database has {} for such a version. An install checks the final values.
 func CheckVersion(v store.AddonVersion) error {
 	if v.Version == "" || v.Artifact.RepoURL == "" || v.Artifact.Chart == "" || v.Artifact.TargetRevision == "" {
-		return invalid("version and artifact.repo_url, chart, target_revision are required")
+		const rule = "version and artifact.repo_url, chart, target_revision are required"
+		return invalid(rule, rule)
 	}
 	if v.Status != "" && !versionStatus[v.Status] {
-		return invalid("status %q is not valid", v.Status)
+		return invalid("status is not valid", "status %q is not valid", v.Status)
 	}
 	sch, err := values.CompileSchema(v.ValuesSchema)
 	if err != nil {
-		return &Invalid{Title: "Invalid values_schema", Detail: err.Error()}
+		return &Invalid{Title: "Invalid values_schema", Detail: err.Error(), Rule: "values_schema is not a valid JSON Schema"}
 	}
 	if len(v.DefaultValues) > 0 {
 		if err := sch.Validate(v.DefaultValues); err != nil {
-			return &Invalid{Title: "default_values do not match values_schema", Detail: err.Error()}
+			return &Invalid{Title: "default_values do not match values_schema", Detail: err.Error(), Rule: "default_values do not match values_schema"}
 		}
 	}
 	return nil
@@ -120,7 +122,7 @@ func CheckOverlay(o store.Overlay) error {
 		return err
 	}
 	if _, err := labels.Parse(o.Selector); err != nil {
-		return invalid("selector: %s", err)
+		return invalid("selector is not a valid label selector", "selector: %s", err)
 	}
 	return nil
 }

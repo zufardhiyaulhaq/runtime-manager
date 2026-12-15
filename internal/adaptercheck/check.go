@@ -1,0 +1,334 @@
+// Package adaptercheck runs the command adapter-check. It calls a service
+// that an outside team built and says where it breaks its contract
+// (api/adapters).
+//
+// The calls go through the real client of each kind, and the same functions
+// as in the server check the data. So a PASS means that runtime-manager works
+// with the service.
+package adaptercheck
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract"
+)
+
+// Options says which service to check, and how.
+type Options struct {
+	// URL is the url in the config of runtime-manager.
+	URL string
+	// Token is sent as a bearer token when it is not empty.
+	Token string
+	// Secret signs the test events.
+	Secret []byte
+	// Request is the body of an access call, for a cluster that the service
+	// knows.
+	Request []byte
+	// CreateTicket allows the check of an approval gate to open a ticket.
+	CreateTicket bool
+	// Wait is how long to wait for a decision on that ticket.
+	Wait time.Duration
+	// Client is optional. Its Timeout is the limit of one call. When it is 0,
+	// the limit is the one of the server.
+	Client *http.Client
+	// Now is time.Now when nil.
+	Now func() time.Time
+}
+
+// kinds holds the checks of each kind. One returns an error only when it
+// cannot start.
+var kinds = map[string]func(context.Context, *checker) error{
+	"access":    checkAccess,
+	"catalog":   checkCatalog,
+	"inventory": checkInventory,
+}
+
+// Run checks the service of one kind and writes one line for each check:
+// PASS, FAIL or SKIP. failed is true when a check failed. err means that the
+// run could not start. Neither the output nor err holds a token, a kubeconfig
+// or the body of an answer.
+func Run(ctx context.Context, kind string, o Options, out io.Writer) (failed bool, err error) {
+	check, ok := kinds[kind]
+	if !ok {
+		return false, fmt.Errorf("unknown kind %q, use one of: %s", kind, strings.Join(slices.Sorted(maps.Keys(kinds)), ", "))
+	}
+	// A broken contract file is our mistake, not a FAIL of the service.
+	if _, err := adaptercontract.Load(kind); err != nil {
+		return false, errors.New(adaptercontract.Clean(err))
+	}
+	if strings.ContainsFunc(o.Token, func(r rune) bool { return (r < 0x20 && r != '\t') || r == 0x7f }) {
+		return false, errors.New("the token holds a control character, such as a newline at its end")
+	}
+	c := &checker{kind: kind, o: o, out: out}
+	if err := check(ctx, c); err != nil {
+		return false, err
+	}
+	return c.failed, nil
+}
+
+const (
+	// name is the name of the adapter in the config, as its client sees it.
+	name = "adapter-check"
+	// missing is a cluster that the service does not know.
+	missing = "adapter-check-missing"
+	// maxBody is how much of an answer the clients of inventory and access read.
+	maxBody = 8 << 20
+	// maxReasons is how many reasons one FAIL line gives.
+	maxReasons = 10
+)
+
+// checker is one run.
+type checker struct {
+	kind   string
+	o      Options
+	out    io.Writer
+	failed bool
+
+	// The last answer, as the client read it.
+	status  int // 0 when there was none
+	body    []byte
+	bodyErr error
+}
+
+// result writes the line of a check, and reports whether it passed: it has no
+// reasons against it.
+func (c *checker) result(check string, reasons []string) bool {
+	if len(reasons) == 0 {
+		fmt.Fprintf(c.out, "PASS %s\n", check)
+		return true
+	}
+	c.failed = true
+	more := ""
+	if n := len(reasons) - maxReasons; n > 0 {
+		reasons, more = reasons[:maxReasons], fmt.Sprintf("; and %d more", n)
+	}
+	shown := make([]string, len(reasons))
+	for i, r := range reasons {
+		shown[i] = cut(c.redact(r))
+	}
+	fmt.Fprintf(c.out, "FAIL %s: %s%s\n", check, strings.Join(shown, "; "), more)
+	return false
+}
+
+func (c *checker) skip(reason string, checks ...string) {
+	for _, check := range checks {
+		fmt.Fprintf(c.out, "SKIP %s: %s\n", check, reason)
+	}
+}
+
+// redact puts *** in place of each part of the token in s: a service can send
+// the token back in a name. 12 characters count as a part, because a message
+// can hold a name that is cut.
+func (c *checker) redact(s string) string {
+	quoted := strconv.Quote(c.o.Token)
+	hide := make([]bool, len(s))
+	for _, t := range []string{c.o.Token, quoted[1 : len(quoted)-1]} {
+		n := min(len(t), 12)
+		for i := 0; n > 0 && i+n <= len(t); i++ {
+			for from := 0; ; {
+				at := strings.Index(s[from:], t[i:i+n])
+				if at < 0 {
+					break
+				}
+				from += at
+				for j := range n {
+					hide[from+j] = true
+				}
+				from++
+			}
+		}
+	}
+	var b strings.Builder
+	for i := range len(s) {
+		switch {
+		case !hide[i]:
+			b.WriteByte(s[i])
+		case i == 0 || !hide[i-1]:
+			b.WriteString("***")
+		}
+	}
+	return b.String()
+}
+
+// cut makes a long text short. The end stays, because it says what is wrong.
+func cut(s string) string {
+	r := []rune(s)
+	if len(r) <= 400 {
+		return s
+	}
+	return string(r[:150]) + " ... " + string(r[len(r)-200:])
+}
+
+// client is the HTTP client for the adapter. It works as the default client
+// of the adapter does, and c sees each answer. limit is the time limit of the
+// adapter.
+func (c *checker) client(limit time.Duration) *http.Client {
+	var hc http.Client
+	if c.o.Client != nil {
+		hc = *c.o.Client
+	}
+	if hc.Timeout == 0 {
+		hc.Timeout = limit
+	}
+	base := hc.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	hc.Transport = &recorder{c: c, base: base, limit: hc.Timeout}
+	return &hc
+}
+
+// recorder keeps each answer in c, and gives errors that hold no text of the
+// service.
+type recorder struct {
+	c     *checker
+	base  http.RoundTripper
+	limit time.Duration
+	end   time.Time // when the time of the call is over
+}
+
+func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.c.status, r.c.body, r.c.bodyErr = 0, nil, nil
+	r.end, _ = req.Context().Deadline() // from the Timeout of the client
+	resp, err := r.base.RoundTrip(req)
+	if err != nil {
+		return nil, r.clean(err)
+	}
+	r.c.status = resp.StatusCode
+	// Without it the client follows no redirect, and makes no error that
+	// quotes it.
+	resp.Header.Del("Location")
+	resp.Body = &recordedBody{ReadCloser: resp.Body, r: r}
+	return resp, nil
+}
+
+type recordedBody struct {
+	io.ReadCloser
+	r *recorder
+}
+
+func (b *recordedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.r.c.body = append(b.r.c.body, p[:n]...)
+	if err != nil && err != io.EOF {
+		err = b.r.clean(err)
+		b.r.c.bodyErr = err
+	}
+	return n, err
+}
+
+// callError is why a call gave no answer. It is a net.Error, because the
+// catalog client shows only the errors that it knows.
+type callError string
+
+func (e callError) Error() string { return string(e) }
+func (callError) Timeout() bool   { return false }
+func (callError) Temporary() bool { return false }
+
+// clean gives err as a text without a text of the service: net/http quotes a
+// bad status line or header, and the service may echo the token there.
+func (r *recorder) clean(err error) error {
+	var (
+		netErr  net.Error
+		certErr *tls.CertificateVerificationError
+	)
+	switch {
+	// At the end of the time, net/http gives one of a few errors, and some of
+	// them do not say that it is a timeout.
+	case !r.end.IsZero() && !time.Now().Before(r.end), errors.As(err, &netErr) && netErr.Timeout():
+		return callError(fmt.Sprintf("no full answer in time, the limit is %s", r.limit))
+	case errors.As(err, &certErr):
+		return callError(fmt.Sprintf("the TLS certificate is not accepted: %.300q", certErr.Err.Error()))
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return callError("the connection closed before the end of the answer")
+	case errors.Is(err, http.ErrSchemeMismatch), errors.Is(err, context.Canceled), errors.As(err, &netErr):
+		return callError(err.Error())
+	}
+	return callError("the answer is not a good HTTP answer")
+}
+
+// text gives an error of the client of the adapter. It names the URL without
+// a user, a query or a fragment, and holds no body.
+func (c *checker) text(err error) string {
+	return strings.TrimPrefix(err.Error(), fmt.Sprintf("%s http %q: ", c.kind, name))
+}
+
+// answer gives what is wrong with the last answer of an inventory or an access
+// provider. err is the error of the client. The path is one of the contract.
+func (c *checker) answer(err error, method, path string) []string {
+	if c.status/100 == 2 {
+		if lines, isJSON := c.schema(method, path); len(lines) > 0 {
+			return lines
+		} else if err != nil && !isJSON {
+			url, _, _ := strings.Cut(c.text(err), ": ")
+			switch {
+			case c.bodyErr != nil:
+				return []string{url + ": " + c.bodyErr.Error()}
+			case len(c.body) >= maxBody:
+				return []string{url + ": the answer is larger than 8 MiB"}
+			}
+		}
+	}
+	if err != nil {
+		return []string{c.text(err)}
+	}
+	return nil
+}
+
+// schema checks the last answer against the contract. The clients read any
+// 2xx as 200, never look at the Content-Type, and stop after the first JSON
+// value. So does schema.
+func (c *checker) schema(method, path string) (lines []string, isJSON bool) {
+	var v json.RawMessage
+	if err := json.NewDecoder(bytes.NewReader(c.body)).Decode(&v); err != nil {
+		return nil, false
+	}
+	return clean(adaptercontract.ValidateResponse(c.kind, contractCall(method, path), http.StatusOK,
+		http.Header{"Content-Type": {"application/json"}}, v)), true
+}
+
+// contractCall is a call as a contract file has it: its path is relative to
+// the url in the config.
+func contractCall(method, path string) *http.Request {
+	r, err := http.NewRequest(method, "http://adapter.example.com"+path, nil)
+	if err != nil {
+		panic(err) // both are constants
+	}
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
+// clean gives each problem of an error of adaptercontract.
+func clean(err error) []string {
+	if err == nil {
+		return nil
+	}
+	return strings.Split(adaptercontract.Clean(err), "\n")
+}
+
+// notFound checks the answer for a cluster that does not exist. unknown is
+// the error of the client for a 404.
+func (c *checker) notFound(err, unknown error) {
+	var reasons []string
+	switch {
+	case errors.Is(err, unknown):
+	case c.status != 0:
+		reasons = []string{fmt.Sprintf("the service answered %d for a cluster that it does not know, want 404", c.status)}
+	default:
+		reasons = []string{c.text(err)}
+	}
+	c.result("not-found", reasons)
+}

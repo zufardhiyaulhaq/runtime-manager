@@ -26,6 +26,41 @@ type AddonFiles struct {
 	Err      error
 }
 
+// BrokenFolder is the error of an addon folder that Parse refuses. Its text
+// can hold values of the files.
+type BrokenFolder struct {
+	text     string
+	Problems []Problem
+}
+
+func (e *BrokenFolder) Error() string { return e.text }
+
+// Problem is one thing that is wrong in an addon folder, with no value of a
+// file. File is the path inside the folder, or empty for the whole folder.
+type Problem struct{ File, Rule string }
+
+// rule says what err is about, with no value of the file. It can name a
+// field.
+func rule(err error) string {
+	var (
+		inv *Invalid
+		typ *json.UnmarshalTypeError
+	)
+	switch {
+	case errors.As(err, &inv):
+		return inv.Rule
+	case errors.As(err, &typ) && typ.Field != "":
+		return fmt.Sprintf("the field %q has a wrong type", typ.Field)
+	case strings.HasPrefix(err.Error(), unknownField):
+		return strings.TrimPrefix(err.Error(), "json: ")
+	}
+	return "the file is not valid"
+}
+
+// unknownField starts the error of encoding/json for a field that a file may
+// not have. The name of the field follows, in quotes.
+const unknownField = "json: unknown field "
+
 // The file bodies: the body of POST /v1/addons, .../versions and
 // .../overlays, with the fields a client may send. Any other field is an
 // error.
@@ -74,7 +109,8 @@ var gitStatus = map[string]bool{"": true, "available": true, "default": true, "d
 // match it. A folder with any error (bad YAML, an unknown field or file, a
 // name that does not match, status missing, 2 default versions, or a rule of
 // CheckAddon, CheckVersion or CheckOverlay) is left out of parsed and its
-// errors are in errs, under the folder name. Other folders are not touched.
+// errors are in errs, under the folder name, as a *BrokenFolder. Other folders
+// are not touched.
 func Parse(snap adapter.CatalogSnapshot) (parsed map[string]AddonFiles, errs map[string]error) {
 	type folder struct {
 		files  map[string][]byte
@@ -99,9 +135,9 @@ func Parse(snap adapter.CatalogSnapshot) (parsed map[string]AddonFiles, errs map
 	}
 	parsed, errs = map[string]AddonFiles{}, map[string]error{}
 	for name, fo := range folders {
-		af, problems := parseFolderSafe(name, fo.files)
-		if len(problems) > 0 {
-			errs[name] = errors.New(strings.Join(problems, "; "))
+		af, texts, problems := parseFolderSafe(name, fo.files)
+		if len(texts) > 0 {
+			errs[name] = &BrokenFolder{text: strings.Join(texts, "; "), Problems: problems}
 			continue
 		}
 		parsed[name] = af
@@ -111,10 +147,11 @@ func Parse(snap adapter.CatalogSnapshot) (parsed map[string]AddonFiles, errs map
 
 // parseFolderSafe runs parseFolder and turns a panic into an error of this
 // addon only, so a hostile file can never stop the process.
-func parseFolderSafe(addon string, files map[string][]byte) (af AddonFiles, problems []string) {
+func parseFolderSafe(addon string, files map[string][]byte) (af AddonFiles, texts []string, problems []Problem) {
 	defer func() {
 		if r := recover(); r != nil {
-			af, problems = AddonFiles{}, []string{fmt.Sprintf("addons/%s: the files could not be read: %v", addon, r)}
+			af, texts = AddonFiles{}, []string{fmt.Sprintf("addons/%s: the files could not be read: %v", addon, r)}
+			problems = []Problem{{Rule: "the files could not be read"}}
 		}
 	}()
 	return parseFolder(addon, files)
@@ -122,11 +159,13 @@ func parseFolderSafe(addon string, files map[string][]byte) (af AddonFiles, prob
 
 // parseFolder parses one addon folder. files maps the path inside the folder
 // to its data. It returns every problem it finds, each starting with the
-// file path.
-func parseFolder(addon string, files map[string][]byte) (AddonFiles, []string) {
-	var problems []string
+// file path, as a text for the owner of the source and as a Problem.
+func parseFolder(addon string, files map[string][]byte) (AddonFiles, []string, []Problem) {
+	var texts []string
+	var problems []Problem
 	bad := func(inner string, err error) {
-		problems = append(problems, "addons/"+addon+"/"+inner+": "+err.Error())
+		texts = append(texts, "addons/"+addon+"/"+inner+": "+err.Error())
+		problems = append(problems, Problem{inner, rule(err)})
 	}
 	paths := make([]string, 0, len(files))
 	for p := range files {
@@ -166,7 +205,7 @@ func parseFolder(addon string, files map[string][]byte) (AddonFiles, []string) {
 				continue
 			}
 			if !gitStatus[f.Status] {
-				bad(p, fmt.Errorf("status %q is not valid here (use available, default, deprecated or blocked; missing is set by runtime-manager)", f.Status))
+				bad(p, invalid("status is not valid here", "status %q is not valid here (use available, default, deprecated or blocked; missing is set by runtime-manager)", f.Status))
 				continue
 			}
 			v := store.AddonVersion{Addon: addon, Version: name, Artifact: f.Artifact, DefaultValues: f.DefaultValues, ValuesSchema: f.ValuesSchema,
@@ -200,12 +239,14 @@ func parseFolder(addon string, files map[string][]byte) (AddonFiles, []string) {
 		}
 	}
 	if _, ok := files["addon.yaml"]; !ok {
-		problems = append(problems, "addons/"+addon+"/addon.yaml is missing")
+		texts = append(texts, "addons/"+addon+"/addon.yaml is missing")
+		problems = append(problems, Problem{"addon.yaml", "the file is missing"})
 	}
 	if defaults > 1 {
-		problems = append(problems, "addons/"+addon+": more than one default version")
+		texts = append(texts, "addons/"+addon+": more than one default version")
+		problems = append(problems, Problem{Rule: "more than one default version"})
 	}
-	return af, problems
+	return af, texts, problems
 }
 
 // fileKind tells what a path inside an addon folder is, and the name its

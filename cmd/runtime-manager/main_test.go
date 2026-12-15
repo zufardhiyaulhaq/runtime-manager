@@ -1,0 +1,73 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAdapterCheckCommand(t *testing.T) {
+	var auth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.Header.Get("Authorization"))
+		switch r.URL.Path {
+		case "/good/clusters":
+			_, _ = io.WriteString(w, `{"clusters":[]}`)
+		case "/bad/clusters":
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	file := filepath.Join(t.TempDir(), "request.json")
+	if err := os.WriteFile(file, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := func(name string) string { return map[string]string{"TOKEN": "tok-1"}[name] }
+
+	for name, c := range map[string]struct {
+		args        []string
+		exit        int
+		out, errOut string // a part of it; "" means that it is empty
+	}{
+		"good":             {[]string{"inventory", "--url", srv.URL + "/good", "--token-env", "TOKEN"}, 0, "PASS list\n", ""},
+		"bad":              {[]string{"inventory", "--url", srv.URL + "/bad"}, 1, "FAIL list: /clusters: required\n", ""},
+		"request file":     {[]string{"access", "--url", srv.URL, "--request", file}, 1, "FAIL request: /cluster: required\n", ""},
+		"unknown kind":     {[]string{"dns", "--url", srv.URL}, 2, "", `unknown kind "dns"`},
+		"no kind":          {nil, 2, "", "Usage:"},
+		"flag first":       {[]string{"--url", srv.URL, "inventory"}, 2, "", "Usage:"},
+		"2 kinds":          {[]string{"inventory", "--url", srv.URL, "access"}, 2, "", `"access"`},
+		"no url":           {[]string{"inventory"}, 2, "", "--url"},
+		"unknown flag":     {[]string{"inventory", "--urls", "x"}, 2, "", "-urls"},
+		"empty token env":  {[]string{"inventory", "--url", srv.URL, "--token-env", "EMPTY_VAR"}, 2, "", "EMPTY_VAR"},
+		"empty secret env": {[]string{"inventory", "--url", srv.URL, "--secret-env", "EMPTY_SECRET"}, 2, "", "EMPTY_SECRET"},
+		"no request":       {[]string{"access", "--url", srv.URL}, 2, "", "--request"},
+		"no such file":     {[]string{"access", "--url", srv.URL, "--request", file + "x"}, 2, "", file + "x"},
+		"help":             {[]string{"-h"}, 0, "--create-ticket", ""},
+		"help of a kind":   {[]string{"inventory", "-h"}, 0, "--secret-env", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			auth = nil
+			var out, errOut strings.Builder
+			if got := adapterCheck(c.args, env, &out, &errOut); got != c.exit {
+				t.Errorf("exit = %d, want %d", got, c.exit)
+			}
+			for _, s := range []struct{ what, got, want string }{{"stdout", out.String(), c.out}, {"stderr", errOut.String(), c.errOut}} {
+				if !strings.Contains(s.got, s.want) || (s.want == "") != (s.got == "") {
+					t.Errorf("%s = %q, want %q in it", s.what, s.got, s.want)
+				}
+			}
+			if name == "good" && (len(auth) == 0 || auth[0] != "Bearer tok-1") {
+				t.Errorf("Authorization = %q", auth)
+			}
+			if c.exit == 2 && len(auth) != 0 {
+				t.Errorf("a usage error made %d calls", len(auth))
+			}
+		})
+	}
+}

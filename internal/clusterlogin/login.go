@@ -221,6 +221,16 @@ func (d Deps) Rotate(ctx context.Context, cl store.Cluster, ep adapter.Endpoint,
 	return res, finish, nil
 }
 
+// DecodeCA reads the ca_data of an endpoint. Its error starts with the name of
+// the field and never holds the value.
+func DecodeCA(caData string) ([]byte, error) {
+	ca, err := base64.StdEncoding.DecodeString(caData)
+	if err != nil {
+		return nil, errors.New("ca_data is not base64")
+	}
+	return ca, nil
+}
+
 // ca resolves the endpoint CA: ca_data or ca_ref, not both. nil means the
 // endpoint sets none.
 func (d Deps) ca(ctx context.Context, ep adapter.Endpoint) ([]byte, error) {
@@ -228,9 +238,9 @@ func (d Deps) ca(ctx context.Context, ep adapter.Endpoint) ([]byte, error) {
 	case ep.CAData != "" && ep.CARef != "":
 		return nil, fail(http.StatusUnprocessableEntity, "argocd_endpoint: set ca_data or ca_ref, not both")
 	case ep.CAData != "":
-		ca, err := base64.StdEncoding.DecodeString(ep.CAData)
+		ca, err := DecodeCA(ep.CAData)
 		if err != nil {
-			return nil, fail(http.StatusUnprocessableEntity, "argocd_endpoint.ca_data is not base64")
+			return nil, fail(http.StatusUnprocessableEntity, "argocd_endpoint.%v", err)
 		}
 		return ca, nil
 	case ep.CARef != "":
