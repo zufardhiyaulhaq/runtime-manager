@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3"
+
+	apispec "github.com/zufardhiyaulhaq/runtime-manager/api"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract/contracttest"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
@@ -195,6 +198,52 @@ func TestCallbackExample(t *testing.T) {
 	for _, name := range []string{apphttp.TimestampHeader, apphttp.SignatureHeader} {
 		if !strings.Contains(doc.Info.Description, name) {
 			t.Errorf("the description does not name the header %s", name)
+		}
+	}
+}
+
+// Both files that describe the callback accept it exactly when the gate does.
+func TestCallbackBodies(t *testing.T) {
+	gateDoc, err := adaptercontract.Load("approval")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiDoc, err := openapi3.NewLoader().LoadFromData(apispec.OpenAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemas := map[string]*openapi3.Schema{
+		"api/adapters/approval.yaml": gateDoc.Components.Schemas["Callback"].Value,
+		"api/openapi.yaml":           apiDoc.Paths.Value("/v1/operations/{id}:approval-callback").Post.RequestBody.Value.Content["application/json"].Schema.Value,
+	}
+	secret, now := []byte("callback-secret"), time.Now()
+	g := apphttp.New(apphttp.Options{Name: "board", URL: "https://approvals.example.com", Secret: secret})
+	for body, ok := range map[string]bool{
+		`{"ref":"T-1","state":"approved"}`:                         true,
+		`{"ref":"T-1","state":"rejected","message":""}`:            true,
+		`{"ref":"T-1","state":"approved","message":null}`:          true,
+		`{"ref":"T-1","state":"pending","message":"x","by":"bob"}`: true,
+		`{"ref":"T-1","state":"approved","message":7}`:             false,
+		`{"ref":"T-1","state":"denied"}`:                           false,
+		`{"ref":null,"state":"approved"}`:                          false,
+		`{"state":"approved"}`:                                     false,
+		`{"ref":"T-1"}`:                                            false,
+	} {
+		ts, sig := apphttp.Sign(secret, now, []byte(body))
+		h := nethttp.Header{}
+		h.Set(apphttp.TimestampHeader, ts)
+		h.Set(apphttp.SignatureHeader, sig)
+		if _, _, err := g.VerifyCallback(h, []byte(body), now); (err == nil) != ok {
+			t.Errorf("%s: the gate gives err %v, want accepted = %v", body, err, ok)
+		}
+		var v any
+		if err := json.Unmarshal([]byte(body), &v); err != nil {
+			t.Fatal(err)
+		}
+		for name, schema := range schemas {
+			if err := schema.VisitJSON(v, openapi3.EnableJSONSchema2020()); (err == nil) != ok {
+				t.Errorf("%s: %s accepts it = %v, want %v", body, name, err == nil, ok)
+			}
 		}
 	}
 }

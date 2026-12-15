@@ -129,7 +129,11 @@ func TestValidateEvent(t *testing.T) {
 			"/data/cluster: required\n/data/name: required\n/data/project: required"},
 		{"data is not an object", "adapter.check", `["s3cr3t"]`, "/data: type"},
 		// The webhook sends {} for an event with no data.
-		{"no data", "catalog.synced", ``, ""},
+		{"no data", "adapter.check", ``, "/data/message: required"},
+		{"catalog.synced", "catalog.synced", `{"revision":"r1","addons":["web"]}`, ""},
+		{"catalog.sync_failed", "catalog.sync_failed", `{"source":"main","error":"","addons_with_errors":["web"]}`, ""},
+		{"catalog, no data", "catalog.synced", ``,
+			"/data/addons: required\n/data/addons_with_errors: required\n/data/error: required\n/data/revision: required\n/data/source: required"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := adaptercontract.ValidateEvent(adapter.Event{ID: "1", Type: c.typ, Time: time.Unix(1700000000, 0),

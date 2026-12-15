@@ -37,7 +37,8 @@ info:
     - It ignores a field in an answer that it does not know.
 
     Your service must ignore a field or a header in the request that it does
-    not know. A later minor version can add one.
+    not know. A later minor version can add one. It can also add a `kind`, so
+    do not refuse a request with a `kind` that is not in the list of this file.
 
     The callback (optional):
 
@@ -51,8 +52,15 @@ info:
       `<timestamp>.<body>` with the secret in the env var that `secret_env`
       names. Sign the exact bytes of the body that you send.
 
-    runtime-manager refuses a timestamp more than 5 minutes from its clock. The
-    callback is the call `POST /v1/operations/{id}:approval-callback` in
+    runtime-manager refuses a timestamp more than 5 minutes from its clock, and
+    a body larger than 64 KiB.
+
+    Answer `POST /` first, and send the callback after that. runtime-manager
+    must store the `ref` before it can take the callback. A callback that comes
+    too early gets a `401`. A decision is not lost when its callback fails:
+    runtime-manager still reads it with `GET /{ref}`.
+
+    The callback is the call `POST /v1/operations/{id}:approval-callback` in
     `api/openapi.yaml`, which lists its answers.
   license: {name: Apache-2.0, identifier: Apache-2.0}
 security:
@@ -147,7 +155,9 @@ components:
         kind:
           type: string
           enum: [install, update, uninstall, adopt, offboard, update-endpoint, namespace-delete]
-          description: The kind of change.
+          description: |
+            The kind of change. A later version can add a kind. Do not refuse a
+            kind that is not in this list.
         cluster: {type: string, description: The cluster name.}
         instance: {type: string, description: The addon instance. Empty for a change that has no instance.}
         actor: {type: string, description: Who asked for the change.}

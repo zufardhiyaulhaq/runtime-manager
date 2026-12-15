@@ -2505,7 +2505,7 @@ export interface operations {
                     ref: string;
                     /** @enum {string} */
                     state: "pending" | "approved" | "rejected";
-                    message?: string;
+                    message?: string | null;
                 };
             };
         };

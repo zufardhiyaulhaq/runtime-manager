@@ -24,8 +24,12 @@ info:
     - Answer with a `2xx` within 10 seconds. Do this also for an event that you
       drop and for a type that you do not use, because any other answer makes
       runtime-manager send the event again.
-    - Ignore a field, a header or an event type that you do not know. A later
-      minor version can add one.
+    - Ignore a field or a header that you do not know. A later minor version
+      can add one.
+    - Do not refuse a `type` that is not in the list of this file. A later
+      minor version can add one. Answer with a `2xx` and drop the event. This
+      is also true for a server that a tool made from this file: it must not
+      check `type` against the list.
 
     How runtime-manager reads your answer:
 
@@ -186,6 +190,9 @@ components:
   schemas:
     EventType:
       type: string
+      description: |
+        The event type. A later version can add a type. Do not refuse a type
+        that is not in this list: answer with a `2xx` and drop the event.
       enum:
         - operation.waiting_approval
         - operation.running
@@ -301,6 +308,9 @@ components:
         The `data` of `catalog.*`. `catalog.synced` has `revision`, `addons`
         and sometimes `taken_over`. `catalog.sync_failed` has `source`, `error`
         and `addons_with_errors`.
+      anyOf:
+        - required: [revision, addons]
+        - required: [source, error, addons_with_errors]
       additionalProperties: true
       properties:
         revision: {type: string, description: The revision of the catalog that was applied.}

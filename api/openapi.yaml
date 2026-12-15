@@ -750,7 +750,7 @@ paths:
               properties:
                 ref: {type: string, description: The ref the gate returned for the request}
                 state: {type: string, enum: [pending, approved, rejected]}
-                message: {type: string}
+                message: {type: [string, "null"]}
       responses:
         "204": {description: The decision is taken}
         "503":

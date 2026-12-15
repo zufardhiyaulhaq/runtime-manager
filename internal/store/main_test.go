@@ -44,7 +44,7 @@ func fullRun() bool {
 			return false
 		}
 	}
-	return !testing.Short()
+	return !testing.Short() && flag.Lookup("test.count").Value.String() != "0"
 }
 
 func uncheckedEvents() ([]string, error) {
