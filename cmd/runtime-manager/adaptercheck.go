@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercheck"
@@ -42,6 +43,28 @@ token, a kubeconfig or the body of an answer.
 Exit codes: 0 when no check failed, 1 when a check failed, 2 when the command is
 wrong and no check ran.
 `
+
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// fromEnv reads the environment variable name, which flag gave. An empty name
+// gives an empty value. A user can write "$TOKEN" in place of TOKEN, so the
+// error shows the name only when it does not look like a token.
+func fromEnv(flag, name string, env func(string) string) (string, error) {
+	if name == "" {
+		return "", nil
+	}
+	if !envName.MatchString(name) {
+		return "", fmt.Errorf("%s takes the name of an environment variable, not its value", flag)
+	}
+	v := env(name)
+	switch {
+	case v != "":
+		return v, nil
+	case len(name) > 20 && !strings.Contains(name, "_"):
+		return "", fmt.Errorf("%s takes the name of an environment variable, not its value; if it is a name, the variable is not set", flag)
+	}
+	return "", fmt.Errorf("environment variable %s is not set", name)
+}
 
 // adapterCheck runs the command adapter-check with the arguments after its
 // name, and gives the exit code. env reads an environment variable.
@@ -80,16 +103,14 @@ func adapterCheck(args []string, env func(string) string, out, errOut io.Writer)
 		return usageError("--url is required")
 	}
 
-	if *tokenEnv != "" {
-		if o.Token = env(*tokenEnv); o.Token == "" {
-			return usageError("environment variable %s is not set", *tokenEnv)
-		}
+	if o.Token, err = fromEnv("--token-env", *tokenEnv, env); err != nil {
+		return usageError("%v", err)
 	}
-	if *secretEnv != "" {
-		if o.Secret = []byte(env(*secretEnv)); len(o.Secret) == 0 {
-			return usageError("environment variable %s is not set", *secretEnv)
-		}
+	secret, err := fromEnv("--secret-env", *secretEnv, env)
+	if err != nil {
+		return usageError("%v", err)
 	}
+	o.Secret = []byte(secret)
 	if *request != "" {
 		if o.Request, err = os.ReadFile(*request); err != nil {
 			return usageError("--request: %v", err)

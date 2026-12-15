@@ -34,8 +34,14 @@ func checkAccess(ctx context.Context, c *checker) error {
 	}
 	c.result("kubeconfig", reasons)
 
+	var config map[string]any // the contract says that it is an object
+	_ = json.Unmarshal(cluster.AccessConfig, &config)
 	cluster.Name, cluster.Endpoint.Server = missing, "https://adapter-check.invalid"
 	_, err = p.AdminKubeconfig(ctx, cluster)
+	if c.status/100 == 2 && len(config) > 0 {
+		c.skip("the service answered for an unknown cluster; it may find the kubeconfig by access_config", "not-found")
+		return nil
+	}
 	c.notFound(err, acchttp.ErrNoKubeconfig)
 	return nil
 }
@@ -68,15 +74,22 @@ func accessRequest(body []byte) (adapter.ClusterInfo, []string) {
 }
 
 // checkKubeconfig makes a client from kc, as a login does, and drops it. It
-// calls no cluster.
+// calls no cluster. A kubeconfig with no login gives a client too, so the login
+// is checked on its own.
 func checkKubeconfig(kc []byte) []string {
-	_, err := kubeconfig.Clientset(kc, acchttp.Timeout)
-	var ke *kubeconfig.Error
-	switch {
-	case err == nil:
-		return nil
-	case errors.As(err, &ke):
-		return []string{ke.Msg} // it never holds text of the kubeconfig
+	rc, err := kubeconfig.RESTConfig(kc)
+	if err != nil {
+		var ke *kubeconfig.Error
+		if errors.As(err, &ke) {
+			return []string{ke.Msg} // it never holds text of the kubeconfig
+		}
+		return []string{"it cannot be used"}
 	}
-	return []string{"no client can be made from it: check the certificates and the key"}
+	if rc.BearerToken == "" && (len(rc.CertData) == 0 || len(rc.KeyData) == 0) && (rc.Username == "" || rc.Password == "") {
+		return []string{"the user of current-context has no token, client certificate or password"}
+	}
+	if _, err := kubeconfig.Clientset(kc, acchttp.Timeout); err != nil {
+		return []string{"no client can be made from it: check the certificates and the key"}
+	}
+	return nil
 }

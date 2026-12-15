@@ -26,6 +26,10 @@ info:
       other status that is not `2xx` is a failure.
     - The error of a failed call names the URL and the status code. It never
       holds the answer body.
+    - A cluster name must be a DNS label: `a-z`, `0-9` and `-`, at most 63
+      characters, with a letter or a digit at the start and at the end.
+      runtime-manager cannot onboard a cluster with another name. It still
+      reads the other clusters of the list.
     - It ignores a field in an answer that it does not know.
     - An optional field can be `null`. That is the same as a field that is not
       there. It is better to leave the field out.
@@ -126,7 +130,14 @@ components:
       type: object
       required: [name, endpoint]
       properties:
-        name: {type: string, minLength: 1, description: The cluster name.}
+        name:
+          type: string
+          minLength: 1
+          description: |
+            The cluster name. It must be a DNS label: `a-z`, `0-9` and `-`, at
+            most 63 characters, with a letter or a digit at the start and at
+            the end. runtime-manager cannot onboard a cluster with another
+            name.
         env: {type: [string, 'null'], description: 'The environment of the cluster, for example `prod`.'}
         provider: {type: [string, 'null'], description: 'The cloud or platform of the cluster.'}
         labels:

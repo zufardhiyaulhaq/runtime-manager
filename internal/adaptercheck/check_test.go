@@ -1,11 +1,17 @@
 package adaptercheck_test
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -81,14 +87,14 @@ func expect(t *testing.T, out string, failed bool, want ...string) {
 
 const (
 	clusterA = `{"name":"a","env":"prod","labels":{"team":"x"},"endpoint":{"server":"https://10.0.0.1:6443","ca_data":"Y2E="}}`
-	clusterB = `{"name":"b/c","endpoint":{"server":"https://10.0.0.2:6443"}}`
+	clusterB = `{"name":"b","endpoint":{"server":"https://10.0.0.2:6443"}}`
 )
 
 func inventory(list string, more ...string) *service {
 	s := &service{answers: map[string]answer{
-		"GET /rm/clusters":       {200, `{"clusters":[` + list + `]}`},
-		"GET /rm/clusters/a":     {200, clusterA},
-		"GET /rm/clusters/b%2Fc": {200, clusterB},
+		"GET /rm/clusters":   {200, `{"clusters":[` + list + `]}`},
+		"GET /rm/clusters/a": {200, clusterA},
+		"GET /rm/clusters/b": {200, clusterB},
 	}}
 	for i := 0; i < len(more); i += 2 {
 		s.answers[more[i]] = answer{200, more[i+1]}
@@ -131,6 +137,68 @@ func TestInventoryTolerant(t *testing.T) {
 	}
 }
 
+// runtime-manager reads the other clusters of such a list, so labels and get
+// still run. The name is escaped in the path.
+func TestInventoryNameIsNotADNSLabel(t *testing.T) {
+	odd := `{"name":"b/c d","endpoint":{"server":"https://10.0.0.2:6443"}}`
+	s := inventory(clusterA+","+odd, "GET /rm/clusters/b%2Fc%20d", odd)
+	out, failed := run(t, "inventory", s, adaptercheck.Options{})
+	expect(t, out, failed, "PASS list",
+		`FAIL names: cluster "b/c d": runtime-manager cannot onboard this cluster: a cluster name must be a DNS label`,
+		"PASS labels", "PASS get", "PASS not-found")
+}
+
+// The list can change while the clusters are read one by one.
+func TestInventoryChangesDuringTheCheck(t *testing.T) {
+	list := func(clusters ...string) string { return `{"clusters":[` + strings.Join(clusters, ",") + `]}` }
+	newA := strings.Replace(clusterA, "prod", "dev", 1)
+	differs := []string{"PASS list", "PASS names", "PASS labels", `FAIL get: cluster "a": not the same as in the list: env`, "PASS not-found"}
+	good := []string{"PASS list", "PASS names", "PASS labels", "PASS get", "PASS not-found"}
+	for name, c := range map[string]struct {
+		first, second string
+		a             answer // of GET /clusters/a
+		lists         int
+		want          []string
+	}{
+		"no change":                 {list(clusterA, clusterB), "", answer{200, clusterA}, 1, good},
+		"changed":                   {list(clusterA, clusterB), list(clusterB, newA), answer{200, newA}, 2, good},
+		"changed and gone":          {list(clusterA, clusterB), list(clusterB), answer{200, newA}, 2, good},
+		"gone":                      {list(clusterA, clusterB), list(clusterB), answer{404, ""}, 2, good},
+		"still differs":             {list(clusterA, clusterB), list(clusterA, clusterB), answer{200, newA}, 2, differs},
+		"the second list is broken": {list(clusterA, clusterB), `{}`, answer{200, newA}, 2, differs},
+		"still in the list": {list(clusterA, clusterB), list(clusterA, clusterB), answer{404, ""}, 2,
+			[]string{"PASS list", "PASS names", "PASS labels", `FAIL get: cluster "a": GET URL/clusters/<name> answered 404: not found`, "PASS not-found"}},
+		// The server refuses this answer, whatever is in the list.
+		"another name and gone": {list(clusterA, clusterB), list(clusterB), answer{200, clusterB}, 1,
+			[]string{"PASS list", "PASS names", "PASS labels", `FAIL get: cluster "a": the answer has the name "b"`, "PASS not-found"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lists := 0
+			s := &service{handle: func(w http.ResponseWriter, r *http.Request) {
+				a := answer{404, ""}
+				switch r.URL.Path {
+				case "/rm/clusters":
+					a = answer{200, c.first}
+					if lists++; lists > 1 {
+						a.body = c.second
+					}
+				case "/rm/clusters/a":
+					a = c.a
+				case "/rm/clusters/b":
+					a = answer{200, clusterB}
+				}
+				w.WriteHeader(a.status)
+				_, _ = io.WriteString(w, a.body)
+			}}
+			out, failed := run(t, "inventory", s, adaptercheck.Options{})
+			expect(t, out, failed, c.want...)
+			if lists != c.lists {
+				t.Errorf("the list was read %d times, want %d", lists, c.lists)
+			}
+		})
+	}
+}
+
 func TestInventoryEmpty(t *testing.T) {
 	out, failed := run(t, "inventory", inventory(""), adaptercheck.Options{})
 	expect(t, out, failed, "PASS list", "PASS names", "PASS labels", "SKIP get: the list has no cluster", "PASS not-found")
@@ -168,7 +236,7 @@ func TestInventoryBad(t *testing.T) {
 			"PASS get", "PASS not-found"}},
 		"get differs": {inventory(clusterA, "GET /rm/clusters/a", `{"name":"a","env":"dev","provider":"p","endpoint":{"server":"https://10.0.0.9:6443"}}`),
 			get(`cluster "a": not the same as in the list: env, provider, labels, endpoint`)},
-		"get of another cluster": {inventory(clusterA, "GET /rm/clusters/a", clusterB), get(`cluster "a": the answer has the name "b/c"`)},
+		"get of another cluster": {inventory(clusterA, "GET /rm/clusters/a", clusterB), get(`cluster "a": the answer has the name "b"`)},
 		"get breaks the file":    {inventory(clusterA, "GET /rm/clusters/a", `{"name":"a","endpoint":{}}`), get(`cluster "a": /endpoint/server: required`)},
 		"get does not know it":   {inventory(`{"name":"z","endpoint":{"server":"https://10.0.0.1"}}`), get(`cluster "z": GET URL/clusters/<name> answered 404: not found`)},
 		"unknown name answers 200": {inventory(clusterA, "GET /rm/clusters/adapter-check-missing", clusterA), []string{"PASS list", "PASS names", "PASS labels", "PASS get",
@@ -211,7 +279,8 @@ func TestServiceTextIsQuotedAndCut(t *testing.T) {
 	out, _ := run(t, "inventory", inventory(c+","+c), adaptercheck.Options{})
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 5 || !strings.HasPrefix(lines[1], `FAIL names: the list has cluster "a\nPASS names\x1b[2Jxxx`) ||
-		!strings.HasSuffix(lines[1], "more than once") || len(lines[1]) > 400 {
+		!strings.Contains(lines[1], `x" more than once; cluster "a\nPASS names\x1b[2Jxxx`) ||
+		!strings.HasSuffix(lines[1], "a cluster name must be a DNS label") || len(lines[1]) > 1000 {
 		t.Errorf("output:\n%.2000s", out)
 	}
 
@@ -271,8 +340,52 @@ func TestAccessGood(t *testing.T) {
 	}
 }
 
+// A service can find the kubeconfig by access_config and not look at the name.
+func TestAccessFindsByAccessConfig(t *testing.T) {
+	for _, status := range []int{200, 201} {
+		good := kubeconfigAnswer(kubeconfig(`{username: u, password: p}`))
+		good.status = status
+		out, failed := run(t, "access", access(good, good), adaptercheck.Options{Request: []byte(request)})
+		expect(t, out, failed, "PASS request", "PASS kubeconfig",
+			"SKIP not-found: the service answered for an unknown cluster; it may find the kubeconfig by access_config")
+	}
+}
+
+// A client certificate with its key is a login too.
+func TestAccessClientCertificate(t *testing.T) {
+	cert, key := clientCertificate(t)
+	kc := kubeconfig(`{client-certificate-data: ` + cert + `, client-key-data: ` + key + `}`)
+	out, failed := run(t, "access", access(kubeconfigAnswer(kc), answer{404, ""}), adaptercheck.Options{Request: []byte(request)})
+	expect(t, out, failed, "PASS request", "PASS kubeconfig", "PASS not-found")
+}
+
+// clientCertificate gives a new certificate and its key, as a kubeconfig has
+// them.
+func clientCertificate(t *testing.T) (cert, key string) {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+	c, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := func(typ string, b []byte) string {
+		return base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: b}))
+	}
+	return enc("CERTIFICATE", c), enc("PRIVATE KEY", kb)
+}
+
 func TestAccessBad(t *testing.T) {
 	good, none := kubeconfigAnswer(kubeconfig(`{token: t}`)), answer{404, ""}
+	const noLogin = "the user of current-context has no token, client certificate or password"
+	noConfig := strings.Replace(request, `,"access_config":{"kubeconfig_ref":"db://k/a"}`, "", 1)
 	kc := func(reason string) []string {
 		return []string{"PASS request", "FAIL kubeconfig: " + reason, "PASS not-found"}
 	}
@@ -297,8 +410,13 @@ func TestAccessBad(t *testing.T) {
 		"empty":      {request, access(answer{200, `{"kubeconfig":""}`}, none), kc("/kubeconfig: minLength")},
 		"no field":   {request, access(answer{200, `{"CANARY":"CANARY"}`}, none), kc("/kubeconfig: required")},
 		"unknown":    {request, access(none, none), kc("POST URL/kubeconfig answered 404: no kubeconfig for this cluster")},
-		"the missing cluster has one": {request, access(good, good), []string{"PASS request", "PASS kubeconfig",
+		"the missing cluster has one": {noConfig, access(good, good), []string{"PASS request", "PASS kubeconfig",
 			"FAIL not-found: the service answered 200 for a cluster that it does not know, want 404"}},
+		"the missing cluster has one, with an empty access_config": {strings.Replace(request, `{"kubeconfig_ref":"db://k/a"}`, "{}", 1), access(good, good),
+			[]string{"PASS request", "PASS kubeconfig", "FAIL not-found: the service answered 200 for a cluster that it does not know, want 404"}},
+		"no login":                    {request, access(kubeconfigAnswer(kubeconfig(`{}`)), none), kc(noLogin)},
+		"a key with no certificate":   {request, access(kubeconfigAnswer(kubeconfig(`{client-key-data: Q0FOQVJZ}`)), none), kc(noLogin)},
+		"a username with no password": {request, access(kubeconfigAnswer(kubeconfig(`{username: CANARY}`)), none), kc(noLogin)},
 		"the missing cluster is an error": {request, access(good, answer{500, "CANARY"}), []string{"PASS request", "PASS kubeconfig",
 			"FAIL not-found: the service answered 500 for a cluster that it does not know, want 404"}},
 	} {
@@ -412,6 +530,8 @@ func TestCatalogBad(t *testing.T) {
 			fetch(`GET URL/catalog: addon "ingress": overlay 1 of the list has the "name" "o/CANARY"; it must not hold "/" and must not be "." or ".."`)},
 		"overlay name":     {with(`"overlays":[]`, `"overlays":[{"name":"Big"}]`), files(`addon "ingress", file "overlays/Big.yaml": overlay name must be a DNS label`)},
 		"overlay selector": {with(`"overlays":[]`, `"overlays":[{"name":"o","selector":"CANARY in CANARY"}]`), files(`addon "ingress", file "overlays/o.yaml": selector is not a valid label selector`)},
+		"overlay priority": {with(`"overlays":[]`, `"overlays":[{"name":"o","priority":2147483648}]`),
+			files(`addon "ingress", file "overlays/o.yaml": priority must be from -2147483648 to 2147483647; /addons/0/overlays/0/priority: maximum`)},
 		"2 defaults": {with(`"versions":[`, `"versions":[{"version":"2.0","status":"default","artifact":{"repo_url":"u","chart":"c","target_revision":"2"}},{"version":"3.0","status":"default","artifact":{"repo_url":"u","chart":"c","target_revision":"3"}},`),
 			files(`addon "ingress": more than one default version`)},
 		"status": {with(`"artifact"`, `"status":"CANARY","artifact"`), files(`addon "ingress", file "versions/1.0.yaml": status is not valid here; /addons/0/versions/0/status: enum`)},

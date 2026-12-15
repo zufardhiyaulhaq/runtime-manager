@@ -30,14 +30,16 @@ func checkInventory(ctx context.Context, c *checker) error {
 		reasons = eachCluster(clusters, checkEndpoint)
 	}
 	if c.result("list", reasons) {
-		reasons = nil
-		if err := inventory.CheckNames(clusters); err != nil {
-			reasons = []string{err.Error()}
+		reasons = eachCluster(clusters, checkName)
+		// With no name, or one name twice, a cluster cannot be read by its name.
+		unique := inventory.CheckNames(clusters)
+		if unique != nil {
+			reasons = append([]string{unique.Error()}, reasons...)
 		}
-		namesOK := c.result("names", reasons)
+		c.result("names", reasons)
 		c.result("labels", eachCluster(clusters, func(cl adapter.InventoryCluster) error { return validate.Labels(cl.Labels) }))
 		switch {
-		case !namesOK:
+		case unique != nil:
 			c.skip("needs names", "get")
 		case len(clusters) == 0:
 			c.skip("the list has no cluster", "get")
@@ -64,6 +66,15 @@ func eachCluster(clusters []adapter.InventoryCluster, check func(adapter.Invento
 	return reasons
 }
 
+// checkName checks the name as an onboarding does. A re-read does not: it
+// reads the other clusters of the list.
+func checkName(cl adapter.InventoryCluster) error {
+	if !validate.DNSLabel(cl.Name) {
+		return errors.New("runtime-manager cannot onboard this cluster: a cluster name must be a DNS label")
+	}
+	return nil
+}
+
 // checkEndpoint checks what the schema does not: the URLs and the CA, as an
 // onboarding does.
 func checkEndpoint(cl adapter.InventoryCluster) error {
@@ -77,17 +88,55 @@ func checkEndpoint(cl adapter.InventoryCluster) error {
 	return nil
 }
 
-// getEach reads each cluster and compares it with its entry in the list.
+// getEach reads each cluster and compares it with its entry in the list. The
+// inventory can change in between, so when a cluster differs or is gone, the
+// list is read once more and counts in place of the first one.
 func (c *checker) getEach(ctx context.Context, inv *invhttp.Inventory, clusters []adapter.InventoryCluster) []string {
-	var reasons []string
-	for _, want := range clusters {
+	type read struct {
+		got     adapter.InventoryCluster
+		gone    bool // the answer was 404
+		differs bool
+		bad     []string
+	}
+	reads, again := make([]read, len(clusters)), false
+	for i, want := range clusters {
 		got, err := inv.Get(ctx, want.Name)
-		bad := c.answer(err, http.MethodGet, "/clusters/x")
-		if len(bad) == 0 {
-			bad = differences(got, want)
+		r := read{got: got, gone: errors.Is(err, adapter.ErrNotFound), bad: c.answer(err, http.MethodGet, "/clusters/x")}
+		switch {
+		case len(r.bad) > 0:
+		case got.Name != want.Name:
+			r.bad = []string{fmt.Sprintf("the answer has the name %.100q", got.Name)}
+		default:
+			r.bad = differences(got, want)
+			r.differs = len(r.bad) > 0
 		}
-		if len(bad) > 0 {
-			reasons = append(reasons, fmt.Sprintf("cluster %.100q: %s", want.Name, strings.Join(bad, ", ")))
+		reads[i], again = r, again || r.gone || r.differs
+	}
+
+	if again {
+		list, err := inv.List(ctx)
+		if len(c.answer(err, http.MethodGet, "/clusters")) == 0 {
+			now := map[string]adapter.InventoryCluster{}
+			for _, cl := range list {
+				now[cl.Name] = cl
+			}
+			for i, r := range reads {
+				want, listed := now[clusters[i].Name]
+				switch {
+				case !r.gone && !r.differs:
+				case !listed:
+					reads[i].bad = nil
+				case r.differs:
+					reads[i].bad = differences(r.got, want)
+				}
+			}
+		}
+	}
+
+	var reasons []string
+	for i, r := range reads {
+		if len(r.bad) > 0 {
+			reasons = append(reasons, fmt.Sprintf("cluster %.100q: %s", clusters[i].Name, strings.Join(r.bad, ", ")))
 		}
 	}
 	return reasons
@@ -95,9 +144,6 @@ func (c *checker) getEach(ctx context.Context, inv *invhttp.Inventory, clusters 
 
 // differences says how the answer got differs from the entry want of the list.
 func differences(got, want adapter.InventoryCluster) []string {
-	if got.Name != want.Name {
-		return []string{fmt.Sprintf("the answer has the name %.100q", got.Name)}
-	}
 	var fields []string
 	for _, f := range []struct {
 		name string

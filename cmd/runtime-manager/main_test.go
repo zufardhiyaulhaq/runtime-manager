@@ -28,7 +28,9 @@ func TestAdapterCheckCommand(t *testing.T) {
 	if err := os.WriteFile(file, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env := func(name string) string { return map[string]string{"TOKEN": "tok-1"}[name] }
+	env := func(name string) string {
+		return map[string]string{"TOKEN": "tok-1", "LONGNAMEWITHNOUNDERSCORE": "tok-2"}[name]
+	}
 
 	for name, c := range map[string]struct {
 		args        []string
@@ -46,10 +48,16 @@ func TestAdapterCheckCommand(t *testing.T) {
 		"unknown flag":     {[]string{"inventory", "--urls", "x"}, 2, "", "-urls"},
 		"empty token env":  {[]string{"inventory", "--url", srv.URL, "--token-env", "EMPTY_VAR"}, 2, "", "EMPTY_VAR"},
 		"empty secret env": {[]string{"inventory", "--url", srv.URL, "--secret-env", "EMPTY_SECRET"}, 2, "", "EMPTY_SECRET"},
-		"no request":       {[]string{"access", "--url", srv.URL}, 2, "", "--request"},
-		"no such file":     {[]string{"access", "--url", srv.URL, "--request", file + "x"}, 2, "", file + "x"},
-		"help":             {[]string{"-h"}, 0, "--create-ticket", ""},
-		"help of a kind":   {[]string{"inventory", "-h"}, 0, "--secret-env", ""},
+		// "$TOKEN" in place of TOKEN.
+		"token as name":        {[]string{"inventory", "--url", srv.URL, "--token-env", "abc.SECRET-1"}, 2, "", "--token-env takes the name of an environment variable, not its value"},
+		"secret as name":       {[]string{"inventory", "--url", srv.URL, "--secret-env", "SECRET+/="}, 2, "", "--secret-env takes the name of an environment variable, not its value"},
+		"token of letters":     {[]string{"inventory", "--url", srv.URL, "--token-env", "SECRETabcdefghij01234"}, 2, "", "--token-env takes the name of an environment variable, not its value"},
+		"long name is allowed": {[]string{"inventory", "--url", srv.URL + "/good", "--token-env", "LONGNAMEWITHNOUNDERSCORE"}, 0, "PASS list\n", ""},
+		"long unset name":      {[]string{"inventory", "--url", srv.URL, "--token-env", "RM_INVENTORY_CMDB_TOKEN"}, 2, "", "environment variable RM_INVENTORY_CMDB_TOKEN is not set"},
+		"no request":           {[]string{"access", "--url", srv.URL}, 2, "", "--request"},
+		"no such file":         {[]string{"access", "--url", srv.URL, "--request", file + "x"}, 2, "", file + "x"},
+		"help":                 {[]string{"-h"}, 0, "--create-ticket", ""},
+		"help of a kind":       {[]string{"inventory", "-h"}, 0, "--secret-env", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			auth = nil
@@ -61,6 +69,9 @@ func TestAdapterCheckCommand(t *testing.T) {
 				if !strings.Contains(s.got, s.want) || (s.want == "") != (s.got == "") {
 					t.Errorf("%s = %q, want %q in it", s.what, s.got, s.want)
 				}
+			}
+			if strings.Contains(errOut.String(), "SECRET") && name != "empty secret env" {
+				t.Errorf("stderr shows the value: %s", errOut.String())
 			}
 			if name == "good" && (len(auth) == 0 || auth[0] != "Bearer tok-1") {
 				t.Errorf("Authorization = %q", auth)
