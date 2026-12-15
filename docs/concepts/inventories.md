@@ -52,5 +52,5 @@ Your system answers 2 GET calls. When `token_env` is set, each call carries `Aut
  "endpoint": {"server": "https://10.0.0.10:6443", "ca_data": "<base64 PEM>", "server_name": "api.c1.example.com", "proxy_url": "http://proxy.example.com:3128"}}
 ```
 
-`name` and `endpoint.server` are required; `ca_data`, `server_name` and `proxy_url` are optional. The 2 URLs must not hold a user or a password. There is no `insecure` flag: runtime-manager always checks TLS. Other fields are ignored. Any answer other than `2xx` is a failure, and the error names the URL and the status code, never the body. The same protocol is in `api/openapi.yaml` under `x-inventory-http-protocol`.
+`name` and `endpoint.server` are required; `ca_data`, `server_name` and `proxy_url` are optional. The 2 URLs must not hold a user or a password. There is no `insecure` flag: runtime-manager always checks TLS. Other fields are ignored. Any answer other than `2xx` is a failure, and the error names the URL and the status code, never the body. The full contract is the OpenAPI file [`api/adapters/inventory.yaml`](../../api/adapters/inventory.yaml).
 

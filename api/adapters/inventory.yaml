@@ -1,0 +1,152 @@
+openapi: 3.1.0
+info:
+  title: runtime-manager cluster inventory
+  version: 1.0.0
+  description: |
+    The service that you build to be an inventory of type `http`. An inventory
+    is an outside list of clusters, such as a CMDB. runtime-manager reads the
+    env, provider, labels and endpoint of a cluster from it.
+
+    Set the base URL of your service in `inventories[].url`. Each path in this
+    file is relative to that URL.
+
+    How runtime-manager calls your service:
+
+    - It sends `GET` requests only.
+    - When `token_env` is set, each request has the header
+      `Authorization: Bearer <token>`. When it is not set, the header is absent.
+    - A call has a time limit of 10 seconds.
+    - It does not follow a redirect. A redirect is a failure.
+    - It reads at most 8 MiB of an answer. A larger answer is a failure.
+    - Send `200` for a good answer. runtime-manager reads any other `2xx` in
+      the same way.
+    - A `404` for one cluster means that your service does not know it. Any
+      other status that is not `2xx` is a failure.
+    - The error of a failed call names the URL and the status code. It never
+      holds the answer body.
+    - It ignores a field in an answer that it does not know.
+
+    Your service must ignore a request header or a query parameter that it
+    does not know. A later minor version can add one.
+  license: {name: Apache-2.0, identifier: Apache-2.0}
+security:
+  - {}
+  - bearerAuth: []
+paths:
+  /clusters:
+    get:
+      operationId: listClusters
+      summary: List every cluster
+      description: |
+        runtime-manager calls this at each re-read (`inventories[].interval`).
+        A cluster that is not in the list is marked as missing.
+      responses:
+        "200":
+          description: |
+            Every cluster of the inventory. Each name is set and is used once.
+            If not, runtime-manager refuses the whole list. An answer without
+            `clusters` is a failure, not an empty list.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClusterList'}
+              examples:
+                clusters:
+                  summary: 2 clusters
+                  value:
+                    clusters:
+                      - name: c1
+                        env: prod
+                        provider: cloud-a
+                        labels: {team: payments}
+                        endpoint:
+                          server: https://10.0.0.10:6443
+                          ca_data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCg==
+                      - name: c2
+                        endpoint: {server: 'https://api.c2.example.com'}
+                empty:
+                  summary: An inventory with no cluster
+                  value: {clusters: []}
+  /clusters/{name}:
+    get:
+      operationId: getCluster
+      summary: Read one cluster
+      description: runtime-manager calls this when a user onboards a cluster from the inventory.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: The cluster name, escaped for a URL path.
+          schema: {type: string}
+          example: c1
+      responses:
+        "200":
+          description: The cluster. Its `name` is the name in the path.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Cluster'}
+              examples:
+                full:
+                  summary: Every field
+                  value:
+                    name: c1
+                    env: prod
+                    provider: cloud-a
+                    labels: {team: payments}
+                    endpoint:
+                      server: https://10.0.0.10:6443
+                      ca_data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCg==
+                      server_name: api.c1.example.com
+                      proxy_url: http://proxy.example.com:3128
+                minimal:
+                  summary: Only the required fields
+                  value:
+                    name: c1
+                    endpoint: {server: 'https://10.0.0.10:6443'}
+        "404":
+          description: The inventory does not know the cluster. runtime-manager does not read the body.
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: The token in the env var that `inventories[].token_env` names.
+  schemas:
+    ClusterList:
+      type: object
+      required: [clusters]
+      properties:
+        clusters:
+          type: array
+          items: {$ref: '#/components/schemas/Cluster'}
+    Cluster:
+      type: object
+      required: [name, endpoint]
+      properties:
+        name: {type: string, minLength: 1, description: The cluster name.}
+        env: {type: string, description: 'The environment of the cluster, for example `prod`.'}
+        provider: {type: string, description: 'The cloud or platform of the cluster.'}
+        labels:
+          type: [object, 'null']
+          additionalProperties: {type: string}
+          description: Kubernetes label keys and values. `null` is the same as no labels.
+        endpoint: {$ref: '#/components/schemas/Endpoint'}
+    Endpoint:
+      type: object
+      required: [server]
+      description: |
+        Where ArgoCD reaches the API server of the cluster. runtime-manager
+        always checks TLS, so there is no field to turn it off.
+      properties:
+        server:
+          type: string
+          format: uri
+          minLength: 1
+          description: An http or https URL with no user, password, query or fragment.
+        ca_data:
+          type: string
+          contentEncoding: base64
+          description: The CA certificate, as base64 of the PEM text.
+        server_name: {type: string, description: The name to expect in the server certificate.}
+        proxy_url:
+          type: string
+          description: An http, https or socks5 URL with no user, password, query or fragment.

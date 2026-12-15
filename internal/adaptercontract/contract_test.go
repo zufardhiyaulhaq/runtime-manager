@@ -1,0 +1,276 @@
+package adaptercontract_test
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"gopkg.in/yaml.v3"
+
+	adapterspec "github.com/zufardhiyaulhaq/runtime-manager/api/adapters"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract"
+)
+
+var jsonHeader = http.Header{"Content-Type": {"application/json"}}
+
+func TestFilesValid(t *testing.T) {
+	for _, name := range []string{"inventory", "access"} {
+		if len(adapterspec.Files[name]) == 0 {
+			t.Errorf("no contract file %q", name)
+		}
+	}
+	for name := range adapterspec.Files {
+		doc, err := adaptercontract.Load(name)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if doc.OpenAPI != "3.1.0" {
+			t.Errorf("%s: openapi = %q, want 3.1.0", name, doc.OpenAPI)
+		}
+		if doc.Info.Version != "1.0.0" {
+			t.Errorf("%s: info.version = %q, want 1.0.0", name, doc.Info.Version)
+		}
+		if len(doc.Servers) != 0 {
+			t.Errorf("%s: has servers; the paths are relative to the url in the config", name)
+		}
+	}
+	if _, err := adaptercontract.Load("nope"); err == nil {
+		t.Error("Load of an unknown name gave no error")
+	}
+}
+
+// A code generator takes one file, so no file points to another one.
+func TestFilesStandAlone(t *testing.T) {
+	for name, b := range adapterspec.Files {
+		var root yaml.Node
+		if err := yaml.Unmarshal(b, &root); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		var walk func(n *yaml.Node)
+		walk = func(n *yaml.Node) {
+			if n.Kind == yaml.MappingNode {
+				for i := 0; i+1 < len(n.Content); i += 2 {
+					if n.Content[i].Value == "$ref" && !strings.HasPrefix(n.Content[i+1].Value, "#") {
+						t.Errorf("%s:%d: $ref %q points out of the file", name, n.Content[i].Line, n.Content[i+1].Value)
+					}
+				}
+			}
+			for _, c := range n.Content {
+				walk(c)
+			}
+		}
+		walk(&root)
+	}
+}
+
+func TestEveryAnswerHasExample(t *testing.T) {
+	for name := range adapterspec.Files {
+		doc, err := adaptercontract.Load(name)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		for path, item := range doc.Paths.Map() {
+			for method, op := range item.Operations() {
+				at := name + ": " + method + " " + path
+				if op.RequestBody != nil {
+					for ct, mt := range op.RequestBody.Value.Content {
+						if mt.Example == nil && len(mt.Examples) == 0 {
+							t.Errorf("%s: the %s request body has no example", at, ct)
+						}
+					}
+				}
+				for code, resp := range op.Responses.Map() {
+					if len(resp.Value.Content) == 0 {
+						continue
+					}
+					status, err := strconv.Atoi(code)
+					if err != nil {
+						t.Errorf("%s: answer %s has a body but no exact status", at, code)
+						continue
+					}
+					ex, err := adaptercontract.Examples(name, method, path, status)
+					if err != nil || len(ex) == 0 {
+						t.Errorf("%s: answer %s: %d examples, err %v", at, code, len(ex), err)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestExamples(t *testing.T) {
+	// A 404 has no documented body, so it has no example.
+	if ex, err := adaptercontract.Examples("inventory", "GET", "/clusters/{name}", 404); err != nil || len(ex) != 0 {
+		t.Errorf("404: %d examples, err %v", len(ex), err)
+	}
+	for _, c := range []struct {
+		name, method, path string
+		status             int
+	}{
+		{"nope", "GET", "/clusters", 200},
+		{"inventory", "GET", "/nope", 200},
+		{"inventory", "POST", "/clusters", 200},
+		{"inventory", "GET", "/clusters", 418},
+	} {
+		if _, err := adaptercontract.Examples(c.name, c.method, c.path, c.status); err == nil {
+			t.Errorf("Examples(%v) gave no error", c)
+		}
+	}
+}
+
+func validateInventory(path string, status int, h http.Header, body string) error {
+	return adaptercontract.ValidateResponse("inventory", httptest.NewRequest("GET", path, nil), status, h, []byte(body))
+}
+
+func TestCleanHidesValue(t *testing.T) {
+	err := validateInventory("/clusters", 200, jsonHeader, `{"clusters":[{"name":"s3cr3t-value","endpoint":5}]}`)
+	if err == nil {
+		t.Fatal("a bad answer was accepted")
+	}
+	got := adaptercontract.Clean(err)
+	if !strings.Contains(got, "/clusters/0/endpoint") {
+		t.Errorf("Clean = %q, want the pointer /clusters/0/endpoint", got)
+	}
+	if strings.Contains(got, "s3cr3t-value") || strings.Contains(got, "5") {
+		t.Errorf("Clean shows a value: %q", got)
+	}
+}
+
+func TestCleanLines(t *testing.T) {
+	const ok = `{"name":"c1","endpoint":{"server":"https://10.0.0.10:6443"}}`
+	for _, c := range []struct {
+		name, path string
+		status     int
+		header     http.Header
+		body, want string
+	}{
+		{"valid", "/clusters/c1", 200, jsonHeader, ok, ""},
+		{"unknown field", "/clusters/c1", 200, jsonHeader, `{"name":"c1","owner":"x","endpoint":{"server":"https://10.0.0.10:6443","zone":1}}`, ""},
+		{"content type with a charset", "/clusters/c1", 200, http.Header{"Content-Type": {"application/json; charset=utf-8"}}, ok, ""},
+		{"404", "/clusters/c1", 404, nil, "s3cr3t", ""},
+		{"wrong type", "/clusters/c1", 200, jsonHeader, `{"name":"s3cr3t","endpoint":"s3cr3t"}`, "/endpoint: type"},
+		{"missing in an object", "/clusters/c1", 200, jsonHeader, `{"name":"s3cr3t","endpoint":{"host":"s3cr3t"}}`, "/endpoint/server: required"},
+		{"missing at the top", "/clusters", 200, jsonHeader, `{"s3cr3t":"s3cr3t"}`, "/clusters: required"},
+		{"2 problems", "/clusters/c1", 200, jsonHeader, `{"name":["s3cr3t"],"endpoint":"s3cr3t"}`, "/endpoint: type\n/name: type"},
+		{"a key that needs an escape", "/clusters/c1", 200, jsonHeader, `{"name":"s3cr3t","labels":{"example.com/a~b":["s3cr3t"]},"endpoint":{"server":"s3cr3t"}}`, "/labels/example.com~1a~0b: type"},
+		{"not JSON", "/clusters/c1", 200, jsonHeader, `s3cr3t`, "body: not valid JSON"},
+		{"empty", "/clusters/c1", 200, jsonHeader, ``, "body: not valid JSON"},
+		{"content type", "/clusters/c1", 200, http.Header{"Content-Type": {"text/s3cr3t"}}, ok, "header Content-Type: not in the contract"},
+		{"status", "/clusters/c1", 500, jsonHeader, `s3cr3t`, "status: not in the contract"},
+		{"redirect", "/clusters/c1", 301, jsonHeader, `s3cr3t`, "status: not in the contract"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := validateInventory(c.path, c.status, c.header, c.body)
+			if (err == nil) != (c.want == "") {
+				t.Errorf("accepted = %v, want lines %q", err == nil, c.want)
+			}
+			if got := adaptercontract.Clean(err); got != c.want {
+				t.Errorf("Clean = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestValidateRequest(t *testing.T) {
+	const body = `{"cluster":{"name":"c1","env":"","provider":"","labels":null,"endpoint":{"server":"https://10.0.0.10:6443"}}}`
+	for _, c := range []struct {
+		name, contract, method, path string
+		header                       http.Header
+		body, want                   string
+	}{
+		{"list", "inventory", "GET", "/clusters", nil, "", ""},
+		{"one, escaped", "inventory", "GET", "/clusters/a%2Fb", nil, "", ""},
+		{"path", "inventory", "GET", "/s3cr3t", nil, "", "path: not in the contract"},
+		{"method", "inventory", "DELETE", "/clusters", nil, "", "method: not in the contract"},
+		{"kubeconfig", "access", "POST", "/kubeconfig", jsonHeader, body, ""},
+		{"no body", "access", "POST", "/kubeconfig", jsonHeader, "", "body: required"},
+		{"not JSON", "access", "POST", "/kubeconfig", jsonHeader, "s3cr3t", "body: not valid JSON"},
+		{"content type", "access", "POST", "/kubeconfig", http.Header{"Content-Type": {"text/s3cr3t"}}, body, "header Content-Type: not in the contract"},
+		{"no cluster name", "access", "POST", "/kubeconfig", jsonHeader, strings.Replace(body, `"name":"c1",`, "", 1), "/cluster/name: required"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// The body of r was read already, as in a server that records its calls.
+			r := httptest.NewRequest(c.method, c.path, http.NoBody)
+			r.Header = c.header
+			err := adaptercontract.ValidateRequest(c.contract, r, []byte(c.body))
+			if (err == nil) != (c.want == "") {
+				t.Errorf("accepted = %v, want lines %q", err == nil, c.want)
+			}
+			if got := adaptercontract.Clean(err); got != c.want {
+				t.Errorf("Clean = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// An answer with a schema of one level goes through the other validator of
+// kin-openapi. Its lines must have the same form.
+func TestCleanAccessAnswer(t *testing.T) {
+	for _, c := range []struct{ body, want string }{
+		{`{"kubeconfig":"a3Vi"}`, ""},
+		{`{"s3cr3t":"s3cr3t"}`, "/kubeconfig: required"},
+		{`{"kubeconfig":["s3cr3t"]}`, "/kubeconfig: type"},
+		{`{"kubeconfig":""}`, "/kubeconfig: minLength"},
+		{`"s3cr3t"`, "/: type"},
+		{`null`, "/: type"},
+	} {
+		r := httptest.NewRequest("POST", "/kubeconfig", nil)
+		err := adaptercontract.ValidateResponse("access", r, 200, jsonHeader, []byte(c.body))
+		if (err == nil) != (c.want == "") {
+			t.Errorf("%s: accepted = %v, want lines %q", c.body, err == nil, c.want)
+		}
+		if got := adaptercontract.Clean(err); got != c.want {
+			t.Errorf("%s: Clean = %q, want %q", c.body, got, c.want)
+		}
+	}
+}
+
+// Clean uses its own words for an error that is not a schema error.
+func TestCleanOtherErrors(t *testing.T) {
+	header := &openapi3.Parameter{In: "header", Name: "X-Id"}
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{nil, ""},
+		{errors.New("s3cr3t"), "body: not valid"},
+		{&openapi3filter.RequestError{Parameter: header, Err: openapi3filter.ErrInvalidRequired}, "header X-Id: required"},
+		{&openapi3filter.RequestError{Parameter: header, Err: &openapi3filter.ParseError{Value: "s3cr3t"}}, "header X-Id: not valid"},
+		{&openapi3filter.RequestError{Parameter: header, Reason: "s3cr3t", Err: &openapi3.SchemaError{Value: "s3cr3t", SchemaField: "pattern", Reason: "s3cr3t"}}, "header X-Id: pattern"},
+		{openapi3.MultiError{
+			&openapi3filter.RequestError{Parameter: header, Err: openapi3filter.ErrInvalidRequired},
+			&openapi3filter.RequestError{RequestBody: &openapi3.RequestBody{}, Err: openapi3filter.ErrInvalidRequired},
+		}, "body: required\nheader X-Id: required"},
+	} {
+		if got := adaptercontract.Clean(c.err); got != c.want {
+			t.Errorf("Clean(%v) = %q, want %q", c.err, got, c.want)
+		}
+	}
+}
+
+func TestBearerTokenIsOptional(t *testing.T) {
+	for _, name := range []string{"inventory", "access"} {
+		doc, err := adaptercontract.Load(name)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		var none, bearer bool
+		for _, s := range doc.Security {
+			none = none || len(s) == 0
+			_, ok := s["bearerAuth"]
+			bearer = bearer || ok
+		}
+		if !none || !bearer {
+			t.Errorf("%s: security = %v, want an optional bearerAuth", name, doc.Security)
+		}
+	}
+}

@@ -1,0 +1,149 @@
+openapi: 3.1.0
+info:
+  title: runtime-manager cluster access provider
+  version: 1.0.0
+  description: |
+    The service that you build to be an access provider of type `http`. It
+    gives runtime-manager the admin kubeconfig of a cluster, when a login needs
+    one: at the onboarding with a strategy such as `serviceaccount-token`, and
+    at the offboarding. A cluster picks its provider with `access.provider`.
+
+    Set the base URL of your service in `access_providers[].url`. Each path in
+    this file is relative to that URL.
+
+    How runtime-manager calls your service:
+
+    - When `token_env` is set, the request has the header
+      `Authorization: Bearer <token>`. When it is not set, the header is absent.
+    - A call has a time limit of 10 seconds.
+    - It does not follow a redirect. A redirect is a failure.
+    - It reads at most 8 MiB of an answer. A larger answer is a failure.
+    - Send `200` for a good answer. runtime-manager reads any other `2xx` in
+      the same way.
+    - A `404` means that your service has no kubeconfig for this cluster. Any
+      other status that is not `2xx` is a failure.
+    - The error of a failed call names the URL and the status code. It never
+      holds the answer body.
+    - It ignores a field in an answer that it does not know.
+    - It keeps the kubeconfig in memory only. It never stores it or logs it.
+
+    The kubeconfig must hold its login inline. runtime-manager refuses one
+    that names a file (`tokenFile`, `client-certificate`, `client-key`,
+    `certificate-authority`) or a command (`exec`, `auth-provider`). Use
+    `token`, `client-certificate-data`, `client-key-data` and
+    `certificate-authority-data`.
+
+    Your service must ignore a field in the request that it does not know. A
+    later minor version can add one.
+  license: {name: Apache-2.0, identifier: Apache-2.0}
+security:
+  - {}
+  - bearerAuth: []
+paths:
+  /kubeconfig:
+    post:
+      operationId: getAdminKubeconfig
+      summary: Give the admin kubeconfig of one cluster
+      description: |
+        The request holds no login material: not the kubeconfig of the onboard
+        request, and not the auth config.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/KubeconfigRequest'}
+            examples:
+              full:
+                summary: A cluster with an access config
+                value:
+                  cluster:
+                    name: c1
+                    env: prod
+                    provider: cloud-a
+                    labels: {team: payments}
+                    endpoint:
+                      server: https://10.0.0.10:6443
+                      ca_data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCg==
+                    access_config: {kubeconfig_ref: 'db://kubeconfigs/c1'}
+              minimal:
+                summary: A cluster with empty fields
+                value:
+                  cluster:
+                    name: c2
+                    env: ''
+                    provider: ''
+                    labels: null
+                    endpoint: {server: 'https://api.c2.example.com'}
+                    access_config: {}
+      responses:
+        "200":
+          description: The kubeconfig.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KubeconfigAnswer'}
+              examples:
+                kubeconfig:
+                  summary: A kubeconfig with a placeholder for the token
+                  value:
+                    kubeconfig: YXBpVmVyc2lvbjogdjEKa2luZDogQ29uZmlnCmN1cnJlbnQtY29udGV4dDogYzEKY2x1c3RlcnM6CiAgLSBuYW1lOiBjMQogICAgY2x1c3RlcjoKICAgICAgc2VydmVyOiBodHRwczovLzEwLjAuMC4xMDo2NDQzCmNvbnRleHRzOgogIC0gbmFtZTogYzEKICAgIGNvbnRleHQ6CiAgICAgIGNsdXN0ZXI6IGMxCiAgICAgIHVzZXI6IGFkbWluCnVzZXJzOgogIC0gbmFtZTogYWRtaW4KICAgIHVzZXI6CiAgICAgIHRva2VuOiBleGFtcGxlLXRva2VuCg==
+        "404":
+          description: |
+            There is no kubeconfig for this cluster. runtime-manager does not
+            read the body.
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: The token in the env var that `access_providers[].token_env` names.
+  schemas:
+    KubeconfigRequest:
+      type: object
+      required: [cluster]
+      properties:
+        cluster: {$ref: '#/components/schemas/Cluster'}
+    Cluster:
+      type: object
+      required: [name, env, provider, labels, endpoint]
+      properties:
+        name: {type: string}
+        env: {type: string, description: Can be empty.}
+        provider: {type: string, description: Can be empty.}
+        labels:
+          type: [object, 'null']
+          additionalProperties: {type: string}
+          description: Kubernetes label keys and values. `null` is the same as no labels.
+        endpoint: {$ref: '#/components/schemas/Endpoint'}
+        access_config:
+          type: object
+          description: |
+            What runtime-manager stores for the access to this cluster. Today
+            it holds `kubeconfig_ref`, when the onboard request gave one. It
+            holds no secret value.
+          properties:
+            kubeconfig_ref: {type: string, description: A reference to a stored kubeconfig.}
+    Endpoint:
+      type: object
+      required: [server]
+      description: The cluster endpoint as stored. An optional field is absent when it is empty.
+      properties:
+        server: {type: string, format: uri}
+        ca_data:
+          type: string
+          contentEncoding: base64
+          description: The CA certificate, as base64 of the PEM text.
+        server_name: {type: string, description: The name to expect in the server certificate.}
+        proxy_url: {type: string}
+        client_cert_ref: {type: string, description: A reference to a stored client certificate.}
+        ca_ref: {type: string, description: A reference to a stored CA certificate.}
+    KubeconfigAnswer:
+      type: object
+      required: [kubeconfig]
+      properties:
+        kubeconfig:
+          type: string
+          contentEncoding: base64
+          minLength: 1
+          description: |
+            The kubeconfig, as standard base64 with padding. An empty value, or
+            a value that is not base64, is a failure.
