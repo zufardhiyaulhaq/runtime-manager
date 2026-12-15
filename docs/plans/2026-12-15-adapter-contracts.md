@@ -212,7 +212,7 @@
   - `TestEventsGood`: a fake that checks the signature and a 5 minute window gives `PASS` for all 4. The 4 bodies are `adapter.check` events that pass `ValidateEvent`; `repeat` sends the same `X-Event-Id` and body as `signed`.
   - `TestEventsTakesBadSignature` and `TestEventsTakesOldTimestamp`: a fake that takes everything is `FAIL bad-signature` and `FAIL old-timestamp`. The old timestamp is `Now() - 10 minutes`, signed correctly for that timestamp.
 - [ ] **Step 2: Run** `go test ./internal/adaptercheck/...`. Expected: FAIL.
-- [ ] **Step 3: Implement** both kinds. The `operation_id` and `approval_ref` are `adapter-check-<random hex>`; the event `id` is `adapter-check-<random hex>`, `subject` `{kind: adapter_check, key: adapter-check}`, `data` `{message: "test event from runtime-manager adapter-check"}`. Poll every 5 s while `Wait` lasts.
+- [ ] **Step 3: Implement** both kinds. The `operation_id` and the event `id` are random UUIDs (v4), as the server sends; `approval_ref` is `adapter-check-<random hex>`; the event has `subject` `{kind: adapter_check, key: adapter-check}`, `data` `{message: "test event from runtime-manager adapter-check"}`. Poll every 5 s while `Wait` lasts.
 - [ ] **Step 4: Run** Step 2's command and `go test ./cmd/...`. Expected: PASS.
 - [ ] **Step 5: Docs.**
   - `adapter-check.md`: the command, each flag, the table of checks per kind with its side effects (one ticket; a real admin kubeconfig that is checked in memory and dropped; 4 test events), the exit codes, and that output never holds a secret.

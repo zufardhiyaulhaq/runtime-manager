@@ -178,7 +178,7 @@ paths:
               adapter.check:
                 summary: A test event from adapter-check
                 value:
-                  id: adapter-check-8defda9e
+                  id: 8defda9e-9b1f-42dc-9fae-fc9fdbe06eb8
                   type: adapter.check
                   time: '2026-12-11T08:00:00Z'
                   subject: {kind: adapter_check, key: adapter-check}

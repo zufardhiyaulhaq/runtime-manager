@@ -42,12 +42,12 @@ func TestAdapterCheckCommand(t *testing.T) {
 		"good":             {[]string{"inventory", "--url", srv.URL + "/good", "--token-env", "TOKEN"}, 0, "PASS list\n", ""},
 		"bad":              {[]string{"inventory", "--url", srv.URL + "/bad"}, 1, "FAIL list: /clusters: required\n", ""},
 		"request file":     {[]string{"access", "--url", srv.URL, "--request", file}, 1, "FAIL request: /cluster: required\n", ""},
-		"unknown kind":     {[]string{"dns", "--url", srv.URL}, 2, "", `unknown kind "dns"`},
+		"unknown kind":     {[]string{"dns", "--url", srv.URL}, 2, "", "unknown kind, use one of: access, approval, catalog, events, inventory"},
 		"no kind":          {nil, 2, "", "Usage:"},
 		"flag first":       {[]string{"--url", srv.URL, "inventory"}, 2, "", "Usage:"},
-		"2 kinds":          {[]string{"inventory", "--url", srv.URL, "access"}, 2, "", `"access"`},
+		"2 kinds":          {[]string{"inventory", "--url", srv.URL, "access"}, 2, "", "unexpected argument"},
 		"no url":           {[]string{"inventory"}, 2, "", "--url"},
-		"unknown flag":     {[]string{"inventory", "--urls", "x"}, 2, "", "-urls"},
+		"unknown flag":     {[]string{"inventory", "--urls", "x"}, 2, "", "unknown flag"},
 		"empty token env":  {[]string{"inventory", "--url", srv.URL, "--token-env", "EMPTY_VAR"}, 2, "", "--token-env: environment variable EMPTY_VAR is empty"},
 		"empty secret env": {[]string{"events", "--url", srv.URL, "--secret-env", "EMPTY_VAR"}, 2, "", "--secret-env: environment variable EMPTY_VAR is empty"},
 		// "$TOKEN" in place of TOKEN. A token can look like a name.
@@ -60,9 +60,25 @@ func TestAdapterCheckCommand(t *testing.T) {
 		"events with no secret":    {[]string{"events", "--url", srv.URL}, 2, "", "--secret-env"},
 		"events":                   {[]string{"events", "--url", srv.URL, "--secret-env", "TOKEN"}, 1, "FAIL signed: ", ""},
 		"no request":               {[]string{"access", "--url", srv.URL}, 2, "", "--request"},
-		"no such file":             {[]string{"access", "--url", srv.URL, "--request", file + "x"}, 2, "", file + "x"},
-		"help":                     {[]string{"-h"}, 0, "--create-ticket", ""},
-		"help of a kind":           {[]string{"inventory", "-h"}, 0, "--secret-env", ""},
+		"no such file":             {[]string{"access", "--url", srv.URL, "--request", file + "x"}, 2, "", "--request: no such file"},
+		// A shell gives 2 words for $TOKEN when the token has a space. No usage
+		// error repeats what the user typed.
+		"token in 2 words":     {[]string{"inventory", "--url", srv.URL, "--token-env", "Bearer", "SECRET"}, 2, "", "unexpected argument"},
+		"token as a kind":      {[]string{"SECRET", "--url", srv.URL}, 2, "", "unknown kind"},
+		"token as a flag":      {[]string{"inventory", "-SECRET"}, 2, "", "unknown flag"},
+		"token as a bad flag":  {[]string{"inventory", "---SECRET"}, 2, "", "unknown flag"},
+		"token as a bad flag=": {[]string{"inventory", "-=SECRET"}, 2, "", "unknown flag"},
+		"token as --wait":      {[]string{"approval", "--wait", "SECRET"}, 2, "", "--wait: not a duration"},
+		"token as a bool":      {[]string{"approval", "--create-ticket=SECRET"}, 2, "", "--create-ticket takes no value"},
+		"token as a file":      {[]string{"access", "--url", srv.URL, "--request", "/SECRET/x"}, 2, "", "--request: no such file"},
+		"no value":             {[]string{"inventory", "--url"}, 2, "", "flag needs an argument: -url"},
+		// An unset variable in quotes.
+		"empty token name":  {[]string{"inventory", "--url", srv.URL, "--token-env", ""}, 2, "", "--token-env: the flag is given with an empty name"},
+		"empty secret name": {[]string{"approval", "--url", srv.URL, "--create-ticket", "--secret-env="}, 2, "", "--secret-env: the flag is given with an empty name"},
+		"zero --wait":       {[]string{"approval", "--url", srv.URL, "--create-ticket", "--wait", "0s"}, 2, "", "--wait must be more than 0"},
+		"negative --wait":   {[]string{"approval", "--url", srv.URL, "--create-ticket", "--wait", "-5m"}, 2, "", "--wait must be more than 0"},
+		"help":              {[]string{"-h"}, 0, "--create-ticket", ""},
+		"help of a kind":    {[]string{"inventory", "-h"}, 0, "--secret-env", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			auth = nil

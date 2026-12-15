@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -691,7 +692,7 @@ func TestRunErrors(t *testing.T) {
 		kind, want string
 		o          adaptercheck.Options
 	}{
-		"unknown kind":         {"dns", `unknown kind "dns"`, adaptercheck.Options{URL: ts.URL}},
+		"unknown kind":         {"CANARY", "unknown kind, use one of: access, approval, catalog, events, inventory", adaptercheck.Options{URL: ts.URL}},
 		"approval without url": {"approval", "url must be an http or https URL with a host", adaptercheck.Options{CreateTicket: true}},
 		"events without url":   {"events", "url must be an http or https URL with a host", adaptercheck.Options{Secret: []byte("CANARY")}},
 		"no url":               {"inventory", "url must be an http or https URL with a host", adaptercheck.Options{}},
@@ -814,6 +815,8 @@ func states(list ...string) func(int) answer {
 	return func(n int) answer { return answer{200, `{"state":"` + list[min(n, len(list))-1] + `"}`} }
 }
 
+var uuidV4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
 func TestApprovalNeedsCreateTicket(t *testing.T) {
 	s := &service{}
 	ts := httptest.NewServer(s)
@@ -846,14 +849,17 @@ func TestApprovalGood(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := got["operation_id"]
-	if !strings.HasPrefix(id, "adapter-check-") || len(id) < len("adapter-check-")+16 {
-		t.Errorf("operation_id = %q", id)
+	if !uuidV4.MatchString(id) {
+		t.Errorf("operation_id = %q, want a UUID as the server sends", id)
+	}
+	if ref := got["approval_ref"]; !strings.HasPrefix(ref, "adapter-check-") || len(ref) < len("adapter-check-")+16 {
+		t.Errorf("approval_ref = %q", ref)
 	}
 	if !strings.Contains(got["summary"], "test") {
 		t.Errorf("summary = %q", got["summary"])
 	}
 	want := map[string]string{"operation_id": id, "kind": "install", "cluster": "adapter-check", "instance": "adapter-check",
-		"actor": "adapter-check", "approval_ref": id, "summary": got["summary"], "callback_url": ""}
+		"actor": "adapter-check", "approval_ref": got["approval_ref"], "summary": got["summary"], "callback_url": ""}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("body = %v\nwant %v", got, want)
 	}
@@ -1047,6 +1053,34 @@ func TestApprovalShowsNoSecretOfTheService(t *testing.T) {
 		"PASS status", "SKIP decision: --wait not set")
 }
 
+// A long name is cut. No part of a token may stay when the cut goes through it.
+func TestOutputHoldsNoPartOfACutToken(t *testing.T) {
+	for what, token := range map[string]string{"long": "tOkEn-0123456789-abcdef", "short": "tOkEn"} {
+		for pad := 100 - len(token); pad <= 100; pad++ {
+			name := strings.Repeat("x", pad) + token
+			n := 0
+			for kind, body := range map[string]string{
+				"approval":  `{"ref":"%d` + name[1:] + `","state":"pending"}`,
+				"inventory": `{"clusters":[{"name":"` + name + `","endpoint":{"server":"https://10.0.0.1"}}]}`,
+				"catalog":   `{"revision":"r","addons":[{"name":"` + name + `","versions":[]}]}`,
+				"files":     catalogBody("r", strings.Replace(addon, `"name":"ingress"`, `"more":1,"name":"`+name+`"`, 1)),
+			} {
+				s := &service{handle: func(w http.ResponseWriter, _ *http.Request) {
+					n++
+					_, _ = io.WriteString(w, strings.Replace(body, "%d", strconv.Itoa(n%10), 1))
+				}}
+				if kind == "files" {
+					kind = "catalog"
+				}
+				out, failed := run(t, kind, s, options(token))
+				if !failed || !strings.Contains(out, "xxxx") || strings.Contains(out, "xt") {
+					t.Errorf("%s token, %s, %d characters before it:\n%s", what, kind, pad, out)
+				}
+			}
+		}
+	}
+}
+
 // The gate takes a URL with a user and a query, so the checker does too. The
 // output does not show them.
 func TestApprovalShowsNoSecretOfTheURL(t *testing.T) {
@@ -1143,7 +1177,7 @@ func TestEventsGood(t *testing.T) {
 			t.Errorf("event %d: %s", i, adaptercontract.Clean(err))
 		}
 		if ev.Type != "adapter.check" || e.header.Get("X-Event-Type") != ev.Type || e.header.Get("X-Event-Id") != ev.ID ||
-			!strings.HasPrefix(ev.ID, "adapter-check-") || ev.Subject != (adapter.EventSubject{Kind: "adapter_check", Key: "adapter-check"}) ||
+			!uuidV4.MatchString(ev.ID) || ev.Subject != (adapter.EventSubject{Kind: "adapter_check", Key: "adapter-check"}) ||
 			string(ev.Data) != `{"message":"test event from runtime-manager adapter-check"}` || time.Since(ev.Time).Abs() > time.Minute {
 			t.Errorf("event %d: %v %s", i, e.header, e.body)
 		}

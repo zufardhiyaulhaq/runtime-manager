@@ -27,17 +27,17 @@ func checkInventory(ctx context.Context, c *checker) error {
 	clusters, err := inv.List(ctx)
 	reasons := c.answer(err, http.MethodGet, "/clusters")
 	if len(reasons) == 0 {
-		reasons = eachCluster(clusters, checkEndpoint)
+		reasons = c.eachCluster(clusters, checkEndpoint)
 	}
 	if c.result("list", reasons) {
-		reasons = eachCluster(clusters, checkName)
+		reasons = c.eachCluster(clusters, checkName)
 		// With no name, or one name twice, a cluster cannot be read by its name.
 		unique := inventory.CheckNames(clusters)
 		if unique != nil {
 			reasons = append([]string{unique.Error()}, reasons...)
 		}
 		c.result("names", reasons)
-		c.result("labels", eachCluster(clusters, func(cl adapter.InventoryCluster) error { return validate.Labels(cl.Labels) }))
+		c.result("labels", c.eachCluster(clusters, func(cl adapter.InventoryCluster) error { return validate.Labels(cl.Labels) }))
 		switch {
 		case unique != nil:
 			c.skip("needs names", "get")
@@ -56,11 +56,11 @@ func checkInventory(ctx context.Context, c *checker) error {
 }
 
 // eachCluster gives the errors of check, each with the name of its cluster.
-func eachCluster(clusters []adapter.InventoryCluster, check func(adapter.InventoryCluster) error) []string {
+func (c *checker) eachCluster(clusters []adapter.InventoryCluster, check func(adapter.InventoryCluster) error) []string {
 	var reasons []string
 	for _, cl := range clusters {
 		if err := check(cl); err != nil {
-			reasons = append(reasons, fmt.Sprintf("cluster %.100q: %v", cl.Name, err))
+			reasons = append(reasons, fmt.Sprintf("cluster %s: %v", c.quote(cl.Name, 100), err))
 		}
 	}
 	return reasons
@@ -105,7 +105,7 @@ func (c *checker) getEach(ctx context.Context, inv *invhttp.Inventory, clusters 
 		switch {
 		case len(r.bad) > 0:
 		case got.Name != want.Name:
-			r.bad = []string{fmt.Sprintf("the answer has the name %.100q", got.Name)}
+			r.bad = []string{"the answer has the name " + c.quote(got.Name, 100)}
 		default:
 			r.bad = differences(got, want)
 			r.differs = len(r.bad) > 0
@@ -136,7 +136,7 @@ func (c *checker) getEach(ctx context.Context, inv *invhttp.Inventory, clusters 
 	var reasons []string
 	for i, r := range reads {
 		if len(r.bad) > 0 {
-			reasons = append(reasons, fmt.Sprintf("cluster %.100q: %s", clusters[i].Name, strings.Join(r.bad, ", ")))
+			reasons = append(reasons, fmt.Sprintf("cluster %s: %s", c.quote(clusters[i].Name, 100), strings.Join(r.bad, ", ")))
 		}
 	}
 	return reasons

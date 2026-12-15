@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercheck"
 )
@@ -37,8 +39,9 @@ Flags:
 Run it against a test instance of your service:
   access     It gets a real admin kubeconfig from your service. It stays in
              memory only, and it is not used to call the cluster.
-  approval   It opens exactly one ticket, of the kind install for the cluster
-             adapter-check. It does not close the ticket.
+  approval   It opens one ticket, of the kind install for the cluster
+             adapter-check. A service that fails the check same-ref opens 2. It
+             does not close them.
   events     It sends exactly 4 events of the type adapter.check: 2 good ones,
              one with a bad signature and one with an old timestamp. When your
              service does not take the first one, it sends no other.
@@ -50,15 +53,38 @@ Exit codes: 0 when no check failed, 1 when a check failed, 2 when the command is
 wrong and no check ran.
 `
 
-// fromEnv reads the environment variable name, which flag gave. An empty name
-// gives an empty value. A user can write "$TOKEN" in place of TOKEN, so the
-// error never shows a name that is not a variable.
-func fromEnv(flag, name string, env func(string) (string, bool)) (string, error) {
-	if name == "" {
-		return "", nil
+// flagError gives an error of the flag package without what the user typed: it
+// can be a token.
+func flagError(err error) string {
+	switch msg := err.Error(); {
+	case strings.HasPrefix(msg, "flag needs an argument: "): // and the name of one of our flags
+		return msg
+	case strings.HasPrefix(msg, "invalid boolean value "): // there is only one
+		return "--create-ticket takes no value"
 	}
+	return "unknown flag"
+}
+
+// fileError says why a file cannot be read, without its path.
+func fileError(err error) string {
+	var pe *fs.PathError
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "no such file"
+	case errors.As(err, &pe):
+		return pe.Err.Error()
+	}
+	return "the file cannot be read"
+}
+
+// fromEnv reads the environment variable name, which flag gave. A user can
+// write "$TOKEN" in place of TOKEN, so the error never shows a name that is not
+// a variable.
+func fromEnv(flag, name string, env func(string) (string, bool)) (string, error) {
 	v, ok := env(name)
 	switch {
+	case name == "":
+		return "", fmt.Errorf("%s: the flag is given with an empty name", flag)
 	case !ok:
 		return "", fmt.Errorf("%s: that environment variable is not set (the flag takes the name of a variable, not its value)", flag)
 	case v == "":
@@ -68,7 +94,8 @@ func fromEnv(flag, name string, env func(string) (string, bool)) (string, error)
 }
 
 // adapterCheck runs the command adapter-check with the arguments after its
-// name, and gives the exit code. env reads an environment variable.
+// name, and gives the exit code. env reads an environment variable. No usage
+// error repeats a value that the user typed, because it can be a token.
 func adapterCheck(args []string, env func(string) (string, bool), out, errOut io.Writer) int {
 	usageError := func(format string, a ...any) int {
 		fmt.Fprintf(errOut, "adapter-check: "+format+"\nSee: runtime-manager adapter-check -h\n", a...)
@@ -80,41 +107,56 @@ func adapterCheck(args []string, env func(string) (string, bool), out, errOut io
 	}
 
 	var o adaptercheck.Options
-	fs := flag.NewFlagSet("adapter-check", flag.ContinueOnError)
-	fs.SetOutput(io.Discard) // the errors and the help are written here
-	fs.StringVar(&o.URL, "url", "", "")
-	tokenEnv := fs.String("token-env", "", "")
-	secretEnv := fs.String("secret-env", "", "")
-	request := fs.String("request", "", "")
-	fs.BoolVar(&o.CreateTicket, "create-ticket", false, "")
-	fs.DurationVar(&o.Wait, "wait", 0, "")
-	err := fs.Parse(args)
+	flags := flag.NewFlagSet("adapter-check", flag.ContinueOnError)
+	flags.SetOutput(io.Discard) // the errors and the help are written here
+	flags.StringVar(&o.URL, "url", "", "")
+	tokenEnv := flags.String("token-env", "", "")
+	secretEnv := flags.String("secret-env", "", "")
+	request := flags.String("request", "", "")
+	flags.BoolVar(&o.CreateTicket, "create-ticket", false, "")
+	wait := flags.String("wait", "", "")
+	err := flags.Parse(args)
+	given := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	switch {
 	case errors.Is(err, flag.ErrHelp):
 		fmt.Fprint(out, adapterCheckUsage)
 		return 0
 	case err != nil:
-		return usageError("%v", err)
+		return usageError("%s", flagError(err))
 	case kind == "":
 		fmt.Fprint(errOut, adapterCheckUsage)
 		return 2
-	case fs.NArg() > 0:
-		return usageError("unexpected argument %q", fs.Arg(0))
-	case o.URL == "":
+	case flags.NArg() > 0:
+		return usageError("unexpected argument: the kind comes first, then only flags")
+	}
+	if given["wait"] {
+		if o.Wait, err = time.ParseDuration(*wait); err != nil {
+			return usageError("--wait: not a duration, use for example 5m")
+		}
+		if o.Wait <= 0 {
+			return usageError("--wait must be more than 0")
+		}
+	}
+	if o.URL == "" {
 		return usageError("--url is required")
 	}
 
-	if o.Token, err = fromEnv("--token-env", *tokenEnv, env); err != nil {
-		return usageError("%v", err)
+	if given["token-env"] {
+		if o.Token, err = fromEnv("--token-env", *tokenEnv, env); err != nil {
+			return usageError("%v", err)
+		}
 	}
-	secret, err := fromEnv("--secret-env", *secretEnv, env)
-	if err != nil {
-		return usageError("%v", err)
+	if given["secret-env"] {
+		secret, err := fromEnv("--secret-env", *secretEnv, env)
+		if err != nil {
+			return usageError("%v", err)
+		}
+		o.Secret = []byte(secret)
 	}
-	o.Secret = []byte(secret)
 	if *request != "" {
 		if o.Request, err = os.ReadFile(*request); err != nil {
-			return usageError("--request: %v", err)
+			return usageError("--request: %s", fileError(err))
 		}
 	}
 	failed, err := adaptercheck.Run(context.Background(), kind, o, out)

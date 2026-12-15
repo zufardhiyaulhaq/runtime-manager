@@ -27,28 +27,28 @@ func checkCatalog(ctx context.Context, c *checker) error {
 	}
 	c.result("fetch", nil)
 	lines, _ := c.schema(http.MethodGet, "/catalog")
-	c.result("files", append(brokenAddons(snap), lines...))
+	c.result("files", append(c.brokenAddons(snap), lines...))
 	c.result("unchanged", c.unchanged(ctx, src, snap.Revision))
 	return nil
 }
 
 // brokenAddons gives what the core refuses in each addon. The error of Parse
 // can quote a value, so only its problems are shown.
-func brokenAddons(snap adapter.CatalogSnapshot) []string {
+func (c *checker) brokenAddons(snap adapter.CatalogSnapshot) []string {
 	_, errs := catalog.Parse(snap)
 	var reasons []string
 	for _, addon := range slices.Sorted(maps.Keys(errs)) {
 		var broken *catalog.BrokenFolder
 		if !errors.As(errs[addon], &broken) {
-			reasons = append(reasons, fmt.Sprintf("addon %.100q: not valid", addon))
+			reasons = append(reasons, fmt.Sprintf("addon %s: not valid", c.quote(addon, 100)))
 			continue
 		}
 		for _, p := range broken.Problems {
 			file := ""
 			if p.File != "" {
-				file = fmt.Sprintf(", file %.100q", p.File)
+				file = ", file " + c.quote(p.File, 100)
 			}
-			reasons = append(reasons, fmt.Sprintf("addon %.100q%s: %s", addon, file, p.Rule))
+			reasons = append(reasons, fmt.Sprintf("addon %s%s: %s", c.quote(addon, 100), file, p.Rule))
 		}
 	}
 	return reasons

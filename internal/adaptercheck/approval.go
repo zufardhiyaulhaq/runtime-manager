@@ -36,9 +36,9 @@ func checkApproval(ctx context.Context, c *checker) error {
 	post, get := "POST "+base, "GET "+base+"/<ref>"
 	gate := gatehttp.New(gatehttp.Options{Name: name, URL: c.o.URL, Token: c.o.Token, Client: c.client(gateTimeout)})
 
-	id := randomID()
+	id := randomUUID()
 	ticket := adapter.ApprovalRequest{
-		OperationID: id, Kind: "install", Cluster: name, Instance: name, Actor: name, ApprovalRef: id,
+		OperationID: id, Kind: "install", Cluster: name, Instance: name, Actor: name, ApprovalRef: name + "-" + strings.ReplaceAll(id, "-", ""),
 		Summary: "test ticket from runtime-manager adapter-check, it changes nothing: approve or reject it",
 	}
 	request := func() (string, []string) {
@@ -56,7 +56,7 @@ func checkApproval(ctx context.Context, c *checker) error {
 	}
 	second, reasons := request()
 	if len(reasons) == 0 && second != first {
-		reasons = []string{fmt.Sprintf("the same request got another ref: first %.100q, then %.100q", first, second)}
+		reasons = []string{fmt.Sprintf("the same request got another ref: first %s, then %s", c.quote(first, 100), c.quote(second, 100))}
 	}
 	c.result("same-ref", reasons)
 

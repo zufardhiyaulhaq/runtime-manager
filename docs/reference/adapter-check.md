@@ -29,9 +29,9 @@ The kind comes first, then the flags:
 | `--request FILE` | `access`, required | A JSON file with the request body for a cluster that your service knows. See [access](#access). |
 | `--secret-env NAME` | `events`, required | The name of the environment variable that holds the secret of the sink. |
 | `--create-ticket` | `approval`, required | Allows the check to open one test ticket. |
-| `--wait DURATION` | `approval` | How long to wait for a decision on that ticket, for example `5m`. Without it, the decision is not checked. |
+| `--wait DURATION` | `approval` | How long to wait for a decision on that ticket, for example `5m`. It must be more than 0. Without it, the decision is not checked. |
 
-`--token-env` and `--secret-env` take the name of a variable, not its value. So write `--token-env RM_CMDB_TOKEN` and not `--token-env $RM_CMDB_TOKEN`. The command does not start when the variable is not set or is empty.
+`--token-env` and `--secret-env` take the name of a variable, not its value. So write `--token-env RM_CMDB_TOKEN` and not `--token-env $RM_CMDB_TOKEN`. The command does not start when the name is empty, or when the variable is not set or is empty.
 
 ## The output
 
@@ -53,7 +53,7 @@ The output never holds a token, a secret, a kubeconfig or the body of an answer.
 |---|---|
 | `0` | No check failed. Read the `SKIP` lines: these checks did not run. |
 | `1` | At least one check failed. |
-| `2` | The command is wrong, and no check ran. The error says why. |
+| `2` | The command is wrong, and no check ran. The error says why. It does not repeat what you typed, because that can be a token. |
 
 Ctrl-C ends the run.
 
@@ -70,7 +70,7 @@ These rules are the same for every kind:
 |---|---|
 | `inventory` | None. |
 | `access` | It gets a real admin kubeconfig. It checks the kubeconfig in memory, drops it, and does not call the cluster. |
-| `approval` | It opens exactly one ticket. It does not close it. |
+| `approval` | It opens one ticket. A service that fails `same-ref` opens 2. The command does not close them. |
 | `events` | It sends exactly 4 test events. When the first one is not taken, it sends no other. |
 | `catalog` | None. |
 
@@ -112,7 +112,9 @@ SKIP not-found: the service answered for an unknown cluster; it may find the kub
 
 ### approval
 
-The ticket has the kind `install`. `cluster`, `instance` and `actor` are `adapter-check`, and `summary` says that it is a test. The `operation_id` is `adapter-check-` and a random part, so it is not a UUID as in a real change. `callback_url` is empty: the callback is not checked.
+The ticket has the kind `install`. The `operation_id` is a random UUID, as in a real change. To find the ticket in your service, look for the `cluster` and the `instance` `adapter-check`. The `actor` is `adapter-check` too, `approval_ref` starts with `adapter-check-`, and `summary` says that it is a test. `callback_url` is empty: the callback is not checked.
+
+Your service must take a request for the cluster `adapter-check`, which it does not know. When it refuses it, for example with `404` or `422`, `request` is a `FAIL`. Then let your test instance accept this cluster.
 
 | Check | Passes when |
 |---|---|
@@ -132,7 +134,7 @@ SKIP decision: needs status
 
 ### events
 
-The 4 events have the type `adapter.check`. Your service can drop them, but it must answer the good ones with a `2xx`.
+The 4 events have the type `adapter.check`, so you can find them by it. Their `id` is a random UUID, as in a real event. Your service can drop them, but it must answer the good ones with a `2xx`.
 
 | Check | Passes when |
 |---|---|

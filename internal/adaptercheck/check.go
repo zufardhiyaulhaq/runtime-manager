@@ -12,7 +12,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,10 +19,12 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract"
 )
@@ -67,7 +68,7 @@ var kinds = map[string]func(context.Context, *checker) error{
 func Run(ctx context.Context, kind string, o Options, out io.Writer) (failed bool, err error) {
 	check, ok := kinds[kind]
 	if !ok {
-		return false, fmt.Errorf("unknown kind %q, use one of: %s", kind, strings.Join(slices.Sorted(maps.Keys(kinds)), ", "))
+		return false, fmt.Errorf("unknown kind, use one of: %s", strings.Join(slices.Sorted(maps.Keys(kinds)), ", "))
 	}
 	// A broken contract file is our mistake, not a FAIL of the service.
 	if _, err := adaptercontract.Load(kind); err != nil {
@@ -94,11 +95,13 @@ const (
 	maxReasons = 10
 )
 
-// randomID is a new id for a test ticket or a test event.
-func randomID() string {
-	b := make([]byte, 8)
+// randomUUID is a new id for a test ticket or a test event: a random UUID, as
+// the server sends.
+func randomUUID() string {
+	b := make([]byte, 16)
 	_, _ = rand.Read(b) // it never fails
-	return name + "-" + hex.EncodeToString(b)
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 // pause waits for d, or until ctx ends.
@@ -150,13 +153,28 @@ func (c *checker) skip(reason string, checks ...string) {
 	}
 }
 
+// quote gives a text of the service in quotes, and at most n characters of it.
+// The token goes first: a cut could leave a part of it that redact does not
+// know.
+func (c *checker) quote(s string, n int) string {
+	r := []rune(c.redact(s))
+	return strconv.Quote(string(r[:min(len(r), n)]))
+}
+
+// secrets gives what the output must not hold.
+func (c *checker) secrets() []string { return []string{c.o.Token, string(c.o.Secret)} }
+
 // redact puts *** in place of each part of the token or the secret in s: a
 // service can send them back in a name. 12 characters count as a part, because
 // a message can hold a name that is cut.
 func (c *checker) redact(s string) string {
-	token, secret := strconv.Quote(c.o.Token), strconv.Quote(string(c.o.Secret))
+	var texts []string
+	for _, t := range c.secrets() {
+		quoted := strconv.Quote(t)
+		texts = append(texts, t, quoted[1:len(quoted)-1])
+	}
 	hide := make([]bool, len(s))
-	for _, t := range []string{c.o.Token, token[1 : len(token)-1], string(c.o.Secret), secret[1 : len(secret)-1]} {
+	for _, t := range texts {
 		n := min(len(t), 12)
 		for i := 0; n > 0 && i+n <= len(t); i++ {
 			for from := 0; ; {
@@ -273,7 +291,7 @@ func (r *recorder) clean(err error) error {
 	case !r.end.IsZero() && !time.Now().Before(r.end), errors.As(err, &netErr) && netErr.Timeout():
 		return callError(fmt.Sprintf("no full answer in time, the limit is %s", r.limit))
 	case errors.As(err, &certErr):
-		return callError(fmt.Sprintf("the TLS certificate is not accepted: %.300q", certErr.Err.Error()))
+		return callError("the TLS certificate is not accepted: " + r.c.quote(certErr.Err.Error(), 300))
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return callError("the connection closed before the end of the answer")
 	case errors.Is(err, http.ErrSchemeMismatch), errors.Is(err, context.Canceled), errors.As(err, &netErr):
@@ -285,7 +303,30 @@ func (r *recorder) clean(err error) error {
 // text gives an error of the client of the adapter. It names the URL without
 // a user, a query or a fragment, and holds no body.
 func (c *checker) text(err error) string {
-	return strings.TrimPrefix(err.Error(), fmt.Sprintf("%s http %q: ", c.kind, name))
+	return c.hideCutToken(strings.TrimPrefix(err.Error(), fmt.Sprintf("%s http %q: ", c.kind, name)))
+}
+
+// quotedText is a text in quotes in the error of a client.
+var quotedText = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+
+// hideCutToken hides the start of a token at the end of a cut name in s, the
+// error of a client. The catalog client itself cuts a name to 100 characters
+// and puts it in quotes, so quote comes too late for it.
+func (c *checker) hideCutToken(s string) string {
+	return quotedText.ReplaceAllStringFunc(s, func(q string) string {
+		name, err := strconv.Unquote(q)
+		if err != nil || utf8.RuneCountInString(name) != 100 {
+			return q
+		}
+		for _, t := range c.secrets() {
+			for n := min(len(t)-1, len(name)); n > 0; n-- {
+				if strings.HasSuffix(name, t[:n]) {
+					return strconv.Quote(name[:len(name)-n] + "***")
+				}
+			}
+		}
+		return q
+	})
 }
 
 // answer gives what is wrong with the last answer of an inventory or an access
@@ -310,9 +351,10 @@ func (c *checker) answer(err error, method, path string) []string {
 	return nil
 }
 
-// schema checks the last answer against the contract. The clients read any
-// 2xx as 200, never look at the Content-Type, and stop after the first JSON
-// value. So does schema.
+// schema checks the last answer against the contract. Like all the clients, it
+// reads any 2xx as 200 and does not look at the Content-Type. It reads only the
+// first JSON value, as the clients of inventory and access do. The gate and the
+// catalog client refuse text after it, so their error must count too.
 func (c *checker) schema(method, path string) (lines []string, isJSON bool) {
 	var v json.RawMessage
 	if err := json.NewDecoder(bytes.NewReader(c.body)).Decode(&v); err != nil {

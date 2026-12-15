@@ -59,7 +59,7 @@ func checkEvents(ctx context.Context, c *checker) error {
 
 func (c *checker) testEvent() adapter.Event {
 	return adapter.Event{
-		ID: randomID(), Type: "adapter.check", Time: c.now().UTC(),
+		ID: randomUUID(), Type: "adapter.check", Time: c.now().UTC(),
 		Subject: adapter.EventSubject{Kind: "adapter_check", Key: name},
 		Data:    json.RawMessage(`{"message":"test event from runtime-manager adapter-check"}`),
 	}
