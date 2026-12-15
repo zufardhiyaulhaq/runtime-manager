@@ -69,18 +69,24 @@ var ErrCleanup = errors.New("new record saved; old records not cleaned")
 //     with the name that is not in mine: ErrNameTaken.
 //  2. Add server to mine, and create the record: with upsert when ours is
 //     there, a plain create when there is none. ArgoCD checks the server first;
-//     if the create fails, the error is returned and nothing is deleted.
+//     if the create fails, the error is returned and nothing is deleted. But
+//     when the answer to a plain create got lost and a list shows a record that
+//     was not there before, Push goes on as after a create.
 //  3. List the records named cl.Name and delete, by server, every one in mine
 //     that is not at server. One that is not in mine stays as it is. A list
 //     without the record that was just saved proves nothing about the others:
-//     ErrCleanup, and nothing is deleted.
+//     ErrCleanup, and nothing is deleted. Before each delete, Push looks if the
+//     cluster is still the one of the push (Mine.Check). If not, a new cluster with
+//     the name can use the record: ErrCleanup, and nothing more is deleted.
 //
 // server joins mine before the create is sent, so a record that ArgoCD saved is
 // ours even when its answer, or this process, got lost. After a failed create it
-// leaves mine again only when this call added it and ArgoCD made no record
-// there. A server that was in mine before stays: ArgoCD leaves a record out of
-// a list when the token may not read it, so an empty list or a refusal is no
-// proof that our record is gone. After a success, mine is server and what could
+// leaves mine again only when this call added it, and ArgoCD refused the create or a
+// list shows no record there. ArgoCD can still save the record after that list. It
+// then counts as the one of someone else, like every record that comes there later:
+// it is reported and not deleted. A server that was in mine before stays: ArgoCD
+// leaves a record out of a list when the token may not read it, so an empty list or
+// a refusal is no proof that our record is gone. After a success, mine is server and what could
 // not be deleted.
 //
 // The records of an adopted cluster are not ours: Push sends nothing and
@@ -109,14 +115,11 @@ type Left struct {
 // of name and returned l and err, or "" when all is well. What we could not
 // clean goes first: only another push ends it.
 func (l Left) LastError(name string, err error) string {
-	leftover, foreign := LeftoverMessage(l.Stale, err), ForeignMessage(name, l.Foreign)
-	if leftover != "" && foreign != "" {
-		return leftover + "; " + strings.TrimPrefix(foreign, store.RecordErrorPrefix)
-	}
-	return leftover + foreign
+	return JoinRecordMessages(LeftoverMessage(l.Stale, err), ForeignMessage(name, l.Foreign))
 }
 
-// ErrSave means Mine.Save failed. The database is the problem, not ArgoCD.
+// ErrSave means Mine.Save or Mine.Check failed. The database is the problem, or the
+// cluster is not the one of the push any more. ArgoCD is not the problem.
 var ErrSave = errors.New("save the servers of our ArgoCD records")
 
 // Mine is what runtime-manager knows about its own ArgoCD records of a cluster.
@@ -125,8 +128,12 @@ type Mine struct {
 	// record with the cluster's name at any other server is someone else's.
 	Servers []string
 	// Save stores a new value of Servers. CheckNew, PushNew and Push call it
-	// when Servers changes, and before the create is sent.
+	// when Servers changes, and before the create is sent. It refuses when the
+	// cluster is not the one of the push any more.
 	Save func(servers []string) error
+	// Check refuses when the cluster is not the one of the push any more. Push calls
+	// it before each delete, and a rotation before it deletes the old tokens. It only reads the row, so it does not wait for a lock.
+	Check func() error
 }
 
 // RowTimeout bounds a write of a cluster row that must not get lost, because
@@ -144,7 +151,13 @@ func MineOf(ctx context.Context, st *store.Store, cl store.Cluster) *Mine {
 	m := &Mine{Save: func(servers []string) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), RowTimeout)
 		defer cancel()
-		return st.SetRecordServers(ctx, cl.Name, servers)
+		return st.SetRecordServers(ctx, cl, servers)
+	}, Check: func() error {
+		cur, err := st.GetCluster(ctx, cl.Name)
+		if err == nil && !cur.SameLife(cl) {
+			err = fmt.Errorf("cluster %s was removed or onboarded again", cl.Name)
+		}
+		return err
 	}}
 	if cl.State != store.ClusterOffboarded {
 		m.Servers = cl.RecordServers
@@ -167,7 +180,7 @@ func MineOfOnboarding(ctx context.Context, st *store.Store, ac *argocd.Client, c
 			if _, err := CheckURL(tx, ac); err != nil {
 				return err
 			}
-			return tx.SetRecordServers(cl.Name, servers)
+			return tx.SetRecordServers(cl, servers)
 		})
 	}
 	return m
@@ -244,13 +257,25 @@ func serverTaken(name string) error { return fmt.Errorf("%w as %s", ErrServerTak
 // PushNew is Push for onboarding. It makes the checks of CheckNew first, so a
 // record of someone else with the name, at any server, stops it. One that was
 // made after that check is not reported: the reconciler finds it.
+//
+// mine is always saved before the create is sent, also when next.Server is in it from
+// an earlier try. So a call that lost the cluster lock before that sends no create.
 func PushNew(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine) error {
 	if err := CheckNew(ctx, c, next.Name, next.Server, mine); err != nil {
 		return err
 	}
+	if mine.has(next.Server) {
+		if err := mine.Save(mine.Servers); err != nil {
+			return fmt.Errorf("%w: %w", ErrSave, err)
+		}
+	}
 	_, err := push(ctx, c, next, mine, nil)
 	return err
 }
+
+// errNotListed is the error of listWith when the list works and does not show the
+// record.
+var errNotListed = errors.New("is not in the list: check that the ArgoCD token may read clusters")
 
 // listWith lists the records named next.Name right after next was saved. A list
 // that does not show next is an error: it is not complete. ArgoCD can have more
@@ -263,7 +288,7 @@ func listWith(ctx context.Context, c *argocd.Client, next api.Cluster) ([]api.Cl
 			return recs, err
 		}
 		if try == 3 {
-			return nil, fmt.Errorf("the new record at %s is not in the list: check that the ArgoCD token may read clusters", validate.ShownURL(next.Server))
+			return nil, fmt.Errorf("the new record at %s %w", validate.ShownURL(next.Server), errNotListed)
 		}
 		select {
 		case <-ctx.Done():
@@ -311,29 +336,51 @@ func push(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine, r
 			return left, err
 		}
 	}
+	var named []api.Cluster // the records with the name, once next is one of them
 	if _, err := c.CreateCluster(ctx, next, upsert); err != nil {
-		// A refused plain create: ArgoCD made no record.
 		var ae *argocd.Error
-		refused := !upsert && errors.As(err, &ae) && ae.Refused()
-		var gone bool
-		if known {
-			// The list showed no record and ArgoCD made none, so an onboarding
-			// forgets the one of an earlier try: one that is there now is
-			// someone else's. But not when the token is the problem. A READY
-			// cluster never forgets.
-			gone = ready == nil && refused && !ae.NoAccess()
-		} else {
-			gone = refused || noRecord(ctx, c, next)
+		own := errors.As(err, &ae) && ae.Own()
+		// A refused plain create: ArgoCD made no record.
+		refused := !upsert && own && ae.Refused()
+		noneThere := false // a list shows no record of next
+		switch {
+		case refused:
+		case ready == nil || own && errors.Is(err, argocd.ErrTargetUnreachable):
+			// An onboarding is sent again. And ArgoCD saves nothing when it cannot
+			// reach the server.
+			noneThere = !known && noRecord(ctx, c, next)
+		case !upsert:
+			// The answer got lost, or it does not say what ArgoCD saved. The list
+			// before the create showed no record at the server. So we take one that
+			// is there now for ours. Someone else could have made it in between, with
+			// the same name at the same server: that window is accepted. After an
+			// upsert a list tells nothing: the record can still have the old login.
+			recs, lerr := listWith(ctx, c, next)
+			if lerr == nil {
+				named = recs
+			}
+			noneThere = errors.Is(lerr, errNotListed)
 		}
-		if gone {
-			err = errors.Join(err, mine.set(mine.without(next.Server)))
+		if named == nil {
+			gone := refused || noneThere
+			if known {
+				// The list showed no record and ArgoCD made none, so an onboarding
+				// forgets the one of an earlier try: one that is there now is
+				// someone else's. But not when the token is the problem. A READY
+				// cluster never forgets.
+				gone = ready == nil && refused && !ae.NoAccess()
+			}
+			if gone {
+				err = errors.Join(err, mine.set(mine.without(next.Server)))
+			}
+			return left, err
 		}
-		return left, err
 	}
-	named, err := listWith(ctx, c, next)
-	if err != nil {
-		// All of mine may still be there.
-		return left, fmt.Errorf("%w: list records named %s: %w", ErrCleanup, next.Name, err)
+	if named == nil {
+		if named, err = listWith(ctx, c, next); err != nil {
+			// All of mine may still be there.
+			return left, fmt.Errorf("%w: list records named %s: %w", ErrCleanup, next.Name, err)
+		}
 	}
 	left.Foreign = Foreign(named, next.Name, mine.Servers)
 	for _, r := range named {
@@ -341,6 +388,9 @@ func push(ctx context.Context, c *argocd.Client, next api.Cluster, mine *Mine, r
 		// or a list that ignored it would delete other clusters' records.
 		if r.Name != next.Name || TrimServer(r.Server) == next.Server || !mine.has(r.Server) {
 			continue
+		}
+		if cerr := mine.Check(); cerr != nil {
+			return left, fmt.Errorf("%w: %w: %w", ErrCleanup, ErrSave, cerr)
 		}
 		derr := DeleteRecord(ctx, c, r.Server)
 		if derr == nil {
@@ -423,6 +473,102 @@ func ShownServers(servers []string) string {
 	return strings.Join(out, ", ")
 }
 
+// approvalNote follows a text that tells the user to send an endpoint change.
+const approvalNote = " (an endpoint change that needs an approval does it only after the approval)"
+
+// Unused are the servers, sorted, at which runtime-manager made or may have made a
+// record of a cluster that the cluster does not use. A move whose answer got lost, or
+// a crash, leaves them.
+type Unused struct {
+	Records  []string // ArgoCD has a record of the cluster there
+	Reserved []string // ArgoCD shows none there
+	// OwnThere says that ArgoCD has a record at the cluster's own server, and
+	// OwnListed that record_servers has this server.
+	OwnThere, OwnListed bool
+}
+
+// FindUnused compares recs with ours, the record_servers of cluster name, whose own
+// server is own (no trailing '/').
+func FindUnused(recs []api.Cluster, name, own string, ours []string) Unused {
+	var u Unused
+	there := map[string]bool{}
+	for _, r := range recs {
+		if r.Name == name {
+			there[TrimServer(r.Server)] = true
+		}
+	}
+	u.OwnThere, u.OwnListed = there[own], slices.Contains(ours, own)
+	for _, s := range ours {
+		switch {
+		case s == own:
+		case there[s]:
+			u.Records = append(u.Records, s)
+		default:
+			u.Reserved = append(u.Reserved, s)
+		}
+	}
+	slices.Sort(u.Records)
+	slices.Sort(u.Reserved)
+	return u
+}
+
+// Any reports whether there is such a server.
+func (u Unused) Any() bool { return len(u.Records)+len(u.Reserved) > 0 }
+
+// Message is the last_error of cluster name about u, or "". rotates says that the
+// login of the cluster is changed with :rotate-token, and not with PUT argocd-auth.
+// Each call that the text names ends in a Push. When that works, our records at the
+// other servers are deleted and only the server of the cluster stays in
+// record_servers.
+//
+// A Push at the own server is refused when ArgoCD has a record there that
+// record_servers does not have, as after a move by an older build. Then the text
+// names no call, only the repair.
+func (u Unused) Message(name, own string, rotates bool) string {
+	own = validate.ShownURL(own)
+	login := "send the login again with PUT argocd-auth"
+	if rotates {
+		login = "rotate the token"
+	}
+	if u.Any() && u.OwnThere && !u.OwnListed {
+		servers := slices.Sorted(slices.Values(slices.Concat(u.Records, u.Reserved)))
+		second := ""
+		if len(u.Records) > 0 {
+			second = fmt.Sprintf("; ArgoCD also has a record named %s at %s, and it can refuse Applications of the cluster until only one is left", name, ShownServers(u.Records))
+		}
+		return fmt.Sprintf("%sthe list of servers where runtime-manager made ArgoCD records of %s (record_servers) has %s and not %s, the current server of the cluster, so runtime-manager cannot prove that it made the record there; an older build can cause this; no other cluster can use %s until the list is correct%s; docs/upgrading.md has the repair (record_servers)",
+			store.RecordErrorPrefix, name, ShownServers(servers), own, ShownServers(servers), second)
+	}
+	records, reserved := "", ""
+	if len(u.Records) > 0 {
+		what := fmt.Sprintf("there are %d records named %s in ArgoCD, at %s and %s; ArgoCD can refuse Applications of the cluster until only one is left",
+			len(u.Records)+1, name, own, ShownServers(u.Records))
+		if !u.OwnThere {
+			what = fmt.Sprintf("ArgoCD shows a record named %s at %s and none at %s, the server of the cluster", name, ShownServers(u.Records), own)
+		}
+		records = fmt.Sprintf("%s%s; send the endpoint change again (PATCH argocd-endpoint), or %s to stay at %s: each of them deletes the record that is not used%s",
+			store.RecordErrorPrefix, what, login, own, approvalNote)
+	}
+	if len(u.Reserved) > 0 {
+		hidden := ""
+		if !u.OwnThere { // the list does not show the record in use either
+			hidden = ", or the ArgoCD token may not read it"
+		}
+		reserved = fmt.Sprintf("%san endpoint change to %s did not finish, and ArgoCD shows no record there%s; the server stays reserved for this cluster, because ArgoCD can still save a record there; to free it, send PATCH argocd-endpoint (an empty argocd_endpoint is fine), or %s%s",
+			store.RecordErrorPrefix, ShownServers(u.Reserved), hidden, login, approvalNote)
+	}
+	return JoinRecordMessages(records, reserved)
+}
+
+// JoinRecordMessages makes one last_error of a and b, which can be "". The prefix
+// RecordErrorPrefix of b goes when a is there.
+func JoinRecordMessages(a, b string) string {
+	if a != "" && b != "" {
+		return a + "; " + strings.TrimPrefix(b, store.RecordErrorPrefix)
+	}
+	return a + b
+}
+
 // ForeignMessage is the last_error of cluster name when records of someone else
 // with that name are at servers, or "" when there is none. The next push, or the
 // hourly check of the reconciler, ends it.
@@ -430,7 +576,7 @@ func ForeignMessage(name string, servers []string) string {
 	if len(servers) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%sanother ArgoCD record named %s is at %s; runtime-manager did not make it; Applications that use the name can fail until one of them is gone",
+	return fmt.Sprintf("%sanother ArgoCD record named %s is at %s; runtime-manager cannot prove that it made it, so it leaves it there; Applications that use the name can fail until one of them is gone; if nobody else uses that record, for example because an endpoint change that failed made it, delete it in ArgoCD by its server",
 		store.RecordErrorPrefix, name, ShownServers(servers))
 }
 
@@ -439,7 +585,7 @@ func ForeignMessage(name string, servers []string) string {
 // when nothing was left. Callers keep it on the cluster until a later push
 // cleans up.
 func LeftoverMessage(stale []string, err error) string {
-	const remedy = "; PATCH argocd-endpoint (an empty argocd_endpoint is fine) to delete it"
+	const remedy = "; PATCH argocd-endpoint (an empty argocd_endpoint is fine) to delete it" + approvalNote
 	switch {
 	case len(stale) > 0:
 		return fmt.Sprintf("new endpoint is live; old record at %s was not deleted; Applications report a duplicate name until it is gone", ShownServers(stale)) + remedy

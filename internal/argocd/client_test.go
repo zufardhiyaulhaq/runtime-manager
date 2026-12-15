@@ -603,7 +603,7 @@ func TestTimeoutKind(t *testing.T) {
 func TestTargetTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(200 * time.Millisecond)
-		_, _ = w.Write([]byte(`{"items":[]}`))
+		_, _ = w.Write([]byte(`{"items":[],"metadata":{"name":"c1-x"}}`))
 	}))
 	t.Cleanup(srv.Close)
 	c := argocd.New(adapter.ArgoCDInstance{URL: srv.URL}, &http.Client{Timeout: 50 * time.Millisecond}).WithTargetTimeout(5 * time.Second)

@@ -15,7 +15,11 @@ p, role:runtime-manager, applications, *, addons-*/*, allow
 g, runtime-manager, role:runtime-manager
 ```
 
-The account also needs an API key: `accounts.runtime-manager: apiKey` in `argocd-cm`.
+The account also needs an API key: `accounts.runtime-manager: apiKey` in `argocd-cm`. Then an ArgoCD admin makes the token:
+
+```console
+argocd account generate-token --account runtime-manager
+```
 
 Why each part is needed:
 
@@ -31,9 +35,17 @@ A token without `clusters, get` does not get an error from the list call. ArgoCD
 
 A proxy or an ingress between runtime-manager and ArgoCD must pass `%2F` in paths unchanged: the delete of a cluster record has the server in its path, as `/api/v1/clusters/https%3A%2F%2F10.0.0.10%3A6443`. Some proxies refuse such a path or change it. Then a move keeps the old record, and an offboard shows the error and ends `FAILED` after `reconcile.operation_timeout`. Correct the proxy, or delete the record in ArgoCD by hand. Then send the call again.
 
+### Redirects
+
+The `url` of an ArgoCD instance must be the address that answers. runtime-manager follows a redirect only when it is a `307` or a `308` to the same host name, at most 3 in a row, never from `https` to `http`, and only when the query stays the same. argocd-server itself sends such a `307` from `http` to `https`. Its address has the path without the encoding (`/` in place of `%2F`), and with `--rootpath` also the root path in front. runtime-manager sends the path with its encoding again, so a delete of a cluster record works there too.
+
+Every other redirect is an error, for example a `301` from a load balancer or a `302` to a login page: `ArgoCD answered with a redirect to https://argocd.example.com/api/version: set the url of the ArgoCD instance to the address that answers`. After a `301` or a `302`, a create would arrive as a read, and ArgoCD would save nothing. Another host must not get the token.
+
+To correct it, send `PATCH /v1/argocd-instances/<i>` with the new `url`, and set the token again.
+
 ## Set or change the token
 
-`PUT /v1/argocd-instances/<i>/credentials` stores the token of an instance. runtime-manager first tests it with a call to ArgoCD. When the instance has clusters that are `READY` or `OFFBOARDING`, it also looks for their records in ArgoCD. The token must see at least one of them, with the same name and server. This proves that the url is the one of the right ArgoCD. In another ArgoCD every addon looks uninstalled.
+`PUT /v1/argocd-instances/<i>/credentials` stores the token of an instance. runtime-manager first tests it with a call to ArgoCD. When the instance has clusters that are `READY` or `OFFBOARDING`, it also looks for their records in ArgoCD. An onboarding that is not finished does not count, also not while it is removed. The token must see at least one of them, with the same name and server. This proves that the url is the one of the right ArgoCD. In another ArgoCD every addon looks uninstalled.
 
 When no record matches, the call answers `409` and nothing is stored. A token that was stored before stays. The answer says which clusters it looked for. Check these points in this order:
 
@@ -80,12 +92,14 @@ Use this for a new DNS name, a new ingress, or a change from `http` to `https`.
 
 If the url was a mistake, send the `PATCH` again with the old url, and then the token.
 
-**An onboarding that is not finished.** A new url can be another ArgoCD, so runtime-manager forgets which records it made for a cluster that is `ONBOARDING`. After a plain rename, the record is still there. The next onboard call then answers `409` and names `:adopt`. You have 2 ways to go on:
+**An onboarding that is not finished.** A new url can be another ArgoCD, so runtime-manager forgets which records it made for a cluster that is `ONBOARDING`, also while it [removes such a cluster](../concepts/clusters.md#remove-an-onboarding-that-is-not-finished). After a plain rename, the record is still there. The next onboard call then answers `409` and names `:adopt`. You have 2 ways to go on:
 
 - [Adopt the cluster](../concepts/clusters.md#adopt-a-cluster-argocd-already-has). Its record and login then stay as they are, and runtime-manager does not rotate the token.
 - Delete the record in ArgoCD, and send the onboard call again.
 
-When the old url was the wrong ArgoCD, the record of such an onboarding stays there. Delete it there by hand.
+You can also [remove the onboarding](../concepts/clusters.md#remove-an-onboarding-that-is-not-finished). runtime-manager then deletes no record that it forgot, and the message of the Operation says where to look.
+
+When the old url was the wrong ArgoCD, the record of such an onboarding stays there, and maybe its project `addons-<cluster>`. Delete them there by hand.
 
 ### A new ArgoCD installation
 

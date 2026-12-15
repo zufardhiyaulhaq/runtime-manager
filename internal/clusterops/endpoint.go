@@ -12,6 +12,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
@@ -89,7 +90,8 @@ func checkServer(tx *store.Tx, cl store.Cluster, server string) error {
 // call runs under the cluster lock.
 //
 // ArgoCD checks the server before it saves, so a create that fails changes
-// nothing and the cluster row keeps its endpoint. After a create that worked,
+// nothing and the cluster row keeps its endpoint. An answer that got lost is
+// checked with a list (see clusterlogin.Push). After a create that worked,
 // the row always moves to the new endpoint, even if an old record could not be
 // deleted: ArgoCD has a working record there. The same PATCH again finishes the
 // cleanup.
@@ -237,7 +239,9 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, ac *argocd.Clie
 	case errors.Is(err, clusterlogin.ErrSave):
 		return cl, op, failOp(http.StatusInternalServerError, err.Error())
 	default:
-		// The create failed; ArgoCD saved nothing.
+		// The create failed. ArgoCD can still have the record, or save it later, and
+		// the new server can stay in record_servers. The reconciler shows each of
+		// these in last_error.
 		return cl, op, failOp(http.StatusBadGateway, fmt.Sprintf("ArgoCD cluster record: %v", err))
 	}
 
@@ -252,8 +256,17 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, ac *argocd.Clie
 	var out store.Cluster
 	err = s.Store.InTx(done, func(tx *store.Tx) error {
 		// No RV re-check: the cluster lock is held, and ArgoCD already
-		// changed, so a 412 here would hide what happened.
-		var err error
+		// changed, so a 412 here would hide what happened. But when the lock was
+		// lost, the row can be one of another call, and it stays as it is.
+		cur, err := tx.GetClusterForUpdate(cl.Name)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if !cur.SameLife(cl) {
+			moved := cl
+			moved.Endpoint = next
+			return onboard.Lost(cur, moved, onboard.Made{Record: true})
+		}
 		if out, err = tx.SetClusterLogin(cl.Name, next, cl.AuthConfig, res.RefsHash); err != nil {
 			return err
 		}

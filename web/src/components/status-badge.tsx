@@ -44,6 +44,12 @@ export function labelOf(value: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1).toLowerCase()
 }
 
+// healthOf is the health to show for an instance. The state UNKNOWN keeps the
+// last health that ArgoCD gave, and that says nothing about now.
+export function healthOf(i: { state?: string; health?: string }): string {
+  return i.state === 'UNKNOWN' ? 'Unknown' : (i.health ?? '')
+}
+
 export function StatusBadge({
   value,
   kind,

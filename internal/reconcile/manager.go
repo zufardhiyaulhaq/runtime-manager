@@ -44,6 +44,11 @@ type Deps struct {
 	// (0 means 2 minutes) for the decisions of waiting Operations.
 	Approval         *approval.Service
 	ApprovalInterval time.Duration
+	// AutoInstalls, when set, finishes the automatic installs of onboard calls that
+	// ended too early. The leader runs it every AutoInstallsInterval (0 means 1
+	// minute).
+	AutoInstalls         AutoInstaller
+	AutoInstallsInterval time.Duration
 	// Events, when set, sends the events of the outbox. The leader runs
 	// one Pass every EventsInterval (0 means 5 s), one after another.
 	Events         EventDeliverer
@@ -92,6 +97,11 @@ type InventoryResyncer interface {
 	Resync(ctx context.Context, name string) error
 }
 
+// AutoInstaller finishes the automatic installs that no onboard call finished.
+type AutoInstaller interface {
+	FinishAutoInstalls(ctx context.Context) error
+}
+
 // EventDeliverer runs one delivery pass of the event outbox.
 type EventDeliverer interface {
 	Pass(ctx context.Context) error
@@ -118,11 +128,10 @@ type Manager struct {
 	scanMu sync.Mutex
 	scans  map[string]time.Time
 
-	// recordMu guards recordChecks: the time of the last check for other
-	// ArgoCD records with the name of each cluster, kept in leader memory (see
-	// checkRecords).
+	// recordMu guards recordChecks: the last check for other ArgoCD records with
+	// the name of each cluster, kept in leader memory (see checkRecords).
 	recordMu     sync.Mutex
-	recordChecks map[string]time.Time
+	recordChecks map[string]recordCheck
 
 	// errMu guards errTimes: when the text of an ArgoCD failure was last
 	// written on each row, kept in leader memory (see steadyError).
@@ -136,8 +145,8 @@ type Manager struct {
 	stopMu    sync.Mutex
 	stoppedAt map[string]stop
 
-	// deletedMu guards deleted: what the running offboard of each cluster began
-	// to delete, kept in leader memory (see firstDelete).
+	// deletedMu guards deleted: what the running offboard of each cluster did so
+	// far, kept in leader memory (see offboardDeletes).
 	deletedMu sync.Mutex
 	deleted   map[string]offboardDeletes
 }
@@ -158,6 +167,9 @@ func New(d Deps) *Manager {
 	}
 	if d.ApprovalInterval <= 0 {
 		d.ApprovalInterval = 2 * time.Minute
+	}
+	if d.AutoInstallsInterval <= 0 {
+		d.AutoInstallsInterval = time.Minute
 	}
 	if d.EventsInterval <= 0 {
 		d.EventsInterval = 5 * time.Second
@@ -183,7 +195,7 @@ func New(d Deps) *Manager {
 	if d.Config.ClusterConcurrency <= 0 {
 		d.Config.ClusterConcurrency = 10
 	}
-	return &Manager{d: d, breakers: map[string]*breaker{}, scans: map[string]time.Time{}, recordChecks: map[string]time.Time{}, errTimes: map[string]time.Time{},
+	return &Manager{d: d, breakers: map[string]*breaker{}, scans: map[string]time.Time{}, recordChecks: map[string]recordCheck{}, errTimes: map[string]time.Time{},
 		pushes: make(chan struct{}, maxAllPushes), lateAnswer: lateAnswer, stoppedAt: map[string]stop{}, deleted: map[string]offboardDeletes{}}
 }
 
@@ -290,6 +302,10 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 	if m.d.Approval != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); m.pollApprovals(lctx) }()
+	}
+	if m.d.AutoInstalls != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); m.finishAutoInstalls(lctx) }()
 	}
 	if m.d.Events != nil {
 		wg.Add(1)
@@ -402,6 +418,23 @@ func (m *Manager) pollApprovals(ctx context.Context) {
 	for {
 		if err := m.d.Approval.Poll(ctx); err != nil && ctx.Err() == nil {
 			m.d.Logger.Error("reconciler: approval poll failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// finishAutoInstalls runs one pass of AutoInstalls at the start and then one every
+// AutoInstallsInterval, until ctx ends.
+func (m *Manager) finishAutoInstalls(ctx context.Context) {
+	tick := time.NewTicker(m.d.AutoInstallsInterval)
+	defer tick.Stop()
+	for {
+		if err := m.d.AutoInstalls.FinishAutoInstalls(ctx); err != nil && ctx.Err() == nil {
+			m.d.Logger.Error("reconciler: pass for the automatic installs failed", "err", err)
 		}
 		select {
 		case <-ctx.Done():

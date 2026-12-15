@@ -1,6 +1,7 @@
 package values
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -22,7 +23,7 @@ type ClusterVars struct {
 
 // Render renders every string value (not keys) of v. Only plain references
 // such as {{ .Cluster.Name }} are allowed: no functions, pipelines or control
-// flow. An unknown reference fails.
+// flow. An unknown reference fails. The error names the key, and never holds the value.
 func Render(v map[string]any, vars Vars) (map[string]any, error) {
 	out, err := renderAny(v, vars)
 	if err != nil {
@@ -59,13 +60,15 @@ func renderAny(v any, vars Vars) (any, error) {
 	return v, nil
 }
 
+var errTemplate = errors.New("the template is not valid: only references such as {{ .Cluster.Name }} are allowed")
+
 func renderString(s string, vars Vars) (string, error) {
 	if !strings.Contains(s, "{{") {
 		return s, nil
 	}
 	trees, err := parse.Parse("v", s, "{{", "}}")
 	if err != nil {
-		return "", fmt.Errorf("template %q: %w", s, err)
+		return "", errTemplate // err can have parts of s
 	}
 	var b strings.Builder
 	for _, n := range trees["v"].Root.Nodes {
@@ -75,7 +78,7 @@ func renderString(s string, vars Vars) (string, error) {
 		case *parse.ActionNode:
 			field, ok := plainField(n)
 			if !ok {
-				return "", fmt.Errorf("template %q: only references such as {{ .Cluster.Name }} are allowed", s)
+				return "", errTemplate
 			}
 			val, err := lookup(field, vars)
 			if err != nil {
@@ -83,7 +86,7 @@ func renderString(s string, vars Vars) (string, error) {
 			}
 			b.WriteString(val)
 		default:
-			return "", fmt.Errorf("template %q: only references such as {{ .Cluster.Name }} are allowed", s)
+			return "", errTemplate
 		}
 	}
 	return b.String(), nil

@@ -20,7 +20,8 @@ func (m *Manager) Refresh(ctx context.Context, c *argocd.Client, cl store.Cluste
 
 // DeleteRecords deletes the ArgoCD cluster records of a cluster.
 func (m *Manager) DeleteRecords(ctx context.Context, c *argocd.Client, name string) ([]string, error) {
-	return m.deleteRecords(ctx, c, name)
+	kept, _, err := m.deleteRecords(ctx, c, name, "op")
+	return kept, err
 }
 
 // work is the work of a cluster with no Application list.

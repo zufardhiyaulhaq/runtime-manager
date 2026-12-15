@@ -198,6 +198,7 @@ export interface paths {
         get: operations["getOverlay"];
         put?: never;
         post?: never;
+        /** @description Refused with 409 while the overlay matches a cluster with an installed instance of its addon, and while a catalog source owns the addon. To take an overlay away from running addons, first change its selector. */
         delete: operations["deleteOverlay"];
         options?: never;
         head?: never;
@@ -213,7 +214,7 @@ export interface paths {
         };
         get: operations["listClusters"];
         put?: never;
-        /** @description Onboards a cluster. Idempotent; the same request on a READY cluster returns 200. The call that makes the cluster READY also installs every addon whose install_selector matches the cluster labels, in depends_on order. Onboarding does not fail because of an install: the result of each one is in auto_installs. A repeat call installs nothing and returns an empty list. Returns 409 when another live cluster uses the same server, in any ArgoCD instance (https://kubernetes.default.svc is compared only within one instance), when another cluster already has an ArgoCD record at the same server, when ArgoCD already has a record with this name at any server (onboarding never replaces or deletes a record it did not create; use :adopt for such a record), when a project addons-<cluster> exists that runtime-manager did not make (it has no runtime-manager label), when the name is adopted, or when another call for this cluster is running. Only the records of earlier failed attempts of this onboarding are replaced or deleted. The records and the project are checked before the cluster is stored, so a refused call leaves nothing behind. An onboarding that failed is finished by a call with the same or another server, or, when it made no ArgoCD record, by :adopt. A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does. With inventory set, env, provider, labels and argocd_endpoint come from that inventory before anything is stored: an inventory that is not configured, or that does not know the cluster, is 422; an inventory that is down or gives a bad answer (another name, bad labels, no endpoint server) is 502 and no row is written. A later request may move a READY cluster to another inventory, or bring newer env, provider and labels from its inventory, when its endpoint and login are the same; the move is audited (set-inventory) and answers 200. */
+        /** @description Onboards a cluster. Idempotent; the same request on a READY cluster returns 200. The call that makes the cluster READY also installs every addon whose install_selector matches the cluster labels, in depends_on order. Onboarding does not fail because of an install: the result of each one is in auto_installs. An install that failed is also in auto_install_errors of the cluster and in the audit log (auto-install-failed), and nothing tries it again. When the installs were not finished, for example after a crash, a repeat call finishes them, or the leader does some minutes later. An addon that has an instance already, also a disabled one from before an offboard, is left out. Any other repeat call installs nothing and returns an empty list. Returns 409 when another live cluster uses the same server, in any ArgoCD instance (https://kubernetes.default.svc is compared only within one instance), when another cluster already has an ArgoCD record at the same server, when ArgoCD already has a record with this name at any server (onboarding never replaces or deletes a record it did not create; use :adopt for such a record), when a project addons-<cluster> exists that runtime-manager did not make (it has no runtime-manager label), when the name is adopted, or when another call for this cluster is running. Only the records of earlier failed attempts of this onboarding are replaced or deleted. The records and the project are checked before the cluster is stored, so a refused call leaves nothing behind. An onboarding that failed is finished by a call with the same or another server, or, when it made no ArgoCD record, by :adopt. A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does. With inventory set, env, provider, labels and argocd_endpoint come from that inventory before anything is stored: an inventory that is not configured, or that does not know the cluster, is 422; an inventory that is down or gives a bad answer (another name, bad labels, no endpoint server) is 502 and no row is written. A later request may move a READY cluster to another inventory, or bring newer env, provider and labels from its inventory, when its endpoint and login are the same; the move is audited (set-inventory) and answers 200. */
         post: operations["onboardCluster"];
         delete?: never;
         options?: never;
@@ -233,7 +234,7 @@ export interface paths {
         get: operations["getCluster"];
         put?: never;
         post?: never;
-        /** @description Offboards an onboarded cluster, or releases an adopted one, as an Operation of kind offboard. A READY cluster becomes OFFBOARDING and its instances are disabled; the reconciler then deletes the Applications, the AppProject and the ArgoCD cluster records that runtime-manager made (a record of someone else with the cluster's name stays, and the final message says where it is), removes the ServiceAccount when the access provider still gives a kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default) deletes every Application without cascade, so all objects stay on the cluster. mode=uninstall removes each instance with its addon's uninstall_policy, dependents first; the Application of an IMPORTED instance goes without cascade in both modes. Namespaces always stay. The AppProject is deleted only when it has runtime-manager's label; a project without it stays, and the final message says so. On an OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts a new one when the last one failed. Other states return 409. Applications that no instance owns, or that have no runtime-manager label, are never deleted; when the project has the label, the offboard waits until they are gone. When an approval rule matches a READY cluster, the cluster does not change: the 202 Operation is WAITING_APPROVAL, and the offboard starts only when the gate approves it. A release does the same steps, but it never reads, changes or deletes an ArgoCD cluster record, and it touches nothing that the login uses on the cluster: both belong to the record's owner, and the final message says so. An adopted cluster can also be released while it is ONBOARDING, for an adopt that cannot be finished, for example because its record is gone; this needs no record and no approval. After a release the name can be adopted again. It can be onboarded only after the owner deletes the record in ArgoCD. */
+        /** @description Offboards an onboarded cluster, or releases an adopted one, as an Operation of kind offboard. A READY cluster becomes OFFBOARDING and its instances are disabled; the reconciler then deletes the Applications, the AppProject and the ArgoCD cluster records that runtime-manager made (a record of someone else with the cluster's name stays, and the final message says where it is), removes the ServiceAccount when the access provider still gives a kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default) deletes every Application without cascade, so the objects stay on the cluster. Objects that an uninstall before it already deleted, or marked for deletion, do not come back. An addon uninstall that runs when the offboard starts is cut, so a part of that addon can stay. mode=uninstall removes each instance with its addon's uninstall_policy, dependents first; the Application of an IMPORTED instance goes without cascade in both modes. When the cluster does not exist any more, use mode=orphan: an uninstall cannot end. mode=orphan also ends the deletes that an uninstall before it left in ArgoCD. Namespaces always stay. The AppProject is deleted only when it has runtime-manager's label; a project without it stays, and the final message says so. On an OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts a new one when the last one failed. An ONBOARDING cluster can be removed too, with no approval: it is the way out of an onboarding or an adopt that cannot be finished. When the onboarding made no ArgoCD record, the call does not use ArgoCD, and the Operation in the answer is SUCCEEDED already. The same is true when a new url of the ArgoCD instance made runtime-manager forget the records; the message then says where to look for them. While an onboard call for the cluster runs, the answer is 409. Other states return 409. Applications that no instance owns, or that have no runtime-manager label, are never deleted; when the project has the label, the offboard waits until they are gone. When an approval rule matches a READY cluster, the cluster does not change: the 202 Operation is WAITING_APPROVAL, and the offboard starts only when the gate approves it. A release does the same steps, but it never reads, changes or deletes an ArgoCD cluster record, and it touches nothing that the login uses on the cluster: both belong to the record's owner, and the final message says so. The release of an ONBOARDING cluster needs no record in ArgoCD. After a release the name can be adopted again. It can be onboarded only after the owner deletes the record in ArgoCD. */
         delete: operations["offboardCluster"];
         options?: never;
         head?: never;
@@ -309,7 +310,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Adopts a cluster that ArgoCD already has. runtime-manager then manages addons on it, and never writes the ArgoCD cluster record or reads its login. The only thing it makes in ArgoCD is the AppProject addons-<cluster>. No addon is installed, also not by install_selector. The server and the Kubernetes version come from the record. The cluster labels are the record's labels with the request's labels on top, copied once. 201 when this call made the cluster READY. Idempotent: on a READY adopted cluster, a call whose given fields all match returns 200 with the cluster and does not call ArgoCD, also with dry_run=true. A call that failed half-way leaves the cluster ONBOARDING; send it again to finish, or release the cluster with DELETE. It also takes over an ONBOARDING cluster whose onboarding failed and made no ArgoCD record. With dry_run=true every check runs, nothing is written, and the answer is 200 with the plan. 404 when ArgoCD has no record with the name. 409 when it has more than one, when the server or the name is used by another cluster, when the cluster is onboarded, OFFBOARDING or adopted with other values, when its onboarding is not finished and may have made a record (send the onboard call again), when the ArgoCD instance is not active, when a project addons-<cluster> exists that runtime-manager did not make, or when another call for this cluster is running. 422 for a bad name or label, an unknown ArgoCD instance, or no env in the request and in the record's labels. 502 when ArgoCD fails. */
+        /** @description Adopts a cluster that ArgoCD already has. runtime-manager then manages addons on it, and never writes the ArgoCD cluster record or reads its login. The only thing it makes in ArgoCD is the AppProject addons-<cluster>. No addon is installed, also not by install_selector. The server and the Kubernetes version come from the record. The cluster labels are the record's labels with the request's labels on top, copied once. 201 when this call made the cluster READY. Idempotent: on a READY adopted cluster, a call whose given fields all match returns 200 with the cluster and does not call ArgoCD, also with dry_run=true. A call that failed half-way leaves the cluster ONBOARDING; send it again to finish, or release the cluster with DELETE. It also takes over an ONBOARDING cluster whose onboarding failed and made no ArgoCD record. With dry_run=true every check runs, nothing is written, and the answer is 200 with the plan. 404 when ArgoCD has no record with the name. 409 when it has more than one, when the server or the name is used by another cluster, when the cluster is onboarded, OFFBOARDING or adopted with other values, when its onboarding is not finished and may have made a record (send the onboard call again, or DELETE the cluster), when the ArgoCD instance is not active, when a project addons-<cluster> exists that runtime-manager did not make, or when another call for this cluster is running. 422 for a bad name or label, an unknown ArgoCD instance, or no env in the request and in the record's labels. 502 when ArgoCD fails. */
         post: operations["adoptCluster"];
         delete?: never;
         options?: never;
@@ -433,7 +434,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Runs the write rules for a PUT body and returns the result. Writes nothing. */
+        /** @description Runs the write rules for a PUT body and returns the result. Writes nothing. With allow_invalid=true, values that do not match the schema of the version are not a 422: the answer is 200 with the merged values, and values_error says what is wrong. Use it to show the values that a user must complete. Every other rule still refuses the request, for example a version that takes no installs, free-form values without the right, or a template that names a cluster label that is not set. A PUT with the same values is refused. */
         post: operations["previewInstance"];
         delete?: never;
         options?: never;
@@ -646,7 +647,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Counts for the overview page. clusters counts every cluster by state (OFFBOARDED too). instances counts every instance, on any cluster and in any state, by health; an empty health counts as "unknown". operations counts the Operations in state RUNNING and WAITING_APPROVAL, and the FAILED ones that finished in the last 24 hours (database clock). Both maps are {} when there is nothing to count. */
+        /** @description Counts for the overview page. clusters counts every cluster by state (OFFBOARDED too). instances counts the instances of every cluster by health. An instance in state UNKNOWN counts as "unknown", whatever its last health was, and so does an empty health. An instance whose uninstall ended does not count. operations counts the Operations in state RUNNING and WAITING_APPROVAL, and the FAILED ones that finished in the last 24 hours (database clock). Both maps are {} when there is nothing to count. */
         get: operations["getSummary"];
         put?: never;
         post?: never;
@@ -740,7 +741,7 @@ export interface components {
             clusters: {
                 [key: string]: number;
             };
-            /** @description Number of instances by health; "unknown" when the health is empty */
+            /** @description Number of instances by health; "unknown" when the state is UNKNOWN or the health is empty */
             instances: {
                 [key: string]: number;
             };
@@ -957,9 +958,15 @@ export interface components {
             k8s_version?: string;
             /** @description The last problem of the cluster. A text that starts with "note: " is not an error: a call worked, and the text says what is left to do */
             last_error?: string;
+            /** @description The addons that were not installed when the cluster became READY, and why. Nothing tries them again. An entry goes away when you install the addon, when the addon leaves the catalog, and when the cluster is offboarded. The text holds no values. */
+            auto_install_errors?: {
+                addon: string;
+                error: string;
+            }[];
         };
         ClusterOnboarded: components["schemas"]["Cluster"] & {
             auto_installs: {
+                /** @description Empty when an error is not about one addon */
                 addon: string;
                 operation_id?: string;
                 error?: string;
@@ -1041,6 +1048,8 @@ export interface components {
             application?: Record<string, never>;
             required_secrets?: components["schemas"]["SecretRef"][];
             warnings?: string[];
+            /** @description Why a write of these values is refused. Only with allow_invalid=true, and only when the values do not match the schema */
+            values_error?: string;
         };
         /** @enum {string} */
         OperationState: "RUNNING" | "WAITING_APPROVAL" | "SUCCEEDED" | "FAILED" | "SUPERSEDED" | "CANCELLED";
@@ -1195,7 +1204,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description The addon is owned by a configured catalog source, or the write conflicts in another way (an addon with instances, a concurrent change). For an owned addon the detail reads "addon <name> is owned by catalog source <source>; change it in git". Change it in the source instead. 2 deletes on an owned addon are allowed when no instance uses what they delete: a version whose status is missing, and the addon when all its versions are missing. An addon of a source that is no longer configured is released: the API may change it, and the first write sets its source to api. Catalog writes answer in this order: 404, then 409, then 412 (stale If-Match), then 422 (invalid body). */
+        /** @description The addon is owned by a configured catalog source, or the write conflicts in another way (an addon with instances, an overlay in use, a concurrent change). For an owned addon the detail reads "addon <name> is owned by catalog source <source>; change it in git". Change it in the source instead. 2 deletes on an owned addon are allowed when no instance uses what they delete: a version whose status is missing, and the addon when all its versions are missing. An addon of a source that is no longer configured is released: the API may change it, and the first write sets its source to api. Catalog writes answer in this order: 404, then 409, then 412 (stale If-Match), then 422 (invalid body). */
         OwnedByCatalog: {
             headers: {
                 [name: string]: unknown;
@@ -1983,7 +1992,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The offboard Operation. The status is 202 both when the offboard runs and when it waits for approval: read operation.state, RUNNING or WAITING_APPROVAL, to tell them apart. */
+            /** @description The offboard Operation. The status is 202 when the offboard runs, when it waits for approval, and when it ended in this call: read operation.state, RUNNING, WAITING_APPROVAL or SUCCEEDED, to tell them apart. */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -2342,7 +2351,9 @@ export interface operations {
     };
     previewInstance: {
         parameters: {
-            query?: never;
+            query?: {
+                allow_invalid?: boolean;
+            };
             header?: never;
             path: {
                 c: string;

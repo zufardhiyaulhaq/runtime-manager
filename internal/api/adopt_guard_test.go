@@ -416,15 +416,6 @@ func TestReleaseHalfAdopted(t *testing.T) {
 	}
 }
 
-// An onboarding that is not finished has no release.
-func TestOffboardOnboardingCluster409(t *testing.T) {
-	h := halfOnboard(t)
-	wantError(t, h.offboard("c1", ""), 409, "cluster c1 is ONBOARDING; offboarding needs a READY cluster")
-	if n := opsCount(h); n != 0 || h.cluster("c1").State != store.ClusterOnboarding {
-		t.Errorf("%d Operations, cluster %s", n, h.cluster("c1").State)
-	}
-}
-
 // A project without our label is someone else's. The release keeps it and the
 // Applications in it, also one with the name of an old instance.
 func TestReleaseKeepsForeignProject(t *testing.T) {
@@ -511,7 +502,7 @@ func TestAdoptRecordServersChangedDuringCall409(t *testing.T) {
 	wantError(t, h.do("POST", "/v1/clusters", b), 422, "material")
 	h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod"}))
 	beforeWrite = func() {
-		if err := h.store.SetRecordServers(t.Context(), "c1", []string{argoServer}); err != nil {
+		if err := h.store.SetRecordServers(t.Context(), h.cluster("c1"), []string{argoServer}); err != nil {
 			t.Error(err)
 		}
 	}

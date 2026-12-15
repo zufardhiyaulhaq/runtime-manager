@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +32,11 @@ var (
 	ErrInUse    = errors.New("in use")
 	// ErrBusy means another operation holds the cluster.
 	ErrBusy = errors.New("another operation is running on this cluster")
+	// ErrURL is the answer of Open for a URL that it cannot use. It has no part of
+	// the URL, because any part can be a part of the password.
+	ErrURL = errors.New("store: the database URL is not valid. Check the env var that database_url_env names (DATABASE_URL by default). " +
+		"A special character in the user or the password, such as / # ? % @ : or a space, must be percent-encoded, for example %2F for a /. " +
+		"Check also the parameters after the ?, such as sslmode, and the files that they name")
 )
 
 // Store wraps a pgx pool. All queries run in its schema.
@@ -55,10 +62,63 @@ func OpenInSchema(ctx context.Context, url, schema string) (*Store, error) {
 // waits for a write to ArgoCD, and the API needs the others.
 const minPoolSize = 20
 
+// hostInside finds the rest of a login and a host, such as x@db.example.com/ or
+// x@db:5432/, in a part of a URL that comes after the host.
+var hostInside = regexp.MustCompile(`@[^/@]*[.:][^/@]*/`)
+
+// userParam finds the user in the query of a URL.
+var userParam = regexp.MustCompile(`[?&]user=`)
+
+// textParams are the parameters whose value can be any text. So can one with a dot
+// in its name. A part of a password makes a parameter that PostgreSQL does not know.
+var textParams = []string{"application_name", "options", "search_path", "role", "session_authorization"}
+
+// cutInPassword reports a URL that parses, but that a special character in the
+// password cut in the wrong place. In postgres://u:12/x@db.example.com/rm the port
+// is 12 and the database is x@db.example.com/rm, and the error of every connection
+// would show that name. params are the parameters that pgx sends to the server.
+//
+// It must not refuse a URL that works. So it does not look at the parameters that
+// pgx uses itself (password, passfile, host, the TLS files), and a database name
+// may have an @. When the URL has a port and no user, as in the example, an @ after
+// them is enough to refuse it. Else only hostInside is.
+//
+// When the host has no dot and no port, or no / comes after it, 2 things are missed:
+//   - a password with an @ before the character that cuts it.
+//     postgres://u:a@b/x@postgres/rm can be the database x@postgres/rm at the host b.
+//   - a user name with such a character, as in postgres://u/v:x@postgres/rm.
+func cutInPassword(url string, params map[string]string) bool {
+	var host, path, fragment string
+	if scheme, rest, _ := strings.Cut(url, "://"); scheme == "postgres" || scheme == "postgresql" {
+		host = rest
+		if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+			host = rest[:i]
+			path, fragment, _ = strings.Cut(rest[i:], "#")
+			path, _, _ = strings.Cut(path, "?")
+		}
+	}
+	// The : of an IPv6 address is not the one of a port.
+	port := strings.Contains(host[strings.LastIndex(host, "]")+1:], ":")
+	noUser := port && !strings.Contains(host, "@") && !userParam.MatchString(url)
+	cut := func(part string) bool {
+		return hostInside.MatchString(part) || noUser && strings.Contains(part, "@")
+	}
+	for name, value := range params {
+		if strings.ContainsAny(name, " \t\r\n@/?#:%") {
+			return true
+		}
+		if !strings.Contains(name, ".") && !slices.Contains(textParams, name) && cut(value) {
+			return true
+		}
+	}
+	return cut(path) || cut(fragment)
+}
+
 func open(ctx context.Context, url, schema string) (*Store, error) {
+	// The errors of both parsers hold parts of the URL, so they are not shown.
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
-		return nil, fmt.Errorf("store: %w", err)
+		return nil, ErrURL
 	}
 	if schema != "" {
 		cfg.ConnConfig.RuntimeParams["search_path"] = schema
@@ -66,8 +126,8 @@ func open(ctx context.Context, url, schema string) (*Store, error) {
 	// pgxpool takes pool_max_conns out of the parameters. pgx itself does not
 	// know it and keeps it, so this tells if the URL sets it.
 	plain, err := pgx.ParseConfig(url)
-	if err != nil {
-		return nil, fmt.Errorf("store: %w", err)
+	if err != nil || cutInPassword(url, plain.RuntimeParams) {
+		return nil, ErrURL
 	}
 	if _, set := plain.RuntimeParams["pool_max_conns"]; !set {
 		cfg.MaxConns = max(cfg.MaxConns, minPoolSize)

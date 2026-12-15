@@ -67,7 +67,7 @@ func TestOnboardServerOfNoLiveCluster(t *testing.T) {
 	h := twoInstances(t)
 	h.putRow("gone", "a2", argoServer, store.ClusterOffboarded)
 	h.putRow("failed", "a2", argoServer, store.ClusterOnboarding)
-	if err := h.store.SetRecordServers(t.Context(), "failed", nil); err != nil {
+	if err := h.store.SetRecordServers(t.Context(), h.cluster("failed"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if r := h.do("POST", "/v1/clusters", onboardOn("c1", "a1", argoServer)); r.Code != 201 {
@@ -574,7 +574,7 @@ func TestAdoptServerThatAMoveTakes409(t *testing.T) {
 	h.seedArgoCD("a2")
 	h.approveEndpoint()
 	h.argo.PutCluster(owned("c9", newServer, nil))
-	want := usedBy(newServer, "c1", "a1")
+	want := usedBy(newServer, "c1", "a1") + "; an endpoint change of c1 to this server runs now"
 	if got := h.unmanaged("a2")["c9@"+newServer]; got["adoptable"] != false || got["reason"] != want {
 		t.Errorf("list: %v, want not adoptable: %s", got, want)
 	}

@@ -80,7 +80,8 @@ func TestMigrate0007FillsRecordServers(t *testing.T) {
 		other := []string{"https://10.0.0.2:6443"}
 		add("onboarded", state, ep, other, other)
 	}
-	const rest = `SELECT string_agg((to_jsonb(c) - 'record_servers')::text, ' ' ORDER BY name) FROM clusters c`
+	// The others are from later migrations.
+	const rest = `SELECT string_agg((to_jsonb(c) - '{record_servers,unfinished,records_forgotten,attempt,auto_install_since,auto_install_errors}'::text[])::text, ' ' ORDER BY name) FROM clusters c`
 	var before, after string
 	if err := s.Pool().QueryRow(ctx, rest).Scan(&before); err != nil {
 		t.Fatal(err)
@@ -105,8 +106,10 @@ func TestRecordServersAfterReady(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
 	upsertOrigin(t, s, "c1", "", store.ClusterOnboarding)
-	set := func(servers ...string) error { return s.SetRecordServers(ctx, "c1", servers) }
-	forget := func(servers ...string) error { return s.SetRecordServersOffboarding(ctx, "c1", servers) }
+	set := func(servers ...string) error { return s.SetRecordServers(ctx, cluster(t, s, "c1"), servers) }
+	forget := func(servers ...string) error {
+		return s.InTx(ctx, func(tx *store.Tx) error { return tx.SetRecordServersOffboarding("c1", servers) })
+	}
 	if err := set("https://10.0.0.1:6443"); err != nil {
 		t.Fatal(err)
 	}
@@ -134,6 +137,67 @@ func TestRecordServersAfterReady(t *testing.T) {
 	}
 }
 
+// A new url of the ArgoCD instance empties the list of an onboarding that never
+// became READY, also while it is offboarded. The list of every other cluster stays.
+func TestForgetOnboardingRecords(t *testing.T) {
+	t.Parallel()
+	const server = "https://10.0.0.1:6443"
+	for name, tc := range map[string]struct {
+		states []string // the states it goes through after ONBOARDING
+		kept   bool
+	}{
+		"onboarding":               {nil, false},
+		"offboard of it":           {[]string{store.ClusterOffboarding}, false},
+		"ready":                    {[]string{store.ClusterReady}, true},
+		"offboard of a ready one":  {[]string{store.ClusterReady, store.ClusterOffboarding}, true},
+		"the next life of the row": {[]string{store.ClusterOffboarding, store.ClusterOffboarded, store.ClusterOnboarding, store.ClusterReady, store.ClusterOffboarding}, true},
+	} {
+		s := storetest.New(t)
+		upsertOrigin(t, s, "c1", "", store.ClusterOnboarding)
+		for _, state := range tc.states {
+			if state == store.ClusterOnboarding {
+				upsertOrigin(t, s, "c1", "", state)
+				continue
+			}
+			mustTx(t, s, func(tx *store.Tx) error { _, err := tx.SetClusterState("c1", state); return err })
+		}
+		storetest.Exec(t, s, `UPDATE clusters SET record_servers = $1`, []string{server})
+		c, _ := s.GetCluster(ctx, "c1")
+		mustTx(t, s, func(tx *store.Tx) error { return tx.ForgetOnboardingRecords(c.ArgoCDInstance) })
+		if c, _ = s.GetCluster(ctx, "c1"); (len(c.RecordServers) == 1) != tc.kept {
+			t.Errorf("%s: record_servers = %v, want it kept: %v", name, c.RecordServers, tc.kept)
+		}
+	}
+}
+
+// During a rollout an older build can onboard a row again, and it does not know the
+// column unfinished. The cluster was READY, so a new url keeps the list of its offboard.
+func TestUnfinishedAfterOlderBuild(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	upsertOrigin(t, s, "c1", "", store.ClusterOnboarding)
+	state := func(state string, unfinished bool) {
+		t.Helper()
+		mustTx(t, s, func(tx *store.Tx) error {
+			c, err := tx.SetClusterState("c1", state)
+			if err == nil && c.Unfinished != unfinished {
+				t.Errorf("%s: unfinished = %v, want %v", state, c.Unfinished, unfinished)
+			}
+			return err
+		})
+	}
+	state(store.ClusterOffboarding, true)
+	state(store.ClusterOffboarding, true)
+	storetest.Exec(t, s, `UPDATE clusters SET state = 'OFFBOARDED'`)
+	storetest.Exec(t, s, `UPDATE clusters SET state = 'ONBOARDING'`)
+	storetest.Exec(t, s, `UPDATE clusters SET state = 'READY', record_servers = '{https://10.0.0.1:6443}'`)
+	state(store.ClusterOffboarding, false)
+	mustTx(t, s, func(tx *store.Tx) error { return tx.ForgetOnboardingRecords("a1") })
+	if c, _ := s.GetCluster(ctx, "c1"); len(c.RecordServers) != 1 {
+		t.Errorf("record_servers = %v, want it kept", c.RecordServers)
+	}
+}
+
 func TestUpsertClusterResetsRecordServersOfOffboarded(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
@@ -145,11 +209,47 @@ func TestUpsertClusterResetsRecordServersOfOffboarded(t *testing.T) {
 	if len(got.RecordServers) != 1 {
 		t.Fatalf("ONBOARDING row: record_servers = %v, want it kept", got.RecordServers)
 	}
-	// An OFFBOARDED row starts a new life with an empty list.
-	storetest.Exec(t, s, `UPDATE clusters SET state = 'OFFBOARDED' WHERE name = 'c1'`)
-	upsertOrigin(t, s, "c1", "adopted", store.ClusterOnboarding)
-	got, _ = s.GetCluster(ctx, "c1")
-	if len(got.RecordServers) != 0 {
-		t.Fatalf("OFFBOARDED row: record_servers = %v, want empty", got.RecordServers)
+	mustTx(t, s, func(tx *store.Tx) error { return tx.ForgetOnboardingRecords("a1") })
+	if got := upsertOrigin(t, s, "c1", "", store.ClusterOnboarding); !got.RecordsForgotten {
+		t.Error("ONBOARDING row: records_forgotten is false, want it kept")
+	}
+	// The offboard still knows it. After the end nothing does, because an older build
+	// does not clear it when it onboards the name again.
+	for state, forgotten := range map[string]bool{store.ClusterOffboarding: true, store.ClusterOffboarded: false, store.ClusterReady: false} {
+		storetest.Exec(t, s, `UPDATE clusters SET state = 'ONBOARDING', records_forgotten = true WHERE name = 'c1'`)
+		mustTx(t, s, func(tx *store.Tx) error {
+			c, err := tx.SetClusterState("c1", state)
+			if err == nil && c.RecordsForgotten != forgotten {
+				t.Errorf("%s: records_forgotten = %v, want %v", state, c.RecordsForgotten, forgotten)
+			}
+			return err
+		})
+	}
+	// An OFFBOARDED row starts a new life with an empty list. Here an older build
+	// ended the one before.
+	storetest.Exec(t, s, `UPDATE clusters SET state = 'OFFBOARDED', record_servers = '{https://10.0.0.1:6443}', records_forgotten = true WHERE name = 'c1'`)
+	got = upsertOrigin(t, s, "c1", "adopted", store.ClusterOnboarding)
+	if len(got.RecordServers) != 0 || got.RecordsForgotten {
+		t.Fatalf("OFFBOARDED row: record_servers = %v, records_forgotten = %v, want none", got.RecordServers, got.RecordsForgotten)
+	}
+}
+
+// A push saves its servers only in the row that its own call wrote.
+func TestSetRecordServersOfOtherAttempt(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	old := upsertOrigin(t, s, "c1", "", store.ClusterOnboarding)
+	if err := s.SetRecordServers(ctx, old, []string{"https://10.0.0.1:6443"}); err != nil {
+		t.Fatal(err)
+	}
+	now := upsertOrigin(t, s, "c1", "", store.ClusterOnboarding)
+	if old.Onboards(now) || !now.Onboards(now) {
+		t.Error("the 2 rows have the same attempt")
+	}
+	if err := s.SetRecordServers(ctx, old, nil); err == nil {
+		t.Error("an older attempt saved its servers")
+	}
+	if err := s.SetRecordServers(ctx, now, nil); err != nil {
+		t.Error(err)
 	}
 }

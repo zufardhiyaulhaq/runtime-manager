@@ -1,6 +1,7 @@
 import { Validator, type OutputUnit, type Schema, type SchemaDraft } from '@cfworker/json-schema'
 import {
   toErrorSchema,
+  type ErrorSchema,
   type RJSFSchema,
   type RJSFValidationError,
   type ValidationData,
@@ -117,15 +118,80 @@ export function schemaHints(schema: object, values: Values): string[] {
   }
 }
 
-function resolves(root: unknown, ref: string): boolean {
+const MISSING = /required property "(.*)"/
+
+// schemaErrors gives the problems of values for the form, each on its own field.
+// The checker reports a missing value on its parent, and here it is on the field
+// that the user must fill. Like schemaHints, it is empty when the schema cannot
+// be used.
+export function schemaErrors(schema: object, values: Values): ErrorSchema<Values> {
+  try {
+    return toErrorSchema<Values>(
+      check(schema, values).map((i) => {
+        const missing = i.keyword === 'required' ? MISSING.exec(i.message)?.[1] : undefined
+        if (missing === undefined) return toRjsf(i)
+        return toRjsf({ ...i, path: [...i.path, missing], message: 'This value is missing.' })
+      }),
+    )
+  } catch {
+    return {}
+  }
+}
+
+// hasMissing is true when a required value is not there.
+export function hasMissing(schema: object, values: Values): boolean {
+  try {
+    return check(schema, values).some((i) => i.keyword === 'required')
+  } catch {
+    return false
+  }
+}
+
+// isMasked is true when the form shows the value at path, or a part of it, as a
+// password. Where the schema leaves a choice, one masked choice is enough.
+export function isMasked(schema: unknown, path: string[]): boolean {
+  const visit = (node: unknown, rest: string[], seen: Set<unknown>): boolean => {
+    if (!isMap(node) || seen.has(node)) return false
+    if (node.format === 'password') return true
+    const next = new Set(seen).add(node)
+    const here = ['allOf', 'anyOf', 'oneOf'].flatMap((k) => (Array.isArray(node[k]) ? node[k] : []))
+    here.push(node.if, node.then, node.else)
+    // dependencies (older drafts) can also hold a list of keys, which has no schema.
+    for (const k of ['dependencies', 'dependentSchemas']) {
+      if (isMap(node[k])) here.push(...Object.values(node[k]))
+    }
+    if (typeof node.$ref === 'string' && node.$ref.startsWith('#')) {
+      here.push(nodeAt(schema, node.$ref))
+    }
+    if (here.some((n) => visit(n, rest, next))) return true
+    const named = isMap(node.properties) ? node.properties : {}
+    const others = [
+      ...Object.values(isMap(node.patternProperties) ? node.patternProperties : {}),
+      node.additionalProperties,
+    ]
+    const [key, ...deeper] = rest
+    if (key !== undefined) {
+      const own = Object.hasOwn(named, key) ? [named[key]] : []
+      return [...own, ...others].some((n) => visit(n, deeper, new Set()))
+    }
+    const items = [node.items, node.prefixItems, node.additionalItems].flat()
+    return [...Object.values(named), ...others, ...items].some((n) => visit(n, [], next))
+  }
+  return visit(schema, path, new Set())
+}
+
+function nodeAt(root: unknown, ref: string): unknown {
   let node: unknown = root
   for (const part of pathOf(ref)) {
     if (Array.isArray(node)) node = node[Number(part)]
     else if (isMap(node)) node = node[part]
-    else return false
-    if (node === undefined) return false
+    else return undefined
   }
-  return true
+  return node
+}
+
+function resolves(root: unknown, ref: string): boolean {
+  return nodeAt(root, ref) !== undefined
 }
 
 function localRefs(node: unknown, out: string[] = []): string[] {

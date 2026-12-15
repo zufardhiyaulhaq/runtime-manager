@@ -1,6 +1,13 @@
 import type { RJSFSchema } from '@rjsf/utils'
 import { describe, expect, it } from 'vitest'
-import { schemaHints, schemaProblem, validator } from './schema-validator'
+import {
+  hasMissing,
+  isMasked,
+  schemaErrors,
+  schemaHints,
+  schemaProblem,
+  validator,
+} from './schema-validator'
 import type { Values } from './values-diff'
 
 // rjsf checks parts of the values too, such as one number.
@@ -94,5 +101,84 @@ describe('validator', () => {
     expect((errorSchema as Record<string, { __errors?: string[] }>).replicas?.__errors).toEqual([
       '0 is less than 1.',
     ])
+  })
+})
+
+describe('schemaErrors', () => {
+  const needs = {
+    type: 'object',
+    required: ['id'],
+    properties: {
+      id: { type: 'string' },
+      size: { type: 'integer', minimum: 1 },
+      auth: { type: 'object', required: ['user'], properties: { user: { type: 'string' } } },
+    },
+  }
+
+  it('puts a missing value on its own field, and other problems on theirs', () => {
+    expect(schemaErrors(needs, { size: 0, auth: {} })).toMatchObject({
+      id: { __errors: ['This value is missing.'] },
+      size: { __errors: ['0 is less than 1.'] },
+      auth: { user: { __errors: ['This value is missing.'] } },
+    })
+  })
+
+  it('is empty for valid values, and for a schema that cannot be used', () => {
+    expect(schemaErrors(needs, { id: 'x' })).toEqual({})
+    expect(schemaErrors({ $ref: '#/nope' }, {})).toEqual({})
+  })
+})
+
+describe('hasMissing', () => {
+  it('is true only for a missing value', () => {
+    const needs = { required: ['id'], properties: { n: { type: 'integer' } } }
+    expect(hasMissing(needs, { n: 1 })).toBe(true)
+    expect(hasMissing(needs, { id: 1, n: 'x' })).toBe(false)
+  })
+})
+
+describe('isMasked', () => {
+  const secret = { type: 'string', format: 'password' }
+  const masked = {
+    definitions: { auth: { properties: { token: secret, next: { $ref: '#/definitions/auth' } } } },
+    properties: {
+      auth: { $ref: '#/definitions/auth' },
+      users: { type: 'array', items: { properties: { pass: secret } } },
+      one: { anyOf: [{ type: 'integer' }, secret] },
+      free: { additionalProperties: secret },
+      plain: { type: 'object', properties: { x: { type: 'string' } } },
+      password: { type: 'string' },
+      old: { dependencies: { mode: { properties: { pass: secret } }, port: ['mode'] } },
+      new: { dependentSchemas: { mode: { properties: { pass: secret } } } },
+    },
+    dependencies: { one: { properties: { key: secret } } },
+    dependentSchemas: { one: { properties: { pin: secret } } },
+  }
+
+  it.each([
+    ['old.pass', true],
+    ['old', true],
+    ['old.port', false],
+    ['new.pass', true],
+    ['new', true],
+    ['key', true],
+    ['pin', true],
+    ['auth.token', true],
+    ['auth', true],
+    ['auth.next.next.token', true],
+    ['users', true],
+    ['one', true],
+    ['free.any', true],
+    ['plain', false],
+    ['plain.x', false],
+    ['password', false],
+    ['auth.other', false],
+    ['nowhere', false],
+  ])('%s: %s', (path, want) => {
+    expect(isMasked(masked, path.split('.'))).toBe(want)
+  })
+
+  it('is false without a schema', () => {
+    expect(isMasked(undefined, ['a'])).toBe(false)
   })
 })

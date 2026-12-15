@@ -87,22 +87,28 @@ func TestPassCallsPerCluster(t *testing.T) {
 	}
 }
 
-func TestPassIsFasterInAPool(t *testing.T) {
+// A pass works on the clusters of one ArgoCD at the same time, up to
+// cluster_concurrency. The fake holds the calls until 10 are there, so the test
+// does not measure time. With a concurrency of 1, one call is there at a time.
+func TestPassWorksOnClustersInParallel(t *testing.T) {
 	e := newEnv(t, config.Reconcile{ClusterConcurrency: 10})
 	pool := e.healthyFleet(20, 10)
+	e.argo.Gather(10, 30*time.Second)
+	e.pass(pool)
+	if _, most := e.argo.Total(); most != 10 {
+		t.Errorf("concurrency 10: %d calls at the same time, want 10", most)
+	}
+
 	e.deps.Config.ClusterConcurrency = 1
 	one := reconcile.New(e.deps)
-	e.pass(one) // its first pass also scans for orphans
-	e.argo.Delay(50 * time.Millisecond)
-	took := func(m *reconcile.Manager) time.Duration {
-		start := time.Now()
-		e.pass(m)
-		return time.Since(start)
-	}
-	serial, parallel := took(one), took(pool)
-	t.Logf("concurrency 1: %s, concurrency 10: %s", serial, parallel)
-	if parallel*5 > serial {
-		t.Errorf("concurrency 10 took %s and concurrency 1 took %s, want at least 5 times faster", parallel, serial)
+	e.pass(one) // its first pass also scans for orphans, with calls one by one
+	// The first call stays alone for half a second. A second one has that time to
+	// come, and the delay makes the later ones overlap too.
+	e.argo.Delay(5 * time.Millisecond)
+	e.argo.Gather(2, 500*time.Millisecond)
+	e.pass(one)
+	if _, most := e.argo.Total(); most != 1 {
+		t.Errorf("concurrency 1: %d calls at the same time, want 1", most)
 	}
 }
 

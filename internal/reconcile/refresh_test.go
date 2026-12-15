@@ -426,7 +426,7 @@ func TestRefreshKeepsForeignRecord(t *testing.T) {
 	waitFor(t, 5*time.Second, "new CA in ArgoCD", func() bool {
 		return string(e.argo.Clusters()["https://10.0.0.10:6443"].Config.TLSClientConfig.CAData) == "ca-two"
 	})
-	const want = "cluster record: another ArgoCD record named c1 is at " + team + "; runtime-manager did not make it; Applications that use the name can fail until one of them is gone"
+	const want = "cluster record: another ArgoCD record named c1 is at " + team + "; runtime-manager cannot prove that it made it, so it leaves it there; Applications that use the name can fail until one of them is gone; if nobody else uses that record, for example because an endpoint change that failed made it, delete it in ArgoCD by its server"
 	waitFor(t, 5*time.Second, "the message", func() bool { return e.lastError() == want })
 	if got := e.argo.Clusters()[team]; got.Config.BearerToken != "team" {
 		t.Errorf("the team's record changed (there: %v)", got.Server != "")
@@ -507,8 +507,78 @@ func TestForeignRecordCheckSkipsAChangedRow(t *testing.T) {
 		t.Errorf("last_error = %q, want none", got)
 	}
 	snap.RecordServers = []string{next}
-	if got := check(snap); got != "" {
-		t.Errorf("the record at the cluster's own server: last_error = %q, want none", got)
+	if got := check(snap); strings.Contains(got, "another ArgoCD record") || !strings.Contains(got, "(record_servers) has "+next+" and not "+old+",") {
+		t.Errorf("the record at the cluster's own server: last_error = %q, want the gap in record_servers", got)
+	}
+}
+
+// While a server of record_servers is not the one of the cluster, ArgoCD can save
+// a record there at any time, so every pass looks. A push that ends this changes
+// record_servers, and then the next pass looks once more.
+func TestLeftoverRecordCheck(t *testing.T) {
+	e := newEnv(t, config.Reconcile{CredentialRefresh: time.Hour})
+	e.clock() // it stands still
+	const own, other, team = "https://10.0.0.10:6443", "https://10.0.0.11:6443", "https://10.0.0.99:6443"
+	storetest.Exec(t, e.store, `UPDATE clusters SET argocd_endpoint = $1`, `{"server":"`+own+`/"}`)
+	m := reconcile.New(e.deps)
+	lists := 0
+	check := func(servers []string, at ...string) string {
+		t.Helper()
+		storetest.Exec(t, e.store, `UPDATE clusters SET record_servers = $1`, servers)
+		cl, err := e.store.GetCluster(bg, "c1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		list := func() ([]api.Cluster, error) {
+			lists++
+			recs := []api.Cluster{{Name: "c2", Server: "https://10.0.0.50:6443"}}
+			for _, s := range at {
+				recs = append(recs, api.Cluster{Name: "c1", Server: s})
+			}
+			return recs, nil
+		}
+		if err := m.CheckRecords(bg, list, cl); err != nil {
+			t.Fatal(err)
+		}
+		return e.lastError()
+	}
+	const two = "cluster record: there are 2 records named c1 in ArgoCD, at " + own + " and " + other + ";"
+	if got := check([]string{own}, own); got != "" {
+		t.Errorf("one record: last_error = %q", got)
+	}
+	const reserved = "cluster record: an endpoint change to " + other + " did not finish, and ArgoCD shows no record there;"
+	if got := check([]string{own, other}, own); !strings.HasPrefix(got, reserved) {
+		t.Errorf("no leftover yet: last_error = %q, want %q", got, reserved)
+	}
+	// A list that does not even show the record of the cluster itself.
+	if got, hidden := check([]string{own, other}), strings.TrimSuffix(reserved, ";")+", or the ArgoCD token may not read it;"; !strings.HasPrefix(got, hidden) {
+		t.Errorf("no record at all: last_error = %q, want %q", got, hidden)
+	}
+	if got := check([]string{own, other, team}, own, other); !strings.HasPrefix(got, two) || !strings.Contains(got, "; an endpoint change to "+team+" did not finish") {
+		t.Errorf("a leftover and a reserved server: last_error = %q", got)
+	}
+	leftover := check([]string{own, other}, own, other)
+	if !strings.HasPrefix(leftover, two) {
+		t.Errorf("last_error = %q, want %q", leftover, two)
+	}
+	both := check([]string{own, other}, own, other, team)
+	if !strings.HasPrefix(both, leftover+"; another ArgoCD record named c1 is at "+team) {
+		t.Errorf("last_error = %q, want both problems", both)
+	}
+	if got := check([]string{own, other}, own, other); got != leftover {
+		t.Errorf("after the other team's record is gone: last_error = %q", got)
+	}
+	note := leftover + "; token rotated; the old token Secret x was kept"
+	storetest.Exec(t, e.store, `UPDATE clusters SET last_error = $1`, note)
+	if got := check([]string{own, other}, own, other); got != note {
+		t.Errorf("the note of a rotation: last_error = %q", got)
+	}
+	if got := check([]string{own}, own); got != "" {
+		t.Errorf("after a push: last_error = %q", got)
+	}
+	before := lists
+	if check([]string{own}, own); lists != before {
+		t.Error("a check that is not due read the list")
 	}
 }
 

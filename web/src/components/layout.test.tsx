@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { loadDraft, saveDraft } from '../lib/drafts'
 import { server } from '../test/msw'
 import { renderWithProviders, useUser } from '../test/utils'
 import { Layout } from './layout'
@@ -20,6 +21,7 @@ function setLogin(login: boolean) {
 afterEach(() => {
   document.head.querySelector('meta[name="rm-config"]')?.remove()
   vi.mocked(openLoginPage).mockClear()
+  sessionStorage.clear()
 })
 
 describe('Layout', () => {
@@ -89,9 +91,11 @@ describe('Layout', () => {
         HttpResponse.json({ title: 'x', status: 500 }, { status: 500 }),
       ),
     )
+    saveDraft('/clusters/c1/install', { addon: 'web' })
     renderWithProviders(<Layout>x</Layout>)
     await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
     await waitFor(() => expect(openLoginPage).toHaveBeenCalled())
+    expect(loadDraft('/clusters/c1/install')).toBeNull()
   })
 
   it('has a skip link as the first stop that points to the main area', async () => {
@@ -118,11 +122,15 @@ describe('Layout', () => {
         return new HttpResponse(null, { status: 204 })
       }),
     )
+    saveDraft('/clusters/c1/install', { addon: 'web' })
+    saveDraft('/clusters/c2/instances/web', { addon: 'web' })
     renderWithProviders(<Layout>x</Layout>)
     await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
     await waitFor(() => expect(openLoginPage).toHaveBeenCalled())
     expect(method).toBe('POST')
     expect(csrf).toBe('csrf-test')
+    // A draft can hold values of an instance, so the next user must not get it.
+    expect(sessionStorage).toHaveLength(0)
   })
 
   it('opens and closes the menu on a narrow screen', async () => {

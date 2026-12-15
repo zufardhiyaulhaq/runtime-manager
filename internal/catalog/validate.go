@@ -92,7 +92,9 @@ func CheckAddon(a store.Addon) error {
 var versionStatus = map[string]bool{"available": true, "default": true, "deprecated": true, "blocked": true, "missing": true}
 
 // CheckVersion checks the required fields and status, that the values schema
-// compiles, and that the default values pass it.
+// compiles, and that the default values pass it. Empty default values count as
+// not given: the schema can want a key that only the user can give, and the
+// database has {} for such a version. An install checks the final values.
 func CheckVersion(v store.AddonVersion) error {
 	if v.Version == "" || v.Artifact.RepoURL == "" || v.Artifact.Chart == "" || v.Artifact.TargetRevision == "" {
 		return invalid("version and artifact.repo_url, chart, target_revision are required")
@@ -104,7 +106,7 @@ func CheckVersion(v store.AddonVersion) error {
 	if err != nil {
 		return &Invalid{Title: "Invalid values_schema", Detail: err.Error()}
 	}
-	if v.DefaultValues != nil {
+	if len(v.DefaultValues) > 0 {
 		if err := sch.Validate(v.DefaultValues); err != nil {
 			return &Invalid{Title: "default_values do not match values_schema", Detail: err.Error()}
 		}

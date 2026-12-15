@@ -1,4 +1,5 @@
 import { TriangleAlert } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { ApiError, CSRF_DETAIL } from '@/api/errors'
 import { Button } from '@/components/ui/button'
 
@@ -21,7 +22,16 @@ export function problemMessage(error: unknown): { text: string; network: boolean
   return { text: error instanceof Error ? error.message : 'Something went wrong.', network: false }
 }
 
-export function Problem({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+// Problem shows an error. children are the details under its text.
+export function Problem({
+  error,
+  onRetry,
+  children,
+}: {
+  error: unknown
+  onRetry?: () => void
+  children?: ReactNode
+}) {
   const { text, network } = problemMessage(error)
   return (
     <div
@@ -31,6 +41,7 @@ export function Problem({ error, onRetry }: { error: unknown; onRetry?: () => vo
       <TriangleAlert aria-hidden="true" className="text-destructive mt-0.5 size-4 shrink-0" />
       <div className="flex-1">
         <p>{text}</p>
+        {children}
       </div>
       {network && onRetry && (
         <Button variant="outline" size="sm" onClick={onRetry}>

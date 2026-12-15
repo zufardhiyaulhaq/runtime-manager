@@ -36,4 +36,6 @@ A `ClusterAuthStrategy` can also implement `TokenRotator` (it makes a new token 
 - When `LoginInput.Shared` is set, another live cluster may use what your strategy made on this API server. Then delete only the tokens with the mark of this cluster. Keep every other token and the account.
 - Say what you kept. The finish function of `Rotate` returns the names. `Cleanup` returns an error that names what stays and gives the text of `Shared`.
 
+A `Cleaner` can also implement `Leftovers`. It names what a login may have made on the cluster. The message of a `DELETE` shows it when an onboarding ends without a cleanup.
+
 The conformance suite checks the third and the fourth rule. Give it `StrategyFixture.SharedKept`, a function that returns an error when something is gone that the other cluster may use.

@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"maps"
 	"testing"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -65,5 +66,44 @@ func TestSummaryCounts(t *testing.T) {
 	}
 	if want := (store.OperationCounts{Running: 2, WaitingApproval: 1, Failed24h: 1}); got.Operations != want {
 		t.Errorf("operations = %+v, want %+v", got.Operations, want)
+	}
+}
+
+// An ArgoCD that is down leaves the last health in the row. The summary must not show
+// it, and it does not count an addon that is uninstalled.
+func TestSummaryInstancesShowWhatIsKnown(t *testing.T) {
+	s := storetest.New(t)
+	storetest.Exec(t, s, `INSERT INTO argocd_instances (name, url) VALUES ('a1', 'https://argocd.example.com')`)
+	storetest.Exec(t, s, `INSERT INTO clusters (name, argocd_instance, auth_strategy, state) VALUES ('c1', 'a1', 'serviceaccount-token', 'READY')`)
+	storetest.Exec(t, s, `INSERT INTO addons (name, target_namespace) VALUES ('a', 'ns')`)
+	for _, i := range []struct {
+		name, state, health  string
+		desired              bool
+		generation, observed int
+	}{
+		{"ready", "READY", "Healthy", true, 1, 1},
+		{"down", "UNKNOWN", "Healthy", true, 1, 1},
+		{"down-degraded", "UNKNOWN", "Degraded", true, 2, 1},
+		{"argocd-says-unknown", "READY", "Unknown", true, 1, 1},
+		{"new", "PENDING", "", true, 1, 0},
+		{"uninstall-runs", "APPLYING", "Healthy", false, 2, 1},
+		{"uninstall-unknown", "UNKNOWN", "Healthy", false, 2, 1},
+		{"uninstalled", "DISABLED", "", false, 2, 2},
+		{"uninstalled-old-health", "DISABLED", "Healthy", false, 2, 2},
+	} {
+		storetest.Exec(t, s, `INSERT INTO instances (cluster, instance, addon, namespace, version, state, health, desired, generation, observed_generation)
+			VALUES ('c1', $1, 'a', 'ns', '1', $2, $3, $4, $5, $6)`, i.name, i.state, i.health, i.desired, i.generation, i.observed)
+	}
+	got, err := s.Summary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int64{"Healthy": 2, "unknown": 5}; !maps.Equal(got.Instances, want) {
+		t.Errorf("instances = %v, want %v", got.Instances, want)
+	}
+	// depends_on reads the column, so it stays as it was.
+	i, err := s.GetInstance(context.Background(), "c1", "down")
+	if err != nil || i.Health != "Healthy" {
+		t.Errorf("health of the row = %q, %v", i.Health, err)
 	}
 }

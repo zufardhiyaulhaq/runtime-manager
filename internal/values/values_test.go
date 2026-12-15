@@ -175,3 +175,47 @@ func TestMatchesSelector(t *testing.T) {
 		t.Error("want parse error")
 	}
 }
+
+// An error of a build is stored, and viewers read it. It names the field and what the
+// schema wants, never the value.
+func TestBuildErrorHasNoValue(t *testing.T) {
+	for name, tc := range map[string]struct{ schema, values, want string }{
+		"pattern":          {`{"properties":{"a":{"pattern":"^x$"}}}`, `{"a":"s3cret"}`, `at '/a': does not match pattern '^x$'`},
+		"format":           {`{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"a":{"format":"ipv4"}}}`, `{"a":"s3cret"}`, `at '/a': is not a valid ipv4`},
+		"minimum":          {`{"properties":{"a":{"minimum":8000}}}`, `{"a":7331}`, `at '/a': must be at least 8000`},
+		"exclusiveMaximum": {`{"properties":{"a":{"exclusiveMaximum":8}}}`, `{"a":7331}`, `at '/a': must be less than 8`},
+		"multipleOf":       {`{"properties":{"a":{"multipleOf":2}}}`, `{"a":7331}`, `at '/a': must be a multiple of 2`},
+		"type":             {`{"properties":{"a":{"type":"integer"}}}`, `{"a":"s3cret"}`, `at '/a': got string, want integer`},
+		"enum":             {`{"properties":{"a":{"enum":["x","y"]}}}`, `{"a":"s3cret"}`, `at '/a': value must be one of 'x', 'y'`},
+		"required":         {`{"required":["b"]}`, `{"a":"s3cret"}`, `at '': missing property 'b'`},
+		"2 fields":         {`{"properties":{"a":{"type":"integer"}},"required":["b"]}`, `{"a":"s3cret"}`, `at '/a': got string, want integer`},
+		"not":              {`{"properties":{"a":{"not":{"type":"string"}}}}`, `{"a":"s3cret"}`, `at '/a': does not match the schema`},
+		"fraction":         {`{"properties":{"a":{"maximum":0.1}}}`, `{"a":7331}`, `at '/a': must be at most 0.1`},
+		"small fraction":   {`{"properties":{"a":{"multipleOf":0.125}}}`, `{"a":7331.3}`, `at '/a': must be a multiple of 0.125`},
+		"property names":   {`{"properties":{"a":{"propertyNames":{"pattern":"^x$"}}}}`, `{"a":{"Key":"s3cret"}}`, `schema: at '/a': the name of the key 'Key' is wrong: does not match pattern '^x$'`},
+		"anyOf":            {`{"properties":{"a":{"anyOf":[{"type":"integer"},{"type":"null"}]}}}`, `{"a":"s3cret"}`, `schema: at '/a': one of these rules must match: (got string, want integer) or (got string, want null)`},
+		"oneOf, none":      {`{"properties":{"a":{"oneOf":[{"type":"integer"},{"pattern":"^x$"}]}}}`, `{"a":"s3cret"}`, `schema: at '/a': one of these rules must match: (got string, want integer) or (does not match pattern '^x$')`},
+		"oneOf, 2":         {`{"properties":{"a":{"oneOf":[{"type":"string"},{"minLength":1}]}}}`, `{"a":"s3cret"}`, `at '/a': only one of the rules of 'oneOf' may match, and more than one does`},
+		"anyOf, deeper":    {`{"properties":{"a":{"anyOf":[{"properties":{"b":{"type":"integer"}},"required":["c"]},{"type":"null"}]}}}`, `{"a":{"b":"s3cret"}}`, `schema: at '/a': one of these rules must match: (at '/a/b': got string, want integer and missing property 'c') or (got object, want null)`},
+		"contains":         {`{"properties":{"a":{"contains":{"type":"integer"}}}}`, `{"a":["s3cret","s3cret"]}`, `schema: at '/a': 'contains' failed`},
+		"template":         {`{}`, `{"a":{"b":"s3cret {{ printf 7331 }}"}}`, `instance values: a: b: `},
+		"broken template":  {`{}`, `{"a":["s3cret {{ 7331"]}`, `instance values: a: [0]: `},
+		"control flow":     {`{}`, `{"a":"s3cret {{ if .Instance }}7331{{ end }}"}`, `instance values: a: `},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, err := CompileSchema(json.RawMessage(tc.schema))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = Build(BuildInput{Instance: m(tc.values), Vars: vars, Schema: s})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %s", err, tc.want)
+			}
+			for _, bad := range []string{"s3cret", "7331", "file:"} {
+				if strings.Contains(err.Error(), bad) {
+					t.Errorf("err = %v has %s", err, bad)
+				}
+			}
+		})
+	}
+}

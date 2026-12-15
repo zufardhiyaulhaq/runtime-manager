@@ -8,25 +8,49 @@ The chart runs the runtime-manager API, UI and reconciler. PostgreSQL is not par
 
 ## Installing
 
-1. Create the namespace and the Secret. The pod reads every key of it as an env var. `RUNTIME_MANAGER_DB_KEY` is 32 random bytes in standard base64; keep a copy, because the credentials in the database cannot be read without it.
+1. Create the namespace and the Secret. The pod reads every key of it as an env var. `RUNTIME_MANAGER_DB_KEY` is 32 random bytes in standard base64. The commands need `openssl` and [`jq`](https://jqlang.org).
 
    ```console
    kubectl create namespace runtime-manager
-   # The password comes from a prompt and the Secret from a file, so neither
-   # is in your shell history. The file holds the DB key: keep it safe, not in git.
-   printf 'Database password: '; read -rs DB_PASSWORD; echo
+   printf 'Database password: '; IFS= read -rs DB_PASSWORD; echo
+   ```
+
+   Type the password at the prompt. Then run the next block. It percent-encodes the password for the URL and creates the Secret from the file `runtime-manager.env`. It also makes a new DB key. For a database that runtime-manager used before, such as a restored backup, first replace `$(openssl rand -base64 32)` in the block with the key that you saved.
+
+   ```console
+   DB_PASSWORD_URL=$(DB_PASSWORD="$DB_PASSWORD" jq -rn 'env.DB_PASSWORD|@uri')
+   if [ -n "$DB_PASSWORD_URL" ]; then
    touch runtime-manager.env && chmod 600 runtime-manager.env
    cat > runtime-manager.env <<EOF
-   DATABASE_URL=postgres://runtime-manager:${DB_PASSWORD}@postgres.example.com:5432/runtime-manager?sslmode=require
+   DATABASE_URL=postgres://runtime-manager:${DB_PASSWORD_URL}@postgres.example.com:5432/runtime-manager?sslmode=require
    RUNTIME_MANAGER_DB_KEY=$(openssl rand -base64 32)
    RM_ADMIN_TOKEN=$(openssl rand -hex 32)
    EOF
-   unset DB_PASSWORD
    kubectl -n runtime-manager create secret generic runtime-manager-env \
      --from-env-file=runtime-manager.env
+   else
+   echo 'No Secret was created: the password is empty, or jq is not installed.'
+   fi
+   unset DB_PASSWORD DB_PASSWORD_URL
    ```
 
-   Add a key for every other env var your config names (`*_env`).
+   Now copy the DB key to a safe place, such as a password manager. Read it from the Secret, because that is the key that the pods use:
+
+   ```console
+   kubectl -n runtime-manager get secret runtime-manager-env -o jsonpath='{.data.RUNTIME_MANAGER_DB_KEY}' | base64 -d; echo
+   ```
+
+   If `kubectl` said `already exists` before, the Secret did not change, and the new key in the file is not in use.
+
+   Without the right key, runtime-manager cannot read the ArgoCD tokens in the database, also after you restore a backup. It starts and is Ready, but API calls that need ArgoCD answer `422` with `wrong key?`, and nothing runs on the clusters of that ArgoCD. Put the right key back in the Secret and restart the pods, or [set each ArgoCD token again](https://github.com/zufardhiyaulhaq/runtime-manager/blob/main/docs/setup/argocd.md#set-or-change-the-token).
+
+   Then delete the file. It holds the database password, the DB key and the admin token, and no later step needs it. Until then, keep it out of git.
+
+   ```console
+   rm runtime-manager.env
+   ```
+
+   Add a key to the Secret for every other env var your config names (`*_env`).
 
 2. Write `values.yaml`:
 
@@ -42,7 +66,7 @@ The chart runs the runtime-manager API, UI and reconciler. PostgreSQL is not par
          admin: [admins]
    ```
 
-3. Install the chart:
+3. Install the chart. Before the first [release](https://github.com/zufardhiyaulhaq/runtime-manager/releases) there is no chart repository and no image: [install from a clone](https://github.com/zufardhiyaulhaq/runtime-manager/blob/main/docs/setup/install.md#install-from-a-clone).
 
    ```console
    helm repo add runtime-manager https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases

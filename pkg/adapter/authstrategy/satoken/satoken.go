@@ -257,6 +257,15 @@ func (s *saStrategy) Cleanup(ctx context.Context, in adapter.LoginInput) error {
 	return nil
 }
 
+// Leftovers names the objects that Login makes with this auth config.
+func (s *saStrategy) Leftovers(config json.RawMessage) string {
+	ac, err := s.parse(config)
+	if err != nil {
+		return "a ServiceAccount, a ClusterRoleBinding and a token Secret"
+	}
+	return fmt.Sprintf("ServiceAccount %s/%s, ClusterRoleBinding %s and a token Secret", ac.Namespace, ac.Name, ac.Name)
+}
+
 // ours reports whether satoken created the object with these labels.
 func ours(labels map[string]string) bool { return labels[ManagedByLabel] == ManagedByValue }
 

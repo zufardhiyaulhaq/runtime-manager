@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,19 +51,52 @@ type Cluster struct {
 	// proof that a record is ours: one with the cluster's name at any other
 	// server is never replaced or deleted. It is internal, and always empty for
 	// an adopted cluster. In an OFFBOARDED row it means nothing any more.
-	RecordServers []string   `db:"record_servers" json:"-"`
+	RecordServers []string `db:"record_servers" json:"-"`
+	// Unfinished says that an OFFBOARDING cluster was an onboarding that never
+	// became READY (see ForgetOnboardingRecords). In any other state it means
+	// nothing. It is internal.
+	Unfinished bool `db:"unfinished" json:"-"`
+	// RecordsForgotten says that a change of the url of the ArgoCD emptied the
+	// RecordServers of this onboarding (see ForgetOnboardingRecords). It means
+	// nothing once the cluster was READY. It is internal.
+	RecordsForgotten bool `db:"records_forgotten" json:"-"`
+	// Attempt is new in each row that UpsertCluster returns (see Onboards). It is
+	// internal.
+	Attempt       string     `db:"attempt" json:"-"`
 	State         string     `db:"state" json:"state"`
 	K8sVersion    string     `db:"k8s_version" json:"k8s_version"`
 	K8sCheckedAt  *time.Time `db:"k8s_version_checked_at" json:"-"`
 	RefsHash      string     `db:"refs_hash" json:"-"`
 	RefsCheckedAt *time.Time `db:"refs_checked_at" json:"-"`
 	LastError     string     `db:"last_error" json:"last_error"`
-	RV            int64      `db:"rv" json:"-"`
-	CreatedAt     time.Time  `db:"created_at" json:"created_at"`
-	UpdatedAt     time.Time  `db:"updated_at" json:"updated_at"`
+	// AutoInstallSince is when the cluster became READY, until its automatic installs
+	// were tried (see StartAutoInstalls). It also tells the lives of a name apart. It
+	// is internal.
+	AutoInstallSince *time.Time `db:"auto_install_since" json:"-"`
+	// AutoInstallErrors are the automatic installs that failed and that nobody did by
+	// hand since.
+	AutoInstallErrors []AutoInstallError `db:"auto_install_errors" json:"auto_install_errors"`
+	RV                int64              `db:"rv" json:"-"`
+	CreatedAt         time.Time          `db:"created_at" json:"created_at"`
+	UpdatedAt         time.Time          `db:"updated_at" json:"updated_at"`
 }
 
-const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, inventory_missing, inventory_note, origin, record_servers, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, rv, created_at, updated_at`
+// AutoInstallError is an automatic install that failed. Viewers see Error: it must
+// hold no secret and no values.
+type AutoInstallError struct {
+	Addon string `json:"addon"`
+	Error string `json:"error"`
+}
+
+const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, inventory_missing, inventory_note, origin, record_servers, unfinished, records_forgotten, attempt, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, auto_install_since, ` + shownAutoInstallErrors + `, rv, created_at, updated_at`
+
+// shownAutoInstallErrors leaves out an addon that has a desired instance on the
+// cluster, or had one since the error: somebody installed it. It also leaves out an
+// addon that is not in the catalog any more, because nobody can install that.
+const shownAutoInstallErrors = `(SELECT COALESCE(jsonb_agg(f ORDER BY n), '[]') FROM jsonb_array_elements(clusters.auto_install_errors) WITH ORDINALITY AS t (f, n)
+	WHERE EXISTS (SELECT 1 FROM addons a WHERE a.name = f->>'addon')
+		AND NOT EXISTS (SELECT 1 FROM instances i WHERE i.cluster = clusters.name AND i.addon = f->>'addon'
+			AND (i.desired OR i.updated_at > (f->>'at')::timestamptz))) AS auto_install_errors`
 
 // Info converts the row into what adapters see.
 func (c Cluster) Info() adapter.ClusterInfo {
@@ -72,9 +105,23 @@ func (c Cluster) Info() adapter.ClusterInfo {
 
 // MadeNoRecord reports whether c is an onboarding that is not finished and
 // certainly made no ArgoCD record. Such a row owns nothing in ArgoCD, so an
-// adopt may take its name.
+// adopt may take its name, and a DELETE ends it at once.
 func (c Cluster) MadeNoRecord() bool {
 	return c.State == ClusterOnboarding && c.Origin == OriginOnboarded && len(c.RecordServers) == 0
+}
+
+// Onboards reports whether c is still the ONBOARDING row that the call which got row
+// from UpsertCluster works on. A call that lost the cluster lock can find the row of
+// another call, also one with the same spec.
+func (c Cluster) Onboards(row Cluster) bool {
+	return c.State == ClusterOnboarding && c.Attempt == row.Attempt
+}
+
+// SameLife reports whether c is ONBOARDING or READY and still the cluster that row was
+// read from: nobody removed it since, or used its name again. A push of a login that
+// lost the cluster lock can find another one.
+func (c Cluster) SameLife(row Cluster) bool {
+	return (c.State == ClusterOnboarding || c.State == ClusterReady) && c.Attempt == row.Attempt
 }
 
 func (c *Cluster) defaults() {
@@ -105,8 +152,9 @@ func (c *Cluster) defaults() {
 // from c). It locks the row for the rest of the transaction. It clears
 // inventory_missing and inventory_note: they describe what an inventory said
 // about the spec this call replaces. A row that was OFFBOARDED starts a new
-// life: record_servers and last_error of the old one are emptied, any other row
-// keeps them.
+// life: record_servers, records_forgotten and last_error of the old one are emptied,
+// any other row keeps them. attempt is new each time. A trigger empties the
+// auto_install columns when the new state is not READY.
 func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 	c.defaults()
 	rows, err := t.tx.Query(t.ctx, `INSERT INTO clusters (name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, origin, state)
@@ -115,7 +163,8 @@ func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 			argocd_instance = EXCLUDED.argocd_instance, argocd_endpoint = EXCLUDED.argocd_endpoint, auth_strategy = EXCLUDED.auth_strategy,
 			auth_config = EXCLUDED.auth_config, access_provider = EXCLUDED.access_provider, access_config = EXCLUDED.access_config,
 			inventory_source = EXCLUDED.inventory_source, inventory_missing = false, inventory_note = '',
-			origin = EXCLUDED.origin, state = EXCLUDED.state,
+			origin = EXCLUDED.origin, state = EXCLUDED.state, unfinished = false, attempt = gen_random_uuid(),
+			records_forgotten = clusters.records_forgotten AND clusters.state <> 'OFFBOARDED',
 			record_servers = CASE WHEN clusters.state = 'OFFBOARDED' THEN '{}' ELSE clusters.record_servers END,
 			last_error = CASE WHEN clusters.state = 'OFFBOARDED' THEN '' ELSE clusters.last_error END, rv = clusters.rv + 1, updated_at = now()
 		RETURNING `+clusterCols,
@@ -123,34 +172,42 @@ func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 	return one[Cluster](rows, err)
 }
 
-// SetRecordServers replaces record_servers of an onboarded cluster that is
-// ONBOARDING or READY, for a push. Any other cluster is an error: the caller
-// must then not write to ArgoCD. So a push that lost the cluster lock makes no
-// record after an offboard started. It does not bump rv: nothing a caller sees
-// changed.
-func (s *Store) SetRecordServers(ctx context.Context, name string, servers []string) error {
-	return setRecordServers(ctx, s.pool, name, servers, ClusterOnboarding, ClusterReady)
+// SetRecordServers replaces record_servers of cl, an onboarded cluster that is
+// ONBOARDING or READY, for a push. cl is the row that the push works from. When the
+// row has another state, or another call wrote it since (see Cluster.Attempt), it is
+// an error: the caller must then not write to ArgoCD. So a push that lost the cluster
+// lock before this makes no record after an offboard started, also when the name is
+// used again. It does not bump rv: nothing a caller sees changed.
+func (s *Store) SetRecordServers(ctx context.Context, cl Cluster, servers []string) error {
+	return setPushServers(ctx, s.pool, cl, servers)
 }
 
 // SetRecordServers is Store.SetRecordServers inside the transaction.
-func (t *Tx) SetRecordServers(name string, servers []string) error {
-	return setRecordServers(t.ctx, t.tx, name, servers, ClusterOnboarding, ClusterReady)
+func (t *Tx) SetRecordServers(cl Cluster, servers []string) error {
+	return setPushServers(t.ctx, t.tx, cl, servers)
 }
 
 // ForgetOnboardingRecords empties record_servers of every onboarding of an ArgoCD
-// instance that is not finished. The list does not say in which ArgoCD the records
-// are, so call it when the url of the instance changes, in the same transaction and
-// after UpdateArgoCDInstance, which has the first lock (see ShareArgoCDInstance). It
-// does not bump rv.
+// instance that is not finished, also when it is being offboarded. The list does not
+// say in which ArgoCD the records are, so call it when the url of the instance
+// changes, in the same transaction and after UpdateArgoCDInstance, which has the
+// first lock (see ShareArgoCDInstance). It sets records_forgotten in each row that it
+// empties: the new url can also be a new address of the same ArgoCD, so the records
+// can be in the old and in the new one. It does not bump rv.
 func (t *Tx) ForgetOnboardingRecords(argocdInstance string) error {
-	return t.Exec(`UPDATE clusters SET record_servers = '{}' WHERE argocd_instance = $1 AND state = 'ONBOARDING' AND record_servers <> '{}'`, argocdInstance)
+	return t.Exec(`UPDATE clusters SET record_servers = '{}', records_forgotten = true WHERE argocd_instance = $1
+		AND (state = 'ONBOARDING' OR state = 'OFFBOARDING' AND unfinished) AND record_servers <> '{}'`, argocdInstance)
 }
 
-// SetRecordServersOffboarding is SetRecordServers for the offboard, which takes
+// SetRecordServersOffboarding replaces record_servers for the offboard, which takes
 // out the server of each record that it deleted. The cluster must be
 // OFFBOARDING.
-func (s *Store) SetRecordServersOffboarding(ctx context.Context, name string, servers []string) error {
-	return setRecordServers(ctx, s.pool, name, servers, ClusterOffboarding)
+func (t *Tx) SetRecordServersOffboarding(name string, servers []string) error {
+	tag, err := t.tx.Exec(t.ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state = 'OFFBOARDING' AND origin = 'onboarded'`, name, notNil(servers))
+	if err == nil && tag.RowsAffected() != 1 {
+		err = fmt.Errorf("store: cluster %s is not OFFBOARDING or was not onboarded", name)
+	}
+	return err
 }
 
 // execer is the pool or a transaction.
@@ -158,24 +215,105 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-func setRecordServers(ctx context.Context, db execer, name string, servers []string, states ...string) error {
-	if servers == nil {
-		servers = []string{}
+func setPushServers(ctx context.Context, db execer, cl Cluster, servers []string) error {
+	tag, err := db.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND attempt = $3
+		AND state IN ('ONBOARDING', 'READY') AND origin = 'onboarded'`, cl.Name, notNil(servers), cl.Attempt)
+	if err == nil && tag.RowsAffected() != 1 {
+		err = fmt.Errorf("store: cluster %s is not ONBOARDING or READY, was not onboarded, or another call wrote it", cl.Name)
 	}
-	tag, err := db.Exec(ctx, `UPDATE clusters SET record_servers = $2 WHERE name = $1 AND state = ANY ($3) AND origin = 'onboarded'`, name, servers, states)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("store: cluster %s is not %s or was not onboarded", name, strings.Join(states, " or "))
-	}
-	return nil
+	return err
 }
 
-// SetClusterState changes a cluster's state. It keeps record_servers.
+// notNil is servers, or an empty list for nil: the column takes no NULL.
+func notNil(servers []string) []string {
+	if servers == nil {
+		return []string{}
+	}
+	return servers
+}
+
+// SetClusterState changes a cluster's state. It keeps record_servers. A trigger empties
+// the auto_install columns when the new state is not READY. unfinished is
+// true only while an onboarding that was not finished is offboarded. It comes from the
+// old state, because an older build can leave it true in a row that it onboards again.
 func (t *Tx) SetClusterState(name, state string) (Cluster, error) {
-	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET state = $2, rv = rv + 1, updated_at = now() WHERE name = $1 RETURNING `+clusterCols, name, state)
+	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET state = $2,
+		unfinished = $2 = 'OFFBOARDING' AND (state = 'ONBOARDING' AND origin = 'onboarded' OR state = 'OFFBOARDING' AND unfinished),
+		records_forgotten = records_forgotten AND $2 = 'OFFBOARDING',
+		rv = rv + 1, updated_at = now() WHERE name = $1 RETURNING `+clusterCols, name, state)
 	return one[Cluster](rows, err)
+}
+
+// StartAutoInstalls marks a cluster that becomes READY in this transaction: its
+// automatic installs must still be tried. StoreAutoInstalls ends that. It does not
+// bump rv.
+func (t *Tx) StartAutoInstalls(name string) (Cluster, error) {
+	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET auto_install_since = now() WHERE name = $1 AND state = 'READY' RETURNING `+clusterCols, name)
+	return one[Cluster](rows, err)
+}
+
+// WaitsForAutoInstalls reports whether the automatic installs of the cluster that
+// became READY at since must still be tried. It is false when the cluster was
+// offboarded, when the name is used again, and after the wait ended. It holds a
+// share lock on the row, as ClusterState does, so a true stays true in this
+// transaction.
+func (t *Tx) WaitsForAutoInstalls(name string, since time.Time) (bool, error) {
+	var state string
+	var cur *time.Time
+	err := t.tx.QueryRow(t.ctx, `SELECT state, auto_install_since FROM clusters WHERE name = $1 FOR SHARE`, name).Scan(&state, &cur)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && state == ClusterReady && cur != nil && cur.Equal(since), err
+}
+
+// StoreAutoInstalls adds the automatic installs that failed to the row of the cluster of
+// WaitsForAutoInstalls, and with done ends its wait. An addon that the row has already
+// is left out; added are the others. When the cluster does not wait any more, it writes
+// nothing and returns ErrNotFound. It does not bump rv.
+func (t *Tx) StoreAutoInstalls(name string, since time.Time, failed []AutoInstallError, done bool) (c Cluster, added []AutoInstallError, err error) {
+	var have []string
+	err = t.tx.QueryRow(t.ctx, `SELECT `+failedAutoInstalls+` FROM clusters WHERE name = $1 AND state = 'READY' AND auto_install_since = $2 FOR UPDATE`, name, since).Scan(&have)
+	if err != nil {
+		return c, nil, mapErr(err)
+	}
+	added = []AutoInstallError{}
+	for _, f := range failed {
+		if !slices.Contains(have, f.Addon) {
+			added, have = append(added, f), append(have, f.Addon)
+		}
+	}
+	list, err := json.Marshal(added)
+	if err != nil {
+		return c, nil, err
+	}
+	rows, err := t.tx.Query(t.ctx, `UPDATE clusters SET auto_install_since = CASE WHEN $3 THEN NULL ELSE auto_install_since END,
+		auto_install_errors = auto_install_errors ||
+			(SELECT COALESCE(jsonb_agg(f || jsonb_build_object('at', now()) ORDER BY n), '[]') FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS t (f, n))
+		WHERE name = $1 RETURNING `+clusterCols, name, string(list), done)
+	c, err = one[Cluster](rows, err)
+	return c, added, err
+}
+
+// failedAutoInstalls names every addon in auto_install_errors, also the ones that
+// shownAutoInstallErrors leaves out.
+const failedAutoInstalls = `ARRAY(SELECT f->>'addon' FROM jsonb_array_elements(clusters.auto_install_errors) AS t (f))`
+
+// AutoInstallsSoFar returns the addons whose automatic install failed already in this
+// life of the cluster, and whether since is more than limit ago.
+func (s *Store) AutoInstallsSoFar(ctx context.Context, name string, since time.Time, limit time.Duration) (failed []string, late bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT `+failedAutoInstalls+`, $2::timestamptz < now() - make_interval(secs => $3) FROM clusters WHERE name = $1`, name, since, limit.Seconds()).Scan(&failed, &late)
+	return failed, late, mapErr(err)
+}
+
+// ClustersWaitingForAutoInstalls names the clusters that became READY more than age
+// ago and whose automatic installs must still be tried, the oldest first.
+func (s *Store) ClustersWaitingForAutoInstalls(ctx context.Context, age time.Duration) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT name FROM clusters WHERE state = 'READY' AND auto_install_since < now() - make_interval(secs => $1) ORDER BY auto_install_since, name`, age.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // SetClusterLogin replaces the endpoint and auth config after a new login was
@@ -308,10 +446,12 @@ const NotePrefix = "note: "
 // RefreshErrorPrefix starts every last_error the credential refresh writes.
 const RefreshErrorPrefix = "credential refresh: "
 
-// RecordErrorPrefix starts the last_error about an ArgoCD record of someone
-// else that has the cluster's name. It can stay for long, because the user may
-// not own that record. So every other error may replace it, like a note. The
-// reconciler looks again once per credential_refresh, and then it comes back.
+// RecordErrorPrefix starts the last_error about a second ArgoCD record that has
+// the cluster's name: one of someone else, or one that a failed move left. It is
+// also about a server that such a move reserved. It can
+// stay for long, because the user may not own that record. So every other error may
+// replace it, like a note. The reconciler looks again at least once per
+// credential_refresh, and then it comes back.
 const RecordErrorPrefix = "cluster record: "
 
 // SetClusterRefsIf is SetClusterRefs for a caller that works from a row it read

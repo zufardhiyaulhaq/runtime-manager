@@ -100,6 +100,14 @@ type Cleaner interface {
 	Cleanup(ctx context.Context, in LoginInput) error
 }
 
+// Leftovers is an optional part of a ClusterAuthStrategy that is a Cleaner.
+// Leftovers names what a login with this auth config may have made on the cluster,
+// for the message of an offboard that does not go to the cluster: "ServiceAccount
+// a/b and a token Secret", for example. The text must not hold a secret.
+type Leftovers interface {
+	Leftovers(config json.RawMessage) string
+}
+
 // ConfigValidator is an optional part of a ClusterAuthStrategy.
 // ValidateConfig checks an auth config before the core stores it, at
 // onboarding and at PUT argocd-auth. It must refuse fields it does not know
@@ -192,6 +200,8 @@ type DriverInput struct {
 // Driver turns an instance into an ArgoCD Application. Selected by addons.type.
 type Driver interface {
 	Type() string
+	// Application builds the Application. Its error is shown to viewers and can be
+	// stored, so it must hold nothing of in.Values.
 	Application(in DriverInput) (argocd.Application, error)
 }
 
@@ -253,6 +263,16 @@ type ApprovalDecision struct {
 
 // ApprovalGate asks an outside system whether a change may go ahead. Request
 // returns the gate's own ref for the ticket. Status asks for the decision.
+//
+// Request can come more than once for the same OperationID: after a call that
+// timed out or lost its answer, and from 2 replicas at the same time. It must
+// then return the ref of the first ticket and open no second one, also when the
+// ticket is already decided. The core keeps only the first ref that it stored,
+// so a decision on another ticket has no effect.
+//
+// A call has 10 seconds and must stop when ctx ends. The calls of one gate in a
+// poll come one after another, and the first one that times out ends them until
+// the next poll.
 type ApprovalGate interface {
 	Name() string
 	Request(ctx context.Context, r ApprovalRequest) (ref string, err error)

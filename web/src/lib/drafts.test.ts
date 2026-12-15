@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearDraft, loadDraft, saveDraft } from './drafts'
+import { clearDraft, clearDrafts, loadDraft, saveDraft } from './drafts'
 
 afterEach(() => {
   sessionStorage.clear()
@@ -35,10 +35,24 @@ describe('drafts', () => {
     expect(loadDraft('/b')).toBe(2)
   })
 
+  it('clears every draft, and nothing else', () => {
+    saveDraft('/a', 1)
+    sessionStorage.setItem('other', 'x')
+    saveDraft('/b', 2)
+    saveDraft('/c', 3)
+    clearDrafts()
+    expect(Object.keys(sessionStorage)).toEqual(['other'])
+  })
+
   it('does not throw when storage fails', () => {
+    saveDraft('/old', 1)
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('quota')
     })
     expect(() => saveDraft('/p', { a: 1 })).not.toThrow()
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    expect(clearDrafts).not.toThrow()
   })
 })

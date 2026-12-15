@@ -161,6 +161,15 @@ describe('Cluster header', () => {
 })
 
 describe('Cluster tabs', () => {
+  it('shows the health as unknown when the state is unknown', async () => {
+    show(['viewer'], { instances: [{ ...instance('cm-a'), state: 'UNKNOWN' }, instance('cm-b')] })
+    const table = await screen.findByRole('table', { name: 'Instances' })
+    const row = (n: string) => within(table).getByRole('link', { name: n }).closest('tr')!
+    expect(within(row('cm-a')).getAllByText('Unknown')).toHaveLength(2)
+    expect(within(row('cm-a')).queryByText('Healthy')).not.toBeInTheDocument()
+    expect(within(row('cm-b')).getByText('Healthy')).toBeInTheDocument()
+  })
+
   it('lists instances first and loads more', async () => {
     show(['viewer'], { next: 'p2' })
     const user = userEvent.setup()
@@ -439,13 +448,73 @@ describe('An adopted cluster', () => {
   })
 })
 
+describe('Automatic installs that failed', () => {
+  const failed = {
+    ...cluster,
+    auto_install_errors: [
+      { addon: 'cert-manager', error: "the cluster's Kubernetes version is not known yet" },
+      { addon: 'web', error: '<b>depends</b> on "dns"' },
+    ],
+  }
+
+  it('lists each addon with its error, and links to its install page', async () => {
+    show(['operator'], { cluster: failed })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('These addons were not installed when the cluster became ready')
+    const items = within(alert).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(items[0]).toHaveTextContent(
+      "cert-manager: the cluster's Kubernetes version is not known yet",
+    )
+    expect(items[1]).toHaveTextContent('<b>depends</b> on "dns"')
+    expect(within(alert).getByRole('link', { name: 'Install cert-manager' })).toHaveAttribute(
+      'href',
+      '/clusters/c1/install?addon=cert-manager',
+    )
+  })
+
+  it('shows a viewer the errors, without a link', async () => {
+    show(['viewer'], { cluster: failed })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('cert-manager')
+    expect(alert).not.toHaveTextContent('Install each one')
+    expect(within(alert).queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  it('shows nothing when none failed', async () => {
+    show(['operator'], { cluster: { ...cluster, auto_install_errors: [] } })
+    expect(await screen.findByText('Ready')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
 describe('An onboarded cluster that is ONBOARDING', () => {
-  it('has no Offboard, Release or adopt text', async () => {
-    show(['admin'], { cluster: { ...cluster, origin: 'onboarded', state: 'ONBOARDING' } })
-    expect(await screen.findByText('Onboarding')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Offboard' })).not.toBeInTheDocument()
+  const onboarding = { ...cluster, origin: 'onboarded', state: 'ONBOARDING' }
+
+  it('can be offboarded, and says so', async () => {
+    show(['admin'], { cluster: onboarding })
+    server.use(
+      http.delete('/v1/clusters/c1', () =>
+        HttpResponse.json({ id: 'op-off', state: 'SUCCEEDED', kind: 'offboard' }, { status: 202 }),
+      ),
+    )
+    const user = userEvent.setup()
+    expect(
+      await screen.findByText(/The onboarding of this cluster is not finished/),
+    ).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Release' })).not.toBeInTheDocument()
     expect(screen.queryByText(/adopt/i)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Offboard' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Offboard cluster' })
+    await user.type(within(dialog).getByLabelText(/to confirm/), 'c1')
+    await user.click(within(dialog).getByRole('button', { name: 'Offboard cluster' }))
+    expect(await screen.findByText('operation page')).toBeInTheDocument()
+  })
+
+  it.each<Role>(['viewer', 'operator'])('has no Offboard for a %s', async (role) => {
+    show([role], { cluster: onboarding })
+    expect(await screen.findByText('Onboarding')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Offboard' })).not.toBeInTheDocument()
   })
 })
 

@@ -21,7 +21,7 @@ func (h *harness) putRow(name, instance, server, state string) {
 		return err
 	})
 	if err == nil && state == store.ClusterOnboarding {
-		err = h.store.SetRecordServers(h.t.Context(), name, []string{strings.TrimRight(server, "/")})
+		err = h.store.SetRecordServers(h.t.Context(), h.cluster(name), []string{strings.TrimRight(server, "/")})
 	}
 	if err != nil {
 		h.t.Fatal(err)

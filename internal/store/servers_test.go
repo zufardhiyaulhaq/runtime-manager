@@ -132,7 +132,7 @@ func TestCheckServerAndUnfinishedOnboarding(t *testing.T) {
 	if got := usedByCluster(t, checkServer(s, "c2", "a2", srv)); got != "" {
 		t.Errorf("after it failed: used by %q, want nobody", got)
 	}
-	if err := s.SetRecordServers(t.Context(), "c1", []string{srv}); err != nil {
+	if err := s.SetRecordServers(t.Context(), cluster(t, s, "c1"), []string{srv}); err != nil {
 		t.Fatal(err)
 	}
 	if got := usedByCluster(t, checkServer(s, "c2", "a2", srv)); got != "c1" {
@@ -154,6 +154,48 @@ func TestCheckServerSeesRecordServers(t *testing.T) {
 		}
 		if got := usedByCluster(t, checkServer(s, "c1", "a1", srv)); got != "" {
 			t.Errorf("%s: its own record blocks it: %q", state, got)
+		}
+	}
+}
+
+// The text says why a cluster has a server that is not its current one, and what
+// ends that.
+func TestServerUsedText(t *testing.T) {
+	const used, other = "server " + srv + " is already used by cluster c1 of ArgoCD instance a1", "https://10.0.0.2:6443"
+	const reserved = "; it is not the current server of c1, but c1 can have an ArgoCD record there: to free it, send PATCH /v1/clusters/c1/argocd-endpoint with an empty argocd_endpoint; if that answers 409, docs/upgrading.md has the repair (record_servers)"
+	for name, tc := range map[string]struct{ state, server, want string }{
+		"current":                {store.ClusterReady, srv, used},
+		"current, not finished":  {store.ClusterOnboarding, srv, used + "; c1 is still ONBOARDING: if you do not need it, remove it with DELETE /v1/clusters/c1"},
+		"reserved":               {store.ClusterReady, other, used + reserved},
+		"list of an older build": {"older", other, used + reserved},
+		"unfinished onboarding":  {store.ClusterOnboarding, other, used + "; its onboarding did not finish, and it can have an ArgoCD record there: send the onboard call of c1 again, or remove the cluster with DELETE /v1/clusters/c1; the server is free when one of them is done"},
+		"offboarding":            {store.ClusterOffboarding, other, used + "; c1 is being offboarded: the server is free when that ends; if its last offboard failed, send DELETE /v1/clusters/c1 again"},
+		"a move that runs there": {"move", other, used + "; an endpoint change of c1 to this server runs now"},
+	} {
+		s := serverStore(t)
+		err := s.InTx(t.Context(), func(tx *store.Tx) error {
+			state := tc.state
+			if state == "older" {
+				state = store.ClusterReady
+			}
+			if state == "move" {
+				state = store.ClusterReady
+				if _, err := tx.CreateOperation(store.Operation{Kind: "update-endpoint", Cluster: "c1", Params: []byte(`{"to": {"server": "` + srv + `"}}`)}); err != nil {
+					return err
+				}
+			}
+			return putCluster(tx, "c1", "a1", tc.server, state)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		records := []string{srv, tc.server}
+		if tc.state == "older" {
+			records = []string{srv}
+		}
+		storetest.Exec(t, s, `UPDATE clusters SET record_servers = $1`, records)
+		if err := checkServer(s, "c2", "a2", srv); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		}
 	}
 }

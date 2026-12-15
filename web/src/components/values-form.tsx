@@ -5,6 +5,7 @@ import {
   createSchemaUtils,
   enumOptionsIndexForValue,
   enumOptionsValueForIndex,
+  type ErrorSchema,
   type Experimental_DefaultFormStateBehavior,
   type RJSFSchema,
   type WidgetProps,
@@ -125,16 +126,19 @@ class FormBoundary extends Component<
 }
 
 // ValuesForm draws a form from the JSON Schema. When the form throws while it
-// renders, onBroken is called and the parent shows the YAML box instead.
+// renders, onBroken is called and the parent shows the YAML box instead. errors
+// are shown at their fields.
 export function ValuesForm({
   schema,
   value,
+  errors,
   onChange,
   onBroken,
   disabled,
 }: {
   schema: object
   value: Values
+  errors?: ErrorSchema<Values>
   onChange: (v: Values) => void
   onBroken: () => void
   disabled?: boolean
@@ -147,6 +151,7 @@ export function ValuesForm({
         uiSchema={UI_SCHEMA}
         validator={validator}
         formData={value}
+        extraErrors={errors}
         onChange={(e) => onChange(isMap(e.formData) ? e.formData : {})}
         disabled={disabled}
         showErrorList={false}

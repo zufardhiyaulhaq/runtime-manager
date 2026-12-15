@@ -15,6 +15,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
@@ -534,6 +535,9 @@ func (m *Manager) count(ctx context.Context, op *store.Operation, msg, cause str
 	active, err := m.d.Store.ProgressOperation(ctx, op.ID, msg, m.d.Now(), 2*m.d.Config.Interval, reset)
 	if err != nil || active <= m.d.Config.OperationTimeout {
 		return err
+	}
+	if op.Kind == approval.KindOffboard && clusterops.OffboardMode(op.Params) == clusterops.ModeUninstall {
+		msg += "; if the cluster does not exist any more, " + clusterops.GoneRemedy(op.Cluster)
 	}
 	return m.d.Store.FinishOperation(ctx, op.ID, store.OpFailed, fmt.Sprintf("timed out after %s: %s", m.d.Config.OperationTimeout, msg))
 }

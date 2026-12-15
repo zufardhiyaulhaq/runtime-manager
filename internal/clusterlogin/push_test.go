@@ -281,7 +281,29 @@ func TestDeleteRecordListFailsToo(t *testing.T) {
 
 // mine is a Mine that saves nowhere.
 func mine(servers ...string) *clusterlogin.Mine {
-	return &clusterlogin.Mine{Servers: servers, Save: func([]string) error { return nil }}
+	return &clusterlogin.Mine{Servers: servers, Save: func([]string) error { return nil }, Check: func() error { return nil }}
+}
+
+// The cluster is looked at before each delete, not only before the first one.
+func TestPushChecksBeforeEachDelete(t *testing.T) {
+	c, f := argo(t)
+	const older = "https://10.0.0.3:6443"
+	f.PutCluster(rec("c1", oldServer, "old"))
+	f.PutCluster(rec("c1", older, "older"))
+	m, n := mine(oldServer, older), 0
+	m.Check = func() error {
+		if n++; n == 2 {
+			return errors.New("the name is used again")
+		}
+		return nil
+	}
+	err := clusterlogin.PushNew(ctx, c, rec("c1", newServer, "new"), m)
+	if !errors.Is(err, clusterlogin.ErrCleanup) || !errors.Is(err, clusterlogin.ErrSave) {
+		t.Errorf("err = %v, want ErrCleanup and ErrSave", err)
+	}
+	if got := len(f.Clusters()); got != 2 || n != 2 {
+		t.Errorf("%d records after %d checks, want the new one and one old one after 2", got, n)
+	}
 }
 
 func TestPushNewForeignRecordConflict(t *testing.T) {
@@ -347,7 +369,7 @@ func TestLeftoverMessageNamesRemedy(t *testing.T) {
 		clusterlogin.LeftoverMessage([]string{oldServer}, nil),
 		clusterlogin.LeftoverMessage(nil, clusterlogin.ErrCleanup),
 	} {
-		if !strings.Contains(msg, "PATCH argocd-endpoint (an empty argocd_endpoint is fine) to delete it") {
+		if !strings.Contains(msg, "PATCH argocd-endpoint (an empty argocd_endpoint is fine) to delete it (an endpoint change that needs an approval does it only after the approval)") {
 			t.Errorf("message = %q, want the remedy", msg)
 		}
 	}
@@ -458,6 +480,74 @@ func TestPushNewFailedCreate(t *testing.T) {
 				t.Errorf("mine = %v, want %v", m.Servers, tc.want)
 			}
 		})
+	}
+}
+
+// A create whose answer was lost proves nothing. Push of a READY cluster looks
+// whether ArgoCD saved the record, and then goes on as after a create.
+func TestPushAnswerLost(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lose             func(f *argocdfake.Server)
+		works, listFails bool
+	}{
+		"saved":                       {func(f *argocdfake.Server) { f.LoseNextClusterCreateAnswer(502, "bad gateway") }, true, false},
+		"saved, an answer of nobody":  {func(f *argocdfake.Server) { f.LoseNextClusterCreateAnswer(200, "{}") }, true, false},
+		"saved, the list fails too":   {func(f *argocdfake.Server) { f.LoseNextClusterCreateAnswerAndList(502, "bad gateway") }, false, true},
+		"not saved, the list fails":   {func(f *argocdfake.Server) { f.LoseNextClusterCreateAndList(502) }, false, true},
+		"not saved, or not yet":       {func(f *argocdfake.Server) { f.FailNext("POST /api/v1/clusters", 504) }, false, false},
+		"ArgoCD's own 500, not saved": {func(f *argocdfake.Server) { f.FailNextWith("POST /api/v1/clusters", 500, 13) }, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := argo(t)
+			f.PutCluster(rec("c1", oldServer, "old"))
+			tc.lose(f)
+			m := mine(oldServer)
+			left, err := pushMine(c, rec("c1", newServer, "new"), m)
+			if tc.works {
+				if err != nil || left.LastError("c1", err) != "" || !reflect.DeepEqual(m.Servers, []string{newServer}) {
+					t.Errorf("left %+v, err %v, mine %v, want a push that worked", left, err, m.Servers)
+				}
+				if got := f.ClustersNamed("c1"); len(got) != 1 || got[0].Server != newServer {
+					t.Errorf("%d records, want one at %s", len(got), newServer)
+				}
+				return
+			}
+			if err == nil || errors.Is(err, clusterlogin.ErrCleanup) || !strings.Contains(err.Error(), "50") {
+				t.Errorf("err = %v, want the one of the create", err)
+			}
+			// A list that works and does not show the record: one that comes later
+			// can be of somebody else, so the server is not ours any more.
+			want := []string{oldServer}
+			if tc.listFails {
+				want = append(want, newServer)
+			}
+			if !reflect.DeepEqual(m.Servers, want) || count(f.ClusterCalls(), "DELETE ") != 0 {
+				t.Errorf("mine = %v, want %v; calls %v", m.Servers, want, f.ClusterCalls())
+			}
+		})
+	}
+}
+
+// A record that was there before the call shows nothing about the new login. A
+// rotation that took it for a success would delete the token that ArgoCD uses.
+func TestPushLostUpsertIsAnError(t *testing.T) {
+	c, f := argo(t)
+	f.PutCluster(rec("c1", oldServer, "old"))
+	f.FailNext("POST /api/v1/clusters", 502)
+	if _, err := pushMine(c, rec("c1", oldServer, "new"), mine(oldServer)); err == nil || errors.Is(err, clusterlogin.ErrCleanup) {
+		t.Errorf("err = %v, want the one of the upsert", err)
+	}
+}
+
+// ArgoCD itself says that it could not reach the server, and then it saves
+// nothing. So the server does not stay taken.
+func TestPushUnreachableServerIsForgotten(t *testing.T) {
+	c, f := argo(t)
+	f.PutCluster(rec("c1", oldServer, "old"))
+	f.UnreachableServer(newServer)
+	m := mine(oldServer)
+	if _, err := pushMine(c, rec("c1", newServer, "new"), m); !errors.Is(err, argocd.ErrTargetUnreachable) || !reflect.DeepEqual(m.Servers, []string{oldServer}) {
+		t.Errorf("err = %v, mine = %v, want only %s", err, m.Servers, oldServer)
 	}
 }
 

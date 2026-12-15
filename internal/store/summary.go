@@ -16,16 +16,22 @@ type Summary struct {
 	Operations OperationCounts  `json:"operations"`
 }
 
+// instanceCounts counts the instances by what is known of their health now. The state
+// UNKNOWN keeps the last health in the row, because depends_on reads it, so here it counts
+// as "unknown". So do an empty health and ArgoCD's own "Unknown". An instance whose
+// uninstall ended does not count.
+const instanceCounts = `SELECT CASE WHEN state = 'UNKNOWN' OR health IN ('', 'Unknown') THEN 'unknown' ELSE health END, count(*)
+	FROM instances WHERE desired OR observed_generation <> generation GROUP BY 1`
+
 // Summary counts clusters by state, instances by health and Operations by
-// state. Every instance counts, on any cluster and in any state, like the
-// instance list. An empty health counts as "unknown". "Last 24 h" uses the
-// database clock and the time the Operation finished.
+// state. Instances count on any cluster, see instanceCounts. "Last 24 h" uses
+// the database clock and the time the Operation finished.
 func (s *Store) Summary(ctx context.Context) (Summary, error) {
 	out := Summary{Clusters: map[string]int64{}, Instances: map[string]int64{}}
 	if err := s.countBy(ctx, `SELECT state, count(*) FROM clusters GROUP BY state`, out.Clusters); err != nil {
 		return Summary{}, err
 	}
-	if err := s.countBy(ctx, `SELECT COALESCE(NULLIF(health, ''), 'unknown'), count(*) FROM instances GROUP BY 1`, out.Instances); err != nil {
+	if err := s.countBy(ctx, instanceCounts, out.Instances); err != nil {
 		return Summary{}, err
 	}
 	err := s.pool.QueryRow(ctx, `SELECT

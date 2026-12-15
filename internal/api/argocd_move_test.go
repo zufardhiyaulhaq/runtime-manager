@@ -214,7 +214,7 @@ func TestCredentialsNeedTheSameArgoCD(t *testing.T) {
 	}
 	recordServers := func(servers ...string) func(*harness) {
 		return func(h *harness) {
-			if err := h.store.SetRecordServers(t.Context(), "c1", servers); err != nil {
+			if err := h.store.SetRecordServers(t.Context(), h.cluster("c1"), servers); err != nil {
 				t.Fatal(err)
 			}
 		}

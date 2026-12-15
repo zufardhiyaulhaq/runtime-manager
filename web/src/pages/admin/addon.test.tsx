@@ -109,6 +109,9 @@ function show(roles: Role[], opts: Opts = {}, route = '/admin/addons/web') {
   )
 }
 
+const saveEffect = (clusters: string) =>
+  `The values of every instance of web on ${clusters} change within about a minute, with no approval and no preview. Objects that the new values turn off are deleted.`
+
 const row = (table: HTMLElement, text: RegExp) => within(table).getByRole('row', { name: text })
 
 describe('Addon page, an addon of the API', () => {
@@ -338,6 +341,8 @@ describe('Addon page, an addon of the API', () => {
     await user.click(await screen.findByRole('button', { name: 'Add overlay' }))
     const dialog = await screen.findByRole('dialog')
     const save = within(dialog).getByRole('button', { name: 'Create' })
+    expect(within(dialog).getByRole('note')).toHaveTextContent(saveEffect('a matching cluster'))
+    expect(within(dialog).getByText(/Empty matches every cluster/)).toBeInTheDocument()
     await user.type(within(dialog).getByLabelText('Name'), 'stage')
     await user.type(within(dialog).getByLabelText('Selector'), 'env=stage')
     await user.clear(within(dialog).getByLabelText('Priority'))
@@ -372,6 +377,9 @@ describe('Addon page, an addon of the API', () => {
     await user.click(await screen.findByRole('button', { name: 'Edit prod' }))
     const dialog = await screen.findByRole('dialog')
     const prio = await within(dialog).findByDisplayValue('10')
+    expect(within(dialog).getByRole('note')).toHaveTextContent(
+      saveEffect('a cluster that matches the old or the new selector'),
+    )
     await user.clear(prio)
     await user.type(prio, '30')
     await user.click(within(dialog).getByRole('button', { name: 'Save' }))
@@ -380,7 +388,7 @@ describe('Addon page, an addon of the API', () => {
     expect(body).toEqual({ priority: 30 })
   })
 
-  it('deletes an overlay', async () => {
+  it('deletes an overlay after a warning and its typed name', async () => {
     show(['admin'])
     let ifMatch: string | null = null
     server.use(
@@ -393,11 +401,37 @@ describe('Addon page, an addon of the API', () => {
     await user.click(await screen.findByRole('tab', { name: 'Overlays' }))
     await user.click(await screen.findByRole('button', { name: 'Delete prod' }))
     const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveAccessibleDescription(
+      'This deletes overlay prod of web. The server refuses it while the overlay matches a cluster with an instance of web. To take it away from running addons, first edit its selector: their values then change within about a minute, with no approval and no preview, and objects that only this overlay turned on are deleted.',
+    )
     const del = within(dialog).getByRole('button', { name: 'Delete overlay' })
+    const typed = within(dialog).getByLabelText('Type prod to confirm')
+    await user.type(typed, 'pro')
+    expect(del).toBeDisabled()
+    await user.type(typed, 'd')
     await vi.waitFor(() => expect(del).toBeEnabled())
     await user.click(del)
     await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(ifMatch).toBe('"6"')
+  })
+
+  it('shows why the server refuses the delete of an overlay in use', async () => {
+    show(['admin'])
+    const detail = 'in use: overlay web/prod matches cluster c1'
+    server.use(
+      http.delete('/v1/addons/web/overlays/prod', () =>
+        HttpResponse.json({ title: 'In use', status: 409, detail }, { status: 409 }),
+      ),
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('tab', { name: 'Overlays' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete prod' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('Type prod to confirm'), 'prod')
+    const del = within(dialog).getByRole('button', { name: 'Delete overlay' })
+    await vi.waitFor(() => expect(del).toBeEnabled())
+    await user.click(del)
+    expect(await within(dialog).findByText(detail)).toBeInTheDocument()
   })
 
   it('shows the audit rows of the addon on the Activity tab', async () => {

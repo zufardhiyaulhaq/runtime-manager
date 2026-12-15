@@ -300,12 +300,14 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 	for _, opt := range opts {
 		opt(&deps)
 	}
+	ob.Log = deps.Logger
 	h := api.NewHandler(deps)
 	rlogs := &syncBuffer{}
 	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: ob.Login, NewArgoCD: newArgo,
 		Logger: slog.New(slog.NewTextHandler(rlogs, nil)), LeaderRetry: 100 * time.Millisecond,
 		// A test that wants the approval poller sets rdeps.Approval.
-		ApprovalInterval: 50 * time.Millisecond}
+		ApprovalInterval: 50 * time.Millisecond,
+		AutoInstalls:     ob, AutoInstallsInterval: 50 * time.Millisecond}
 	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops, approval: appr, gate: gate, inv: inv, invSvc: invSvc, access: access, cat: cat, catSync: catSync}
 }
 

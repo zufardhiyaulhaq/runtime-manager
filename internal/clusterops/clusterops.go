@@ -20,6 +20,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
@@ -53,6 +54,8 @@ type Service struct {
 	// RowTimeout bounds the writes that end such work (optional; 0 means
 	// clusterlogin.RowTimeout).
 	RowTimeout time.Duration
+	// OperationTimeout is reconcile.operation_timeout, for messages (optional).
+	OperationTimeout time.Duration
 	// Approval decides which offboards and endpoint changes wait for
 	// approval. nil: none waits.
 	Approval *approval.Service
@@ -220,15 +223,18 @@ func loginErr(err error) error {
 // cluster lock, and a 412 here would hide that ArgoCD has the new login. It writes
 // only the login, so what the inventory wrote stays. The state and the endpoint
 // change only under the lock. They are checked for the case that the lock was
-// lost with its connection.
+// lost with its connection, and so is that the cluster is still the one of the call.
 func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluster, authConfig json.RawMessage, hash string, lastError *string, action string) (store.Cluster, error) {
 	ctx, cancel := s.finishCtx(ctx)
 	defer cancel()
 	var out store.Cluster
 	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
 		cur, err := tx.GetClusterForUpdate(cl.Name)
-		if err != nil {
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
+		}
+		if !cur.SameLife(cl) {
+			return fail(http.StatusConflict, "ArgoCD has the new login, but the row was not updated: %v", onboard.Lost(cur, cl, onboard.Made{Record: true}))
 		}
 		if cur.State != store.ClusterReady || cur.Endpoint != cl.Endpoint {
 			return fail(http.StatusConflict, "ArgoCD has the new login, but cluster %s changed during the call and its row was not updated; read it again", cl.Name)
@@ -293,6 +299,10 @@ func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster stri
 	return s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, msg, "argocd-auth")
 }
 
+// RotatedNote starts the text of keptNote, after store.NotePrefix or after an error
+// about ArgoCD records.
+const RotatedNote = "token rotated; "
+
 // keptNote is the note about the old token Secrets that a rotation kept because
 // of shared, or "". It stays on the cluster, so it must be true later too.
 func keptNote(kept []string, shared string) string {
@@ -300,9 +310,9 @@ func keptNote(kept []string, shared string) string {
 	case 0:
 		return ""
 	case 1:
-		return fmt.Sprintf("%stoken rotated; the old token Secret %s was kept, because %s; delete it when no cluster logs in with it", store.NotePrefix, kept[0], shared)
+		return fmt.Sprintf("%sthe old token Secret %s was kept, because %s; delete it when no cluster logs in with it", store.NotePrefix+RotatedNote, kept[0], shared)
 	}
-	return fmt.Sprintf("%stoken rotated; the old token Secrets %s were kept, because %s; delete them when no cluster logs in with them", store.NotePrefix, strings.Join(kept, ", "), shared)
+	return fmt.Sprintf("%sthe old token Secrets %s were kept, because %s; delete them when no cluster logs in with them", store.NotePrefix+RotatedNote, strings.Join(kept, ", "), shared)
 }
 
 // Rotate makes a new token, pushes it to ArgoCD and only then deletes the old
@@ -335,7 +345,13 @@ func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster strin
 	}
 	// ArgoCD has the new token, so the old ones are dead weight. A failure
 	// here must not hide that the rotation worked: save first, report after.
-	kept, finishErr := finish(ctx)
+	// But first look if the cluster is still the one of this call: the Secrets with
+	// its name can be those of a new cluster. Then save says so.
+	var kept []string
+	finishErr := clusterlogin.MineOf(ctx, s.Store, cl).Check()
+	if finishErr == nil {
+		kept, finishErr = finish(ctx)
+	}
 	msg := keptNote(kept, shared)
 	if pushErr != "" { // an error, so it goes first and the prefix goes
 		msg = strings.TrimSuffix(pushErr+"; "+strings.TrimPrefix(msg, store.NotePrefix), "; ")

@@ -9,7 +9,7 @@ import { EmptyState } from '@/components/empty-state'
 import { LoadMore } from '@/components/load-more'
 import { Problem } from '@/components/problem'
 import { RelativeTime } from '@/components/relative-time'
-import { StatusBadge } from '@/components/status-badge'
+import { healthOf, StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -88,7 +88,7 @@ export function InstancesTab({
     {
       id: 'health',
       header: 'Health',
-      cell: (i) => <StatusBadge value={i.health ?? ''} kind="health" />,
+      cell: (i) => <StatusBadge value={healthOf(i)} kind="health" />,
     },
   ]
   if (canWrite) {

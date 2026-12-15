@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -78,6 +79,8 @@ type Service struct {
 	// Inventory looks up a cluster of a request with inventory set. Nil
 	// means no inventory is configured.
 	Inventory *inventory.Service
+	// Log gets the automatic installs that failed. Nil means slog.Default.
+	Log *slog.Logger
 }
 
 // Builtin is the inventory of a cluster whose request gave its env,
@@ -186,7 +189,10 @@ func sameSpec(a, b store.Cluster) bool {
 }
 
 // onboard runs the steps. created is true when this call made the cluster READY.
-func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request) (store.Cluster, bool, error) {
+// onReady runs when the cluster is READY, also when it was before. It runs after the
+// commit, because Put takes a share lock on the cluster row, and while the call still
+// has the cluster lock. onboard returns the row that onReady returns.
+func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request, onReady func(store.Cluster) store.Cluster) (store.Cluster, bool, error) {
 	if req.Access.Provider == "" {
 		req.Access.Provider = "inline"
 	}
@@ -232,8 +238,8 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		return store.Cluster{}, false, err
 	}
 
-	// Steps 0-5 hold the cluster lock: two calls for one name never push at
-	// the same time, so neither deletes the record of the other.
+	// Steps 0-5 and the automatic installs hold the cluster lock: two calls for one
+	// name never push at the same time, so neither deletes the record of the other.
 	unlock, err := s.Store.LockCluster(ctx, req.Name)
 	if errors.Is(err, store.ErrBusy) {
 		return store.Cluster{}, false, fail(http.StatusConflict, "%v", err)
@@ -270,11 +276,11 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		case cur.Origin == store.OriginAdopted && cur.State == store.ClusterOnboarding:
 			return fail(http.StatusConflict, "the adopt of cluster %s from ArgoCD instance %s is not finished: send POST /v1/clusters/%s:adopt again with that instance, or release the cluster with DELETE /v1/clusters/%s", req.Name, cur.ArgoCDInstance, req.Name, req.Name)
 		case cur.State == store.ClusterOffboarding:
-			return fail(http.StatusConflict, "cluster %s (%s) is OFFBOARDING; onboard it again when it is OFFBOARDED", req.Name, cur.Origin)
+			return fail(http.StatusConflict, "%s", Offboarding(cur, "onboard it again"))
 		case cur.Origin == store.OriginAdopted && cur.State != store.ClusterOffboarded:
 			return fail(http.StatusConflict, "cluster %s is adopted already: its ArgoCD record belongs to someone else, and onboarding does not replace it", req.Name)
 		case cur.ArgoCDInstance != req.ArgoCDInstance && cur.State == store.ClusterOnboarding:
-			return fail(http.StatusConflict, "onboarding of cluster %s on ArgoCD instance %s is not finished: send it again with that instance", req.Name, cur.ArgoCDInstance)
+			return fail(http.StatusConflict, "onboarding of cluster %s on ArgoCD instance %s is not finished: send it again with that instance, or remove it with DELETE /v1/clusters/%s and then onboard it here", req.Name, cur.ArgoCDInstance, req.Name)
 		case cur.ArgoCDInstance != req.ArgoCDInstance && cur.State != store.ClusterOffboarded:
 			return fail(http.StatusConflict, "cluster %s is managed by ArgoCD instance %s", req.Name, cur.ArgoCDInstance)
 		case cur.State == store.ClusterReady && sameSpec(cur, want) && cur.InventorySource == want.InventorySource:
@@ -308,8 +314,11 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		}
 		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "onboard-start", ObjectKind: "cluster", ObjectKey: req.Name, After: row})
 	})
-	if err != nil || done {
+	if err != nil {
 		return row, false, err
+	}
+	if done {
+		return onReady(row), false, nil
 	}
 	// From here on the work talks to the cluster and ArgoCD. The caller
 	// going away must not stop it halfway, or ArgoCD may hold a record the
@@ -352,6 +361,12 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	}
 	// The push checks the records again, for one made since checkStart.
 	if err := clusterlogin.PushNew(ctx, ac, api.Cluster{Name: req.Name, Server: row.Endpoint.Server, Config: login.Config}, clusterlogin.MineOfOnboarding(ctx, s.Store, ac, row)); err != nil {
+		if errors.Is(err, clusterlogin.ErrSave) || errors.Is(err, clusterlogin.ErrCleanup) {
+			// With ErrCleanup the new record was saved before.
+			if lost := CheckRowNow(ctx, s.Store, row, Made{Record: errors.Is(err, clusterlogin.ErrCleanup)}); lost != nil {
+				return row, false, lost
+			}
+		}
 		return row, false, recordErr(err)
 	}
 	repos, err := s.Store.CatalogRepoURLs(ctx)
@@ -363,33 +378,26 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 	if _, err := CheckProject(ctx, ac, req.Name); err != nil {
 		return row, false, err
 	}
+	if err := CheckRowNow(ctx, s.Store, row, Made{Record: true}); err != nil {
+		return row, false, err
+	}
 	if _, err := ac.UpsertProject(ctx, Project(req.Name, repos)); err != nil {
 		return row, false, fail(http.StatusBadGateway, "ArgoCD project upsert: %v", err)
 	}
 
-	// Step 5: READY. The row is locked first: when a parallel call got here
-	// before us, the cluster is READY already and this call did not make it so.
-	created := false
+	// Step 5: READY, but only the row that this call wrote.
+	var ready store.Cluster
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
-		created = false
-		if _, err := clusterlogin.CheckURL(tx, ac); err != nil {
+		// ErrNotFound: the cluster was removed, and then its ArgoCD instance.
+		if _, err := clusterlogin.CheckURL(tx, ac); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return loginErr(err)
 		}
 		cur, err := tx.GetClusterForUpdate(req.Name)
-		if err != nil {
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		if cur.State == store.ClusterReady {
-			// The lock makes this rare (a writer that does not take it).
-			// Another spec means our push may not be what ArgoCD has.
-			if !sameSpec(cur, want) {
-				return fail(http.StatusConflict, "cluster %s was onboarded with another spec by another call", req.Name)
-			}
-			row = cur
-			return nil
-		}
-		if cur.State != store.ClusterOnboarding {
-			return fail(http.StatusConflict, "cluster %s is %s", req.Name, cur.State)
+		if err := CheckRow(cur, row, Made{Record: true, Project: true}); err != nil {
+			return err
 		}
 		if !slices.Contains(cur.RecordServers, row.Endpoint.Server) {
 			// The push added it. Only a url that changed, and then changed back,
@@ -399,14 +407,82 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request)
 		if _, err := tx.SetClusterLogin(req.Name, row.Endpoint, row.AuthConfig, login.RefsHash); err != nil {
 			return err
 		}
-		row, err = tx.SetClusterState(req.Name, store.ClusterReady)
-		if err != nil {
+		if ready, err = tx.SetClusterState(req.Name, store.ClusterReady); err != nil {
 			return err
 		}
-		created = true
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "onboard", ObjectKind: "cluster", ObjectKey: req.Name, After: row})
+		if s.Instances != nil {
+			if ready, err = tx.StartAutoInstalls(req.Name); err != nil {
+				return err
+			}
+		}
+		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "onboard", ObjectKind: "cluster", ObjectKey: req.Name, After: ready})
 	})
-	return row, err == nil && created, err
+	if err != nil {
+		return row, false, err
+	}
+	return onReady(ready), true, nil
+}
+
+// Offboarding is the text of the 409 for an onboard or adopt call of cur, which is
+// OFFBOARDING. again is what to do later. After an offboard that FAILED, only another
+// DELETE goes on.
+func Offboarding(cur store.Cluster, again string) string {
+	removal := "offboard"
+	if cur.Origin == store.OriginAdopted {
+		removal = "release"
+	}
+	return fmt.Sprintf("cluster %s (%s) is OFFBOARDING; %s when it is OFFBOARDED; if its last %s failed, send DELETE /v1/clusters/%s again", cur.Name, cur.Origin, again, removal, cur.Name)
+}
+
+// Made is what a call made in ArgoCD, or may have made.
+type Made struct{ Record, Project bool }
+
+// CheckRow returns the error of Lost when cur, the row of the cluster now, is not row
+// any more, which UpsertCluster returned to this onboard or adopt call.
+func CheckRow(cur, row store.Cluster, made Made) error {
+	if cur.Onboards(row) {
+		return nil
+	}
+	return Lost(cur, row, made)
+}
+
+// Lost is the *Error 409 of a call that worked on row, but another call removed that
+// cluster or used its name again: the call lost the cluster lock. cur is the row now,
+// or zero when there is none. made is what the call did in ArgoCD so far. The call
+// changes nothing in ArgoCD after it sees this, so the error names what can stay
+// there. It leaves out what the cluster in cur has for sure: the record when
+// record_servers has its server, or when it was adopted at that server, and the
+// project when its DELETE removes it.
+func Lost(cur, row store.Cluster, made Made) error {
+	now := "it does not exist now"
+	if cur.Name != "" {
+		now = fmt.Sprintf("it is %s on ArgoCD instance %s now", cur.State, cur.ArgoCDInstance)
+	}
+	msg := fmt.Sprintf("cluster %s is not the one of this call any more: another call removed it or sent it again, and %s", row.Name, now)
+	live := cur.ArgoCDInstance == row.ArgoCDInstance && (cur.State == store.ClusterOnboarding || cur.State == store.ClusterReady)
+	hasRecord := live && (slices.Contains(cur.RecordServers, row.Endpoint.Server) ||
+		cur.Origin == store.OriginAdopted && cur.Endpoint.Server == row.Endpoint.Server)
+	hasProject := live && !cur.MadeNoRecord()
+	var left []string
+	if made.Record && !hasRecord {
+		left = append(left, fmt.Sprintf("the cluster record %s at %s", row.Name, validate.ShownURL(row.Endpoint.Server)))
+	}
+	if made.Project && !hasProject {
+		left = append(left, "the project "+ProjectName(row.Name))
+	}
+	if len(left) == 0 {
+		return fail(http.StatusConflict, "%s; read the cluster, and send this call again if you still need it", msg)
+	}
+	return fail(http.StatusConflict, "%s; this call may have left %s in ArgoCD instance %s: read the cluster again, and delete in that ArgoCD what it does not use", msg, strings.Join(left, " and "), row.ArgoCDInstance)
+}
+
+// CheckRowNow is CheckRow with the row read now, for right before a write to ArgoCD.
+func CheckRowNow(ctx context.Context, st *store.Store, row store.Cluster, made Made) error {
+	cur, err := st.GetCluster(ctx, row.Name)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	return CheckRow(cur, row, made)
 }
 
 // argoCD is a client for inst with its token, or an *Error: 422 without a token, and

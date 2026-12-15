@@ -92,23 +92,51 @@ Tested with ArgoCD v3.6.6, PostgreSQL 17 and kind v0.33.0.
 
 ## Install
 
-Install the Helm chart. The full guide is [docs/setup/install.md](docs/setup/install.md).
+Install the Helm chart. See [docs/setup/install.md](docs/setup/install.md) for the full guide. The last block needs a [release](https://github.com/zufardhiyaulhaq/runtime-manager/releases): before the first one there is no chart repository and no image, so [install from a clone](docs/setup/install.md#install-from-a-clone). The commands need `kubectl`, `helm`, `openssl` and [`jq`](https://jqlang.org).
 
 ```bash
 kubectl create namespace runtime-manager
-# The password comes from a prompt and the Secret from a file, so neither
-# is in your shell history. The file holds the DB key: keep it safe, not in git.
-printf 'Database password: '; read -rs DB_PASSWORD; echo
+printf 'Database password: '; IFS= read -rs DB_PASSWORD; echo
+```
+
+Type the password at the prompt. Then run the next block. It percent-encodes the password for the URL and creates the Secret from the file `runtime-manager.env`. It also makes a new DB key. For a database that runtime-manager used before, such as a restored backup, first replace `$(openssl rand -base64 32)` in the block with the key that you saved.
+
+```bash
+DB_PASSWORD_URL=$(DB_PASSWORD="$DB_PASSWORD" jq -rn 'env.DB_PASSWORD|@uri')
+if [ -n "$DB_PASSWORD_URL" ]; then
 touch runtime-manager.env && chmod 600 runtime-manager.env
 cat > runtime-manager.env <<EOF
-DATABASE_URL=postgres://runtime-manager:${DB_PASSWORD}@postgres.example.com:5432/runtime-manager?sslmode=require
+DATABASE_URL=postgres://runtime-manager:${DB_PASSWORD_URL}@postgres.example.com:5432/runtime-manager?sslmode=require
 RUNTIME_MANAGER_DB_KEY=$(openssl rand -base64 32)
 RM_ADMIN_TOKEN=$(openssl rand -hex 32)
 EOF
-unset DB_PASSWORD
 kubectl -n runtime-manager create secret generic runtime-manager-env \
   --from-env-file=runtime-manager.env
+else
+echo 'No Secret was created: the password is empty, or jq is not installed.'
+fi
+unset DB_PASSWORD DB_PASSWORD_URL
+```
 
+Now copy the DB key to a safe place, such as a password manager. Read it from the Secret, because that is the key that the pods use:
+
+```bash
+kubectl -n runtime-manager get secret runtime-manager-env -o jsonpath='{.data.RUNTIME_MANAGER_DB_KEY}' | base64 -d; echo
+```
+
+If `kubectl` said `already exists` before, the Secret did not change, and the new key in the file is not in use.
+
+Without the right key, runtime-manager cannot read the ArgoCD tokens in the database, also after you restore a backup. It starts and is Ready, but API calls that need ArgoCD answer `422` with `wrong key?`, and nothing runs on the clusters of that ArgoCD. Put the right key back in the Secret and restart the pods, or [set each ArgoCD token again](docs/setup/argocd.md#set-or-change-the-token).
+
+Then delete the file. It holds the database password, the DB key and the admin token, and no later step needs it. Until then, keep it out of git.
+
+```bash
+rm runtime-manager.env
+```
+
+Write the values and install the chart:
+
+```bash
 cat > values.yaml <<'EOF'
 existingSecret: runtime-manager-env
 config:
@@ -125,7 +153,7 @@ helm repo add runtime-manager https://zufardhiyaulhaq.github.io/runtime-manager/
 helm install runtime-manager runtime-manager/runtime-manager -n runtime-manager -f values.yaml
 ```
 
-The image is `ghcr.io/zufardhiyaulhaq/runtime-manager`, for `linux/amd64` and `linux/arm64`. It is signed with cosign: see [how to verify it](docs/setup/install.md#verify-the-image). To build from source, run `make build` and start `./bin/runtime-manager -config config.yaml`.
+The image of a release is `ghcr.io/zufardhiyaulhaq/runtime-manager`, for `linux/amd64` and `linux/arm64`. It is signed with cosign: see [how to verify it](docs/setup/install.md#verify-the-image). To build from source, run `make build` and start `./bin/runtime-manager -config config.yaml`.
 
 ## Docs
 

@@ -112,7 +112,11 @@ func TestFindHalfDoneAdopt(t *testing.T) {
 	if items, err := svc.Unmanaged(ctx, "a1"); err != nil || len(items) != 1 || !items[0].Adoptable {
 		t.Errorf("list = %v, %v, want c1 adoptable", items, err)
 	}
-	if err := st.SetRecordServers(ctx, "c1", []string{"https://10.0.0.1:6443"}); err != nil {
+	c1, err := st.GetCluster(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetRecordServers(ctx, c1, []string{"https://10.0.0.1:6443"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range [][2]string{{store.ClusterOnboarding, store.OriginOnboarded}, {store.ClusterReady, store.OriginAdopted}} {

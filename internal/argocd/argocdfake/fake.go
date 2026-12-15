@@ -70,9 +70,14 @@ type Server struct {
 	// requests at the same time, and total counts all of them.
 	delay                time.Duration
 	running, most, total int
+	// gather holds requests until enough of them are there. nil holds none.
+	gather *gather
 	// slowDelete makes a cascade delete keep the application with a
 	// deletionTimestamp, like ArgoCD while its finalizer runs.
 	slowDelete bool
+	// keepFinalizer makes a delete without cascade keep an application that is
+	// being deleted: another finalizer than the cascade one holds it.
+	keepFinalizer bool
 }
 
 // hold is a held cluster create: in is closed when it arrived, out releases
@@ -84,6 +89,7 @@ type lost struct {
 	code     int
 	body     string
 	thenDown bool // the next cluster list fails too
+	request  bool // the request got lost, so nothing is saved
 }
 
 // broken is what Break injects: the answer, for one method or for all ("").
@@ -223,6 +229,29 @@ func (s *Server) Delay(d time.Duration) {
 	s.delay = d
 }
 
+// gather is one Gather: full is called at the request number n, and open is
+// closed when the requests may go on.
+type gather struct {
+	n    int
+	full func()
+	open chan struct{}
+}
+
+// Gather holds every request until n of them are there at the same time. Then it
+// waits a moment more, so that a request too many can arrive, and lets all go on,
+// also the later ones. After limit it lets them go on in any case. The count of
+// Total for the most requests at the same time starts again. So a test sees how
+// many calls a client makes in parallel, on a machine of any speed.
+func (s *Server) Gather(n int, limit time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	open := make(chan struct{})
+	release := sync.OnceFunc(func() { close(open) })
+	time.AfterFunc(limit, release)
+	s.most = s.running
+	s.gather = &gather{n: n, open: open, full: sync.OnceFunc(func() { time.AfterFunc(100*time.Millisecond, release) })}
+}
+
 // Total returns how many requests came, and the most of them at the same time.
 func (s *Server) Total() (total, most int) {
 	s.mu.Lock()
@@ -245,6 +274,32 @@ func (s *Server) EndProxyNotFound() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.proxy = nil
+}
+
+// Redirect starts a server that answers every request with code and the same path
+// and query at target, as argocd-server does from http to https: it writes the
+// decoded path in the Location, so %2F and %3A become / and :. With a path at the
+// end of target it is one with a root path. Close it after use.
+func Redirect(code int, target string) *httptest.Server {
+	return redirect(code, func(u *url.URL) string {
+		to := target + u.Path
+		if u.RawQuery != "" {
+			to += "?" + u.RawQuery
+		}
+		return to
+	})
+}
+
+// RedirectEncoded is Redirect by a proxy that keeps the encoding of the path.
+func RedirectEncoded(code int, target string) *httptest.Server {
+	return redirect(code, func(u *url.URL) string { return target + u.RequestURI() })
+}
+
+func redirect(code int, to func(*url.URL) string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", to(r.URL))
+		w.WriteHeader(code)
+	}))
 }
 
 func matches(r *http.Request, prefix string) bool {
@@ -415,6 +470,14 @@ func (s *Server) LoseNextClusterCreateAnswerAndList(code int, body string) {
 	s.lostCreate = &lost{code: code, body: body, thenDown: true}
 }
 
+// LoseNextClusterCreateAndList makes a proxy answer the next cluster create with
+// code before it reaches ArgoCD, and fails the next cluster list after it with 503.
+func (s *Server) LoseNextClusterCreateAndList(code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lostCreate = &lost{code: code, body: "bad gateway", thenDown: true, request: true}
+}
+
 // ClusterCalls lists every cluster request in order, as "METHOD path" with
 // "?query" when there is one. The path is the escaped path as sent.
 func (s *Server) ClusterCalls() []string {
@@ -482,6 +545,14 @@ func (s *Server) SlowCascadeDelete() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.slowDelete = true
+}
+
+// KeepFinalizer makes a delete without cascade keep an application that is being
+// deleted, as ArgoCD does when a PostDelete hook has its own finalizer on it.
+func (s *Server) KeepFinalizer() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keepFinalizer = true
 }
 
 // FinishDeletes removes every application that has a deletionTimestamp, as
@@ -624,7 +695,9 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c.Info = old.Info
-		s.clusters[c.Server] = c
+		if l := s.lostCreate; l == nil || !l.request {
+			s.clusters[c.Server] = c
+		}
 		if l := s.lostCreate; l != nil {
 			s.lostCreate = nil
 			if l.thenDown {
@@ -679,6 +752,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.running++
 	s.most = max(s.most, s.running)
 	delay := s.delay
+	gather := s.gather
+	if gather != nil && s.running >= gather.n {
+		gather.full()
+	}
 	held := false
 	for _, name := range []string{about(r), "*"} {
 		if method, ok := s.hang[name]; ok && (method == "" || method == r.Method) {
@@ -700,6 +777,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.running--
 		s.mu.Unlock()
 		return
+	}
+	if gather != nil {
+		<-gather.open
 	}
 	time.Sleep(delay)
 	defer func() { // runs after the unlock below
@@ -876,6 +956,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			cascade := r.URL.Query().Get("cascade") != "false"
 			s.deletes = append(s.deletes, Delete{Name: name, Cascade: cascade})
+			if !cascade && a.Metadata.DeletionTimestamp != nil {
+				// Like ArgoCD: a delete without cascade first takes the cascade
+				// finalizer away. Kubernetes then removes the application at
+				// once, so the delete that follows does not find it.
+				if s.keepFinalizer {
+					writeJSON(w, 200, map[string]any{})
+					return
+				}
+				delete(s.apps, name)
+				notFound(w, "application")
+				return
+			}
 			if s.slowDelete && cascade {
 				if a.Metadata.DeletionTimestamp == nil {
 					now := time.Now().UTC().Truncate(time.Second)

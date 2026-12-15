@@ -1,12 +1,17 @@
 package reconcile_test
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
@@ -58,5 +63,42 @@ func TestDeleteRecordsForgetsEachDeletedRecord(t *testing.T) {
 	}
 	if got := e.argo.Clusters(); len(got) != 1 || got[first].Config.BearerToken != "team" {
 		t.Errorf("%d records, want only the team's", len(got))
+	}
+}
+
+// The url of the ArgoCD changes while the offboard of an unfinished onboarding
+// deletes its records. The list, which the change emptied, does not come back: in
+// the new ArgoCD it would count as proof.
+func TestDeleteRecordsWhileURLChanges(t *testing.T) {
+	e := newEnv(t, config.Reconcile{})
+	const first, second = "https://10.0.0.10:6443", "https://10.0.0.11:6443"
+	storetest.Exec(t, e.store, `UPDATE clusters SET state = 'OFFBOARDING', unfinished = true, record_servers = $1`, []string{first, second})
+	e.argo.PutCluster(api.Cluster{Name: "c1", Server: first})
+	e.argo.PutCluster(api.Cluster{Name: "c1", Server: second})
+	target, err := url.Parse(e.argo.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			storetest.Exec(t, e.store, `UPDATE argocd_instances SET url = 'https://argocd.example.com'`)
+			if err := e.store.InTx(bg, func(tx *store.Tx) error { return tx.ForgetOnboardingRecords("a1") }); err != nil {
+				t.Error(err)
+			}
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(old.Close)
+	storetest.Exec(t, e.store, `UPDATE argocd_instances SET url = $1`, old.URL)
+	client := e.deps.NewArgoCD(adapter.ArgoCDInstance{Name: "a1", URL: old.URL, Token: "argo-token"})
+	if _, err := reconcile.New(e.deps).DeleteRecords(bg, client, "c1"); err == nil || !strings.Contains(err.Error(), "the url of ArgoCD instance a1 changed") {
+		t.Errorf("err = %v", err)
+	}
+	if cl, _ := e.store.GetCluster(bg, "c1"); len(cl.RecordServers) != 0 {
+		t.Errorf("record_servers = %v, want none", cl.RecordServers)
+	}
+	if n := len(e.argo.ClustersNamed("c1")); n != 1 {
+		t.Errorf("%d records in the old ArgoCD, want 1: the second delete was not sent", n)
 	}
 }

@@ -1,15 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
-import { useLocation, useNavigate, useParams } from 'react-router'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { api } from '@/api/client'
 import { ApiError } from '@/api/errors'
+import { POLL_MS, usePollInterval } from '@/api/polling'
 import type { components } from '@/api/schema'
 import { useMe } from '@/api/session'
 import { NativeSelect } from '@/components/native-select'
 import { PageHeader, type Crumb } from '@/components/page-header'
 import { PreviewPanel } from '@/components/preview-panel'
 import { Problem } from '@/components/problem'
-import { StatusBadge } from '@/components/status-badge'
+import { healthOf, StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -22,9 +23,19 @@ import {
   YamlBox,
 } from '@/components/values-form'
 import { clearDraft, loadDraft, saveDraft } from '@/lib/drafts'
+import {
+  changedPaths,
+  conflictsOf,
+  isCopy,
+  rebase,
+  type Conflict,
+  type Copy,
+} from '@/lib/instance-merge'
 import { can } from '@/lib/roles'
-import { schemaHints } from '@/lib/schema-validator'
+import { hasMissing, isMasked, schemaErrors, schemaHints } from '@/lib/schema-validator'
+import { AMBER, cn } from '@/lib/utils'
 import { applyValues, diffValues, isMap, mergeValues, same, type Values } from '@/lib/values-diff'
+import { isOlder, newestVersion, sortVersions } from '@/lib/versions'
 import { MutationError, RELOAD } from './cluster-actions'
 import Forbidden from './forbidden'
 
@@ -44,13 +55,21 @@ const MAX_PAGES = 20
 const NAME_WAIT_MS = 400
 
 const validName = (n: string) => n.length <= 63 && NAME_PATTERN.test(n)
+const versionOf = (v: AddonVersion) => v.version ?? ''
 const installable = (v: AddonVersion) => INSTALLABLE.has(v.status ?? 'available')
+
+// rvOf reads the rv from an ETag such as "5".
+const rvOf = (etag?: string) => Number((etag ?? '').replace(/^W\/|"/g, ''))
 
 const opHref = (id: string) => `/operations/${encodeURIComponent(id)}`
 
+// A Pin is a copy of the instance with its ETag.
+type Pin = { etag?: string; copy: Copy }
+
 // A draft keeps form state only, never a token (D16). etag is the rv of the
-// instance the edits were made on (not a secret), so a restored draft can
-// tell that the instance changed since.
+// instance the user saw last (not a secret), so a restored draft can tell that
+// the instance changed since. seen is that instance, and pin is the one that
+// diff was made on.
 type Draft = {
   addon: string
   version: string
@@ -58,6 +77,8 @@ type Draft = {
   diff: Values
   freeform: string
   etag?: string
+  seen?: Copy
+  pin?: Pin
 }
 
 function isDraft(v: unknown): v is Draft {
@@ -68,7 +89,9 @@ function isDraft(v: unknown): v is Draft {
     (v.name === null || typeof v.name === 'string') &&
     isMap(v.diff) &&
     typeof v.freeform === 'string' &&
-    (v.etag === undefined || typeof v.etag === 'string')
+    (v.etag === undefined || typeof v.etag === 'string') &&
+    (v.seen === undefined || isCopy(v.seen)) &&
+    (v.pin === undefined || (isMap(v.pin) && isCopy(v.pin.copy)))
   )
 }
 
@@ -142,15 +165,32 @@ function Existing({
   canWrite: boolean
   isAdmin: boolean
 }) {
-  const q = useQuery({
-    queryKey: ['instance', cluster, name],
-    queryFn: async () => {
-      const { data, response } = await api.GET('/v1/clusters/{c}/instances/{n}', {
-        params: { path: { c: cluster, n: name } },
-      })
-      return { instance: data ?? {}, etag: response.headers.get('ETag') ?? undefined }
-    },
-    staleTime: Infinity,
+  const qc = useQueryClient()
+  const interval = usePollInterval()
+  const [reloaded, setReloaded] = useState<string>()
+  const read = async () => {
+    const { data, response } = await api.GET('/v1/clusters/{c}/instances/{n}', {
+      params: { path: { c: cluster, n: name } },
+    })
+    return { instance: data ?? {}, etag: response.headers.get('ETag') ?? undefined }
+  }
+  // q is the copy that the editor works on, with its rv. It changes only when
+  // the user reloads it, so a save never overwrites a change the user did not
+  // see. Each visit reads it again.
+  const key = ['instance', cluster, name]
+  const q = useQuery({ queryKey: key, queryFn: read, staleTime: Infinity, gcTime: 0 })
+  // live follows the instance, for the state on the page and for the note that
+  // it changed. Nothing of it goes to the editor by itself.
+  const live = useQuery({
+    queryKey: [...key, 'live'],
+    queryFn: read,
+    enabled: q.data !== undefined,
+    initialData: q.data,
+    initialDataUpdatedAt: q.dataUpdatedAt,
+    staleTime: POLL_MS,
+    gcTime: 0,
+    refetchInterval: interval,
+    refetchIntervalInBackground: false,
   })
   if (q.error) {
     return (
@@ -169,7 +209,9 @@ function Existing({
     )
   }
   const { instance, etag } = q.data
-  const warnings = instance.warnings ?? []
+  const now = live.data?.instance ?? instance
+  const health = healthOf(now)
+  const warnings = now.warnings ?? []
   return (
     <>
       <PageHeader
@@ -177,8 +219,8 @@ function Existing({
         title={name}
         subtitle={
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <StatusBadge value={instance.state ?? ''} />
-            {instance.health && <StatusBadge value={instance.health} kind="health" />}
+            <StatusBadge value={now.state ?? ''} />
+            {health && <StatusBadge value={health} kind="health" />}
             <span>
               Addon <span className="font-mono">{instance.addon}</span>
             </span>
@@ -189,7 +231,8 @@ function Existing({
         }
       />
       <div className="mb-6 flex flex-col gap-2 empty:hidden">
-        {instance.last_error && <Problem error={new Error(instance.last_error)} />}
+        {live.error && <Problem error={live.error} onRetry={() => void live.refetch()} />}
+        {now.last_error && <Problem error={new Error(now.last_error)} />}
         {warnings.length > 0 && (
           <ul aria-label="Instance warnings" className="list-disc pl-5 text-sm">
             {warnings.map((w, i) => (
@@ -200,10 +243,17 @@ function Existing({
         {canWrite && !etag && <p role="alert">{RELOAD}</p>}
       </div>
       <Editor
+        key={instance.addon}
         cluster={cluster}
         instanceName={name}
         instance={instance}
         etag={etag}
+        live={live.data}
+        reloaded={reloaded}
+        onReload={() => {
+          setReloaded(live.data?.etag)
+          qc.setQueryData(key, live.data)
+        }}
         canWrite={canWrite}
         isAdmin={isAdmin}
       />
@@ -283,12 +333,13 @@ function VersionPicker({
 }
 
 // shownVersions hides the versions the server refuses, except the one in use.
+// The newest is first.
 function shownVersions(all: AddonVersion[], current?: string): AddonVersion[] {
   const out = all.filter((v) => installable(v) || v.version === current)
   if (current && !out.some((v) => v.version === current)) {
-    out.unshift({ version: current, status: 'missing' } as AddonVersion)
+    out.push({ version: current, status: 'missing' } as AddonVersion)
   }
-  return out
+  return sortVersions(out, versionOf)
 }
 
 // nullPaths lists the keys that values sends as null (removed), as a.b.c.
@@ -336,8 +387,81 @@ async function uninstalledEtag(cluster: string, name: string): Promise<string | 
   return row?.desired === false ? etag : undefined
 }
 
-function defaultVersion(versions: AddonVersion[]): AddonVersion | undefined {
-  return versions.find((v) => v.status === 'default') ?? versions[0]
+// startVersion is the version the page starts on. A new install gets the
+// default version, or else the newest one. An instance stays on its version
+// (current). When that one takes no changes, it moves only to the default
+// version: without a default, the user must pick.
+function startVersion(choices: AddonVersion[], current?: string): AddonVersion | undefined {
+  const preferred = choices.find((v) => v.status === 'default')
+  if (current === undefined) return preferred ?? newestVersion(choices, versionOf)
+  return choices.find((v) => v.version === current) ?? preferred
+}
+
+function copyOf(i?: Instance): Copy {
+  return {
+    values: i?.values ?? EMPTY,
+    version: i?.version ?? '',
+    namespace: i?.namespace ?? '',
+    desired: i?.desired !== false,
+  }
+}
+
+// News is what changed on the server between 2 copies of the instance.
+type News = { facts: string[]; paths: string[][] }
+
+function newsOf(before: Copy, after: Copy): News {
+  const facts: string[] = []
+  if (before.desired && !after.desired) facts.push('Somebody uninstalled this instance.')
+  if (!before.desired && after.desired) facts.push('Somebody installed this instance again.')
+  if (before.version !== after.version) {
+    facts.push(`Version: from ${before.version} to ${after.version}`)
+  }
+  if (before.namespace !== after.namespace) {
+    facts.push(`Namespace: from ${before.namespace} to ${after.namespace}`)
+  }
+  return { facts, paths: changedPaths(before.values, after.values) }
+}
+
+const SHOW_PATHS = 10
+const SHOW_CHARS = 200
+
+function NewsList({ news }: { news: News }) {
+  const more = news.paths.length - SHOW_PATHS
+  return (
+    <ul aria-label="Changes on the server" className="list-disc pl-5">
+      {news.facts.map((f) => (
+        <li key={f}>{f}</li>
+      ))}
+      {news.paths.slice(0, SHOW_PATHS).map((p) => (
+        <li key={JSON.stringify(p)} className="font-mono text-xs break-all">
+          {p.join('.')}
+        </li>
+      ))}
+      {more > 0 && <li>and {more} more</li>}
+    </ul>
+  )
+}
+
+function shortValue(v: unknown): string {
+  if (v === undefined || v === null) return 'not set'
+  const text = JSON.stringify(v)
+  return text.length > SHOW_CHARS ? `${text.slice(0, SHOW_CHARS)}…` : text
+}
+
+// ConflictList shows both values, but not the ones that the form masks.
+function ConflictList({ conflicts, schema }: { conflicts: Conflict[]; schema: unknown }) {
+  return (
+    <ul aria-label="Conflicts" className="list-disc pl-5 font-mono text-xs break-all">
+      {conflicts.map((c) => (
+        <li key={JSON.stringify(c.path)}>
+          {c.path.join('.')}:{' '}
+          {isMasked(schema, c.path)
+            ? 'the values are different'
+            : `yours is ${shortValue(c.mine)}, the other one is ${shortValue(c.theirs)}`}
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 function Editor({
@@ -345,6 +469,9 @@ function Editor({
   instanceName,
   instance,
   etag,
+  live,
+  reloaded,
+  onReload,
   canWrite,
   isAdmin,
 }: {
@@ -352,6 +479,12 @@ function Editor({
   instanceName?: string
   instance?: Instance
   etag?: string
+  // live is the instance on the server now. onReload gives the editor that
+  // instance: instance and etag change together.
+  live?: { instance: Instance; etag?: string }
+  // reloaded is the ETag that the last reload gave.
+  reloaded?: string
+  onReload?: () => void
   canWrite: boolean
   isAdmin: boolean
 }) {
@@ -360,7 +493,16 @@ function Editor({
   const { pathname } = useLocation()
   const existing = instance !== undefined
   const existingValues = instance?.values ?? EMPTY
+  const here: Pin = { etag, copy: copyOf(instance) }
   const valuesTitle = useId()
+  const notes = useId()
+  const heading = useRef<HTMLHeadingElement>(null)
+  const note = useRef<HTMLDivElement>(null)
+
+  // A link can name the addon of a new instance. A draft of another addon is older
+  // than the link, because pickAddon takes the name out of the address.
+  const [params, setParams] = useSearchParams()
+  const [linked] = useState(existing ? '' : (params.get('addon') ?? ''))
 
   // The draft is read once, when the page opens.
   const [draft] = useState<Draft | null>(() => {
@@ -368,9 +510,10 @@ function Editor({
     const d = loadDraft(pathname)
     if (!isDraft(d)) return null
     if (instance && d.addon !== instance.addon) return null
+    if (linked && d.addon !== linked) return null
     return d
   })
-  const [addonName, setAddonName] = useState(instance?.addon ?? draft?.addon ?? '')
+  const [addonName, setAddonName] = useState(instance?.addon ?? draft?.addon ?? linked)
   const [version, setVersion] = useState(draft?.version ?? instance?.version ?? '')
   const [name, setName] = useState<string | null>(draft?.name ?? null)
   // baseTyped is the typed name the base uses: the last valid one, after
@@ -391,10 +534,21 @@ function Editor({
   const [formGen, setFormGen] = useState(0)
   const [broken, setBroken] = useState(-1)
   const [fallbackText, setFallbackText] = useState<string | null>(null)
-  // seenEtag is the rv the edits were made on. A restored draft brings its
-  // own. When it differs from the instance's rv now, the user must look at
-  // the notice before we send the new rv.
-  const [seenEtag, setSeenEtag] = useState(draft?.etag ?? etag)
+  // seen is the instance that the user knows. A restored draft brings its own;
+  // an old draft has no copy of it. When its rv differs from the instance's rv
+  // now, the user must look at the notice before we send the new rv.
+  const [seen, setSeen] = useState<{ etag?: string; copy?: Copy }>(() =>
+    draft?.etag ? { etag: draft.etag, copy: draft.seen } : here,
+  )
+  // pin is the instance that the form was filled with.
+  const [pin, setPin] = useState<Pin>(() => (draft?.seen && draft.pin ? draft.pin : here))
+  // merged is what the last reload changed under the edits, with no conflict.
+  const [merged, setMerged] = useState<News | null>(null)
+  // keepText is true when a reload came while the YAML box had text. From then
+  // on, nothing but the user changes that text.
+  const [keepText, setKeepText] = useState(false)
+  // valid is the last request that a normal preview accepted.
+  const [valid, setValid] = useState<{ name: string; body: InstancePut } | null>(null)
 
   const addons = useQuery({
     queryKey: ['install-addons'],
@@ -433,12 +587,12 @@ function Editor({
     [versionsQ.data, instance?.version],
   )
   const choices = useMemo(() => versions.filter(installable), [versions])
-  // current is the version the instance runs now. If the server refuses it,
-  // the editor starts on the default version instead.
+  // current is the version the instance runs now.
   const current = versions.find((v) => v.version === instance?.version)
   const stuck = current !== undefined && !installable(current)
   const chosen = canWrite
-    ? (choices.find((v) => v.version === version) ?? defaultVersion(choices))
+    ? (choices.find((v) => v.version === version) ??
+      startVersion(choices, existing ? (instance.version ?? '') : undefined))
     : current
   const chosenVersion = chosen?.version ?? ''
   // shownVersion gives the schema for the values on the page.
@@ -457,24 +611,75 @@ function Editor({
   }, [name, baseTyped])
   const baseName = instanceName ?? baseTyped ?? addonName
 
-  // The base is what the catalog gives this cluster: a preview with no values (D10).
+  // The base is what the catalog gives this cluster: a preview with no values
+  // (D10). When the schema wants a value that only the user can give, the base
+  // comes with the reason (invalid), and the form opens on it.
   const baseQ = useQuery({
     queryKey: ['instance-base', cluster, baseName, addonName, chosenVersion, namespace],
     enabled: canWrite && addon !== undefined && chosenVersion !== '',
     staleTime: Infinity,
     queryFn: async () => {
       const { data } = await api.POST('/v1/clusters/{c}/instances/{n}:preview', {
-        params: { path: { c: cluster, n: baseName } },
+        params: { path: { c: cluster, n: baseName }, query: { allow_invalid: true } },
         body: { addon: addonName, version: chosenVersion, namespace, values: {} },
       })
-      return (data?.values ?? {}) as Values
+      return { values: (data?.values ?? {}) as Values, invalid: data?.values_error ?? '' }
     },
   })
 
-  // A new base (the first one, or another version's) rebuilds the form and
-  // keeps the user's edits and the pinned instance values on top of it.
-  const base = baseQ.data
-  if (base && base !== formBase) {
+  // withFree lays the free-form values on top, as a write does.
+  const showFreeform = canWrite && (addon?.allow_freeform_values === true || isAdmin)
+  const free = useMemo(() => parseYamlMap(freeform), [freeform])
+  const withFree = (v: Values) => (showFreeform && free.value ? mergeValues(v, free.value) : v)
+  const pickedVersion = (from: string, to: string) =>
+    from !== to && version !== '' && version !== from && version !== to
+
+  // A reload gave another copy of the instance (so does a draft that was made on
+  // an older one). Lay what the user changed on top of it. The text in the YAML
+  // box stays as it is. When the edits would overwrite a change of somebody else,
+  // seen stays old, and the user must choose first.
+  const base = baseQ.data?.values
+  if (etag !== pin.etag) {
+    const { values } = here.copy
+    const typed = fallbackText !== null
+    const sent = formData && formBase ? diffValues(formBase, formData, pin.copy.values) : pending
+    const next = typed ? sent : rebase(pin.copy.values, values, sent)
+    setPin(here)
+    const moved = version === pin.copy.version && version !== here.copy.version
+    if (moved) setVersion(here.copy.version)
+    if (typed) setKeepText(true)
+    else if (formData && formBase && !moved) {
+      setFormData(applyValues(formBase, next))
+      setFormGen((g) => g + 1)
+    } else {
+      // The edits wait for the base of the version. On the old base, a typed value
+      // that is the old default would look like no edit and get lost.
+      setPending(next)
+      setFormData(null)
+      setFormBase(null)
+    }
+
+    const news = seen.copy && newsOf(seen.copy, here.copy)
+    const changes = news ? news.facts.length + news.paths.length : 1
+    // The defaults of another version are not known yet, so then every value
+    // that both changed counts.
+    const defaults = seen.copy?.version === here.copy.version ? (formBase ?? EMPTY) : EMPTY
+    const ask =
+      !seen.copy ||
+      (seen.copy.desired && !here.copy.desired) ||
+      (changes > 0 && (typed || free.error !== '')) ||
+      pickedVersion(seen.copy.version, here.copy.version) ||
+      // The box has text only when the user may use it. The addon of a restored
+      // draft is not read yet, so showFreeform does not count here.
+      conflictsOf(defaults, values, mergeValues(next, free.value ?? EMPTY), news?.paths ?? [])
+        .length > 0
+    setMerged(canWrite && ask ? null : (news ?? null))
+    if (!canWrite || !ask) setSeen(here)
+    // A new base (the first one, or another version's) rebuilds the form and
+    // keeps the user's edits and the pinned instance values on top of it.
+  } else if (base && base !== formBase && keepText && fallbackText !== null) {
+    setFormBase(base)
+  } else if (base && base !== formBase) {
     const carry = formData && formBase ? diffValues(formBase, formData, existingValues) : pending
     setFormBase(base)
     setFormData(applyValues(base, carry))
@@ -490,10 +695,10 @@ function Editor({
   const shown = editing ? formData : readOnly ? existingValues : null
   const usable = hasSchema(schema)
   const problem = useMemo(() => (hasSchema(schema) ? formProblem(schema) : ''), [schema])
-  const fallback = !usable || problem !== '' || broken === formGen
+  const noForm = !usable || problem !== '' || broken === formGen
+  const textKept = keepText && fallbackText !== null
+  const fallback = noForm || textKept
 
-  const showFreeform = canWrite && (addon?.allow_freeform_values === true || isAdmin)
-  const free = useMemo(() => parseYamlMap(freeform), [freeform])
   const fallbackError = useMemo(() => {
     if (fallbackText === null) return ''
     // An empty box would remove every value and every pin. Make it a choice.
@@ -514,11 +719,24 @@ function Editor({
   const removed = useMemo(() => (body?.values ? nullPaths(body.values) : []), [body])
 
   // Schema errors are hints (D11). They check the final values.
-  const hints = useMemo(() => {
-    if (!usable || !shown) return []
-    const all = showFreeform && free.value ? applyValues(shown, free.value) : shown
-    return schemaHints(schema as object, all)
-  }, [usable, schema, shown, showFreeform, free.value])
+  const final = useMemo(
+    () => (shown && showFreeform && free.value ? applyValues(shown, free.value) : shown),
+    [shown, showFreeform, free.value],
+  )
+  const hints = useMemo(
+    () => (usable && final ? schemaHints(schema as object, final) : []),
+    [usable, schema, final],
+  )
+  const missing = useMemo(
+    () => usable && final !== null && hasMissing(schema as object, final),
+    [usable, schema, final],
+  )
+  // The base does not match the schema: mark the fields that need a value.
+  const invalid = baseQ.data?.invalid ?? ''
+  const fieldErrors = useMemo(
+    () => (invalid && usable && final ? schemaErrors(schema as object, final) : undefined),
+    [invalid, usable, schema, final],
+  )
 
   // Save the draft after each change, but not before the user changed something.
   useEffect(() => {
@@ -529,10 +747,28 @@ function Editor({
       name,
       diff: diff ?? pending,
       freeform,
-      etag: seenEtag,
+      ...(existing && { etag: seen.etag, seen: seen.copy, pin }),
     }
     saveDraft(pathname, d)
-  }, [dirty, pathname, addonName, chosenVersion, name, diff, pending, freeform, seenEtag])
+  }, [
+    dirty,
+    pathname,
+    addonName,
+    chosenVersion,
+    name,
+    diff,
+    pending,
+    freeform,
+    existing,
+    seen,
+    pin,
+  ])
+
+  // The Reload button goes away with its note, so move the focus to what the
+  // reload did.
+  useEffect(() => {
+    if (reloaded !== undefined && reloaded === pin.etag) (note.current ?? heading.current)?.focus()
+  }, [pin, reloaded])
 
   const preview = useMutation({
     mutationFn: async (b: InstancePut) => {
@@ -540,8 +776,9 @@ function Editor({
         params: { path: { c: cluster, n: target } },
         body: b,
       })
-      return { preview: (data ?? {}) as Preview, sent: b }
+      return { preview: (data ?? {}) as Preview, sent: b, name: target }
     },
+    onSuccess: ({ sent, name }) => setValid({ name, body: sent }),
   })
 
   const put = useMutation({
@@ -574,6 +811,12 @@ function Editor({
       setNothing(true)
       await qc.invalidateQueries({ queryKey: key })
     },
+    onError: (err) => {
+      // The instance changed. Read it now, so the note with Reload shows at once.
+      if (existing && err instanceof ApiError && err.status === 412) {
+        void qc.invalidateQueries({ queryKey: ['instance', cluster, target, 'live'] })
+      }
+    },
   })
 
   function edited() {
@@ -582,12 +825,14 @@ function Editor({
   }
 
   function pickAddon(a: string) {
+    if (params.has('addon')) setParams({}, { replace: true })
     setAddonName(a)
     setVersion('')
     setFormData(null)
     setFormBase(null)
     setPending(EMPTY)
     setFallbackText(null)
+    setKeepText(false)
     preview.reset()
     edited()
   }
@@ -617,9 +862,18 @@ function Editor({
     setFormBase(null)
     setPending(existingValues)
     setFallbackText(null)
-    setSeenEtag(etag)
+    setKeepText(false)
+    setMerged(null)
+    setSeen(here)
     preview.reset()
     put.reset()
+    heading.current?.focus()
+  }
+
+  // keepChanges is the user's yes to what the notice says.
+  function keepChanges() {
+    setSeen(here)
+    heading.current?.focus()
   }
 
   if (!existing && addons.error) {
@@ -631,7 +885,19 @@ function Editor({
   const nameBad = nameShown !== '' && !validName(nameShown)
   const busy = put.isPending || preview.isPending
   // The instance changed after the edits began (a draft made on an older rv).
-  const changed = existing && etag !== undefined && seenEtag !== etag
+  const changed = existing && canWrite && etag !== undefined && seen.etag !== etag
+  const news = changed && seen.copy ? newsOf(seen.copy, here.copy) : null
+  const sends = body?.values ?? withFree(pending)
+  const conflicts =
+    news && fallbackError === ''
+      ? conflictsOf(formBase ?? EMPTY, existingValues, sends, news.paths)
+      : []
+  const versionConflict =
+    changed && seen.copy && pickedVersion(seen.copy.version, here.copy.version)
+  // The instance on the server is newer than the copy in the editor. It is no
+  // news when the user's own save did it: put.data is the new Operation.
+  const outdated = existing && rvOf(live?.etag) > rvOf(etag) && !put.isPending && !put.data
+  const otherAddon = outdated && live?.instance.addon !== instance.addon
   const blocked =
     body === null ||
     baseQ.isPending ||
@@ -641,9 +907,49 @@ function Editor({
     target === '' ||
     (existing && !etag) ||
     changed ||
+    outdated ||
     busy
   const last = preview.data
   const stale = last !== undefined && body !== null && !same(last.sent, body)
+  // With a base that the schema refuses, a write waits for a valid preview.
+  const needsPreview = invalid !== '' && !(valid && valid.name === target && same(valid.body, body))
+
+  // The button and the note name a move to another version.
+  const from = instance?.version ?? ''
+  const moves = existing && chosenVersion !== '' && chosenVersion !== from
+  const older = moves && isOlder(chosenVersion, from)
+  const uninstalled = instance?.desired === false
+  const verb = !existing
+    ? 'Install'
+    : uninstalled
+      ? 'Install again'
+      : older
+        ? 'Downgrade'
+        : 'Update'
+  const action = !moves
+    ? verb
+    : uninstalled
+      ? `Install ${chosenVersion} again`
+      : `${verb} to ${chosenVersion}`
+  // Preview is off for these 2 reasons, and the write button for one more.
+  const whyPreview = [outdated && `${notes}-outdated`, changed && `${notes}-changed`]
+    .filter(Boolean)
+    .join(' ')
+  const why = [needsPreview && `${notes}-preview`, whyPreview].filter(Boolean).join(' ')
+  // With no version to change, the form shows the instance, and the edits wait.
+  const waiting = canWrite && readOnly && !chosen && !same(pending, existingValues)
+  const versionNote = [
+    stuck && `Version ${from} takes no changes.`,
+    choices.length === 0
+      ? 'No version of this addon takes changes now.'
+      : moves
+        ? uninstalled
+          ? `The instance had ${from}. This installs ${chosenVersion}${older ? ', an older version' : ''}.`
+          : `${verb} moves the instance from ${from} to ${chosenVersion}${older ? ', an older version' : ''}.`
+        : stuck && 'Pick a version to change values.',
+  ]
+    .filter(Boolean)
+    .join(' ')
 
   return (
     <div className="flex flex-col gap-6">
@@ -717,15 +1023,9 @@ function Editor({
                 </dd>
               </dl>
             ))}
-          {canWrite && versionsQ.data && (stuck || choices.length === 0) && (
-            <p
-              role="status"
-              className="self-start rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-600/25 ring-inset dark:bg-amber-500/10 dark:text-amber-200"
-            >
-              {stuck && instance?.version ? `Version ${instance.version} takes no changes. ` : ''}
-              {choices.length > 0
-                ? 'Pick a version to change values.'
-                : 'No version of this addon takes changes now.'}
+          {canWrite && versionsQ.data && versionNote && (
+            <p role="status" className={cn(AMBER, 'self-start px-3 py-2')}>
+              {versionNote}
             </p>
           )}
         </div>
@@ -733,21 +1033,45 @@ function Editor({
 
       {shownVersion && (
         <section aria-labelledby={valuesTitle} className="flex flex-col gap-4">
-          <h2 id={valuesTitle} className="text-lg font-semibold">
+          <h2
+            id={valuesTitle}
+            ref={heading}
+            tabIndex={-1}
+            className="text-lg font-semibold outline-none"
+          >
             Values
           </h2>
           {canWrite && baseQ.error && (
             <Problem error={baseQ.error} onRetry={() => void baseQ.refetch()} />
+          )}
+          {waiting && (
+            <p role="status" className={cn(AMBER, 'self-start px-3 py-2')}>
+              These are the values of the instance. What you typed is kept, and it comes back when{' '}
+              {choices.length > 0 ? 'you pick a version' : 'a version takes changes'}.
+            </p>
           )}
           {shown === null && !baseQ.error && <Skeleton aria-busy="true" className="h-32" />}
           {shown !== null &&
             (fallback ? (
               <>
                 <p className="text-muted-foreground text-sm">
-                  {usable
-                    ? 'This schema cannot be shown as a form.'
-                    : 'This version has no values schema.'}
+                  {!noForm
+                    ? 'This version has a form. Discard the draft to use it.'
+                    : usable
+                      ? 'This schema cannot be shown as a form.'
+                      : 'This version has no values schema.'}
                 </p>
+                {textKept && !changed && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="self-start"
+                    onClick={discardDraft}
+                  >
+                    Discard draft
+                  </Button>
+                )}
                 <YamlBox
                   label="Values (YAML)"
                   value={fallbackText ?? toYaml(shown)}
@@ -761,6 +1085,7 @@ function Editor({
                 key={formGen}
                 schema={schema as object}
                 value={shown}
+                errors={fieldErrors}
                 onChange={changeValues}
                 onBroken={() => setBroken(formGen)}
                 disabled={!editing}
@@ -796,20 +1121,110 @@ function Editor({
             />
           )}
 
+          {canWrite && needsPreview && (
+            <div
+              id={`${notes}-preview`}
+              role="status"
+              className={cn(AMBER, 'flex flex-col gap-1 p-3')}
+            >
+              <p>
+                {missing
+                  ? 'Some values are missing. Fill them in, then press Preview.'
+                  : hints.length > 0
+                    ? 'Some values do not match the schema. Correct them, then press Preview.'
+                    : 'This version needs values from you, so press Preview first.'}{' '}
+                {verb} works after a valid preview.
+              </p>
+              {hints.length > 0 && (
+                <p>The server checked the values of the catalog, before yours: {invalid}</p>
+              )}
+            </div>
+          )}
           {preview.error && <MutationError error={preview.error} />}
           {put.error && <MutationError error={put.error} />}
           {nothing && <p role="status">Nothing changed.</p>}
+          {outdated && (
+            <div
+              id={`${notes}-outdated`}
+              role="status"
+              className={cn(AMBER, 'flex flex-col items-start gap-2 p-3')}
+            >
+              <p>
+                The instance changed after you opened this page. Reload it to get its values and
+                version.
+                {canWrite &&
+                  (otherAddon
+                    ? ` It has the addon ${live?.instance.addon} now, so Reload throws away what you typed.`
+                    : ' What you typed stays.')}
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setNothing(false)
+                  preview.reset()
+                  put.reset()
+                  void versionsQ.refetch()
+                  onReload?.()
+                }}
+              >
+                Reload
+              </Button>
+            </div>
+          )}
+          {merged && !changed && (
+            <div
+              ref={note}
+              role="status"
+              tabIndex={-1}
+              className={cn(AMBER, 'flex flex-col gap-1 p-3 outline-none')}
+            >
+              <p>
+                The page shows the instance as it is now.
+                {merged.facts.length + merged.paths.length > 0 && ' This changed on the server:'}
+              </p>
+              <NewsList news={merged} />
+            </div>
+          )}
           {changed && (
             <div
+              id={`${notes}-changed`}
+              ref={note}
               role="alert"
-              className="flex flex-col gap-2 rounded-md bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-600/25 ring-inset dark:bg-amber-500/10 dark:text-amber-200"
+              tabIndex={-1}
+              className={cn(AMBER, 'flex flex-col gap-2 p-3 outline-none')}
             >
               <p>
                 This instance changed since you started editing. Check your changes, or discard the
                 draft.
               </p>
+              {news && news.facts.length + news.paths.length > 0 && (
+                <>
+                  <p>This changed on the server:</p>
+                  <NewsList news={news} />
+                </>
+              )}
+              {versionConflict && (
+                <p>
+                  You picked version {version}, and the instance has {here.copy.version} now.
+                </p>
+              )}
+              {fallbackError !== '' && <p>The page compares your text when its YAML is correct.</p>}
+              {conflicts.length > 0 && (
+                <>
+                  <p>Your values are different. Keep my changes overwrites the other ones:</p>
+                  <ConflictList conflicts={conflicts} schema={schema} />
+                </>
+              )}
+              {textKept && (
+                <p>
+                  The text in the box did not change. {verb} sends the values in it
+                  {chosenVersion && ` for version ${chosenVersion}`}.
+                </p>
+              )}
               <div className="flex gap-2">
-                <Button type="button" size="sm" variant="outline" onClick={() => setSeenEtag(etag)}>
+                <Button type="button" size="sm" variant="outline" onClick={keepChanges}>
                   Keep my changes
                 </Button>
                 <Button type="button" size="sm" variant="outline" onClick={discardDraft}>
@@ -819,10 +1234,7 @@ function Editor({
             </div>
           )}
           {canWrite && removed.length > 0 && (
-            <p
-              role="status"
-              className="self-start rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-600/25 ring-inset dark:bg-amber-500/10 dark:text-amber-200"
-            >
+            <p role="status" className={cn(AMBER, 'self-start px-3 py-2')}>
               {removalText(removed)}
             </p>
           )}
@@ -833,6 +1245,7 @@ function Editor({
                 type="button"
                 variant="outline"
                 disabled={blocked}
+                aria-describedby={whyPreview || undefined}
                 onClick={() => {
                   if (!body) return
                   put.reset()
@@ -843,14 +1256,15 @@ function Editor({
               </Button>
               <Button
                 type="button"
-                disabled={blocked}
+                disabled={blocked || needsPreview}
+                aria-describedby={why || undefined}
                 onClick={() => {
                   if (!body) return
                   preview.reset()
                   put.mutate(body)
                 }}
               >
-                {existing ? 'Update' : 'Install'}
+                {action}
               </Button>
               {busy && (
                 <span role="status" className="text-muted-foreground self-center text-sm">

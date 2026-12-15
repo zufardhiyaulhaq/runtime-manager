@@ -66,6 +66,19 @@ func TestParseGood(t *testing.T) {
 	}
 }
 
+// default_values: {} is the same as no default_values: the schema can want a key
+// that only the user can give.
+func TestParseEmptyDefaults(t *testing.T) {
+	for _, line := range []string{"", "default_values: {}\n"} {
+		files := goodWeb()
+		files["addons/web/versions/2.0.0.yaml"] = "artifact: {repo_url: \"https://charts.example.com\", chart: web, target_revision: 2.0.0}\n" +
+			"status: blocked\nvalues_schema: {type: object, required: [region]}\n" + line
+		if _, errs := catalog.Parse(snapshot("r1", files)); len(errs) != 0 {
+			t.Errorf("%q: %v", line, errs)
+		}
+	}
+}
+
 // A YAML date stays the string it was written as, like a JSON body.
 func TestParseKeepsDateStrings(t *testing.T) {
 	files := map[string]string{
