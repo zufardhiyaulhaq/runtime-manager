@@ -18,15 +18,18 @@ package http
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	nethttp "net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -78,8 +81,12 @@ func New(o Options) (*Source, error) {
 	if u.User != nil {
 		return fail("url must not hold a user or password; give the token with token_env")
 	}
-	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	// The parsed URL does not show a "#" with nothing after it.
+	if u.RawQuery != "" || u.ForceQuery || strings.Contains(o.URL, "#") {
 		return fail("url must not hold a query or a fragment")
+	}
+	if strings.ContainsFunc(o.Token, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return fail("the token holds a control character, such as a newline at its end")
 	}
 	o.URL = strings.TrimRight(o.URL, "/")
 	if o.Client == nil {
@@ -216,6 +223,11 @@ func addonFiles(a item) ([]adapter.CatalogFile, error) {
 		if err != nil {
 			return nil, err
 		}
+		if raw == nil {
+			// Not "none": the sync removes what is not in the list, and a
+			// service whose query failed may send null.
+			return nil, fmt.Errorf("has no %q list; an empty list means none", part.field)
+		}
 		delete(a.fields, part.field)
 		items, err := named(part.what, part.key, raw)
 		if err != nil {
@@ -281,7 +293,7 @@ func text(o object, key string) (string, error) {
 	return *s, nil
 }
 
-// list reads an optional list. It is nil when it is not there or null.
+// list reads a list. It is nil when it is not there or null.
 func list(o object, key string) ([]json.RawMessage, error) {
 	raw, ok := o[key]
 	if !ok {
@@ -301,17 +313,15 @@ func list(o object, key string) ([]json.RawMessage, error) {
 // same.
 func fileData(fields object) []byte {
 	raw, _ := json.Marshal(fields) // each field is JSON that was read already
-	// YAML reads a number that does not fit a 64-bit float as a string. With
-	// this one field in place of the file, the core refuses the file. So only
-	// this addon is broken, and its error says why.
-	var floats map[string]any
-	if json.Unmarshal(raw, &floats) != nil {
-		return []byte(`{"a number does not fit a 64-bit float":null}`)
-	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber() // keeps the digits
 	var v map[string]any
 	_ = dec.Decode(&v)
+	if why := unusable(v); why != "" {
+		// With this one field in place of the file, the core refuses the
+		// file. So only this addon is broken, and its error says why.
+		return []byte(`{"` + why + `":null}`)
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -326,4 +336,35 @@ func fileData(fields object) []byte {
 		}
 	}
 	return out
+}
+
+// unusable says why the core cannot take a JSON value that is correct, or
+// gives "". YAML reads a number that does not fit a 64-bit float as a string.
+// The database cannot store a NUL character, and an error of the core that
+// quotes one could not be stored with the status of the sync.
+func unusable(v any) string {
+	switch v := v.(type) {
+	case string:
+		if strings.Contains(v, "\x00") {
+			return "a NUL character is in a key or a value"
+		}
+	case json.Number:
+		if _, err := v.Float64(); err != nil {
+			return "a number does not fit a 64-bit float"
+		}
+	case []any:
+		for _, e := range v {
+			if why := unusable(e); why != "" {
+				return why
+			}
+		}
+	case map[string]any:
+		// In a fixed order: a new reason at each fetch would write an event.
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			if why := cmp.Or(unusable(k), unusable(v[k])); why != "" {
+				return why
+			}
+		}
+	}
+	return ""
 }

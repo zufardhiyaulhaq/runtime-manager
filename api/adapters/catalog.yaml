@@ -47,12 +47,19 @@ info:
     - `revision` is missing, empty or not a string.
     - `revision` is new and `addons` is missing or empty. So a broken service
       cannot remove your whole catalog.
+    - An addon has no `versions` or no `overlays`, or one of them is `null`.
+      Send `[]` when there are none.
     - `addons`, `versions` or `overlays` is not a list of objects.
     - 2 addons have the same name, or 2 versions or 2 overlays of one addon
       have the same name.
     - An addon or an overlay has no `name`, or a version has no `version`.
     - One of these names is empty, holds a `/`, or is `.` or `..`.
     - One of these names or the revision holds a NUL character.
+
+    An empty list removes. With `versions: []`, all versions of the addon get
+    the status `missing`. With `overlays: []`, all its overlays are deleted.
+    When your service cannot read them, do not send an empty list: answer with
+    an error status, such as `500`.
 
     An addon that is wrong. Any other mistake breaks only its own addon. That
     addon keeps its last good state, and the status of the source shows its
@@ -63,8 +70,8 @@ info:
       runtime-manager does not ignore it, because it could be a value that you
       meant to set.
     - A field with a wrong type, or a rule of a schema below that is broken.
-    - A number that does not fit a 64-bit float, or a key with more than 1000
-      characters.
+    - A number that does not fit a 64-bit float, a NUL character, or a key with
+      more than 1000 characters.
 
     An addon that the API or another catalog source owns is skipped, and the
     status of the source says so.
@@ -171,6 +178,8 @@ paths:
                             values: {replicas: 3}
                       - name: cert-manager
                         target_namespace: cert-manager
+                        versions: []
+                        overlays: []
                 unchanged:
                   summary: The answer to since=r42 when nothing changed
                   value: {revision: r42}
@@ -195,7 +204,7 @@ components:
     CatalogAddon:
       type: object
       additionalProperties: false
-      required: [name, target_namespace]
+      required: [name, target_namespace, versions, overlays]
       description: |
         One addon. It holds the fields of `POST /v1/addons`, plus `versions`
         and `overlays`.
@@ -221,13 +230,18 @@ components:
         install_selector: {type: [string, 'null']}
         uninstall_policy: {type: [string, 'null'], enum: [cascade, orphan, '', null]}
         versions:
-          type: [array, 'null']
+          type: array
           items: {$ref: '#/components/schemas/CatalogVersion'}
-          description: The versions of the addon. Each `version` is used once. At most one has the status `default`.
+          description: |
+            Every version of the addon. Each `version` is used once. At most one
+            has the status `default`. An empty list makes all its versions
+            `missing`.
         overlays:
-          type: [array, 'null']
+          type: array
           items: {$ref: '#/components/schemas/CatalogOverlay'}
-          description: The overlays of the addon. Each `name` is used once.
+          description: |
+            Every overlay of the addon. Each `name` is used once. An empty list
+            deletes all its overlays.
     CatalogVersion:
       type: object
       additionalProperties: false

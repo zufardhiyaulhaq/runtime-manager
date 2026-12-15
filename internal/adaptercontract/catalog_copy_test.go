@@ -109,6 +109,8 @@ func optionalNull(props map[string]any, required []any) {
 //   - an optional field can be null, but not values_schema (optionalNull)
 //   - a version has no status "missing": only runtime-manager sets it
 //   - status and uninstall_policy can be "": it means the default
+//   - an addon also has the lists versions and overlays. Both are required and
+//     cannot be null: no list must not look like an empty list, which removes
 func TestCatalogSchemasMatchAPI(t *testing.T) {
 	api, cat := readSchemas(t, apispec.OpenAPI), readSchemas(t, adapterspec.Files["catalog"])
 	for _, c := range []struct {
@@ -138,8 +140,8 @@ func TestCatalogSchemasMatchAPI(t *testing.T) {
 			}
 			gotProps, _ := got["properties"].(map[string]any)
 			for _, name := range c.own {
-				if gotProps[name] == nil {
-					t.Errorf("no property %q", name)
+				if p, ok := gotProps[name].(map[string]any); !ok || p["type"] != "array" {
+					t.Errorf("%s is not there, or its type is not only array", name)
 				}
 				delete(gotProps, name)
 			}
@@ -151,6 +153,9 @@ func TestCatalogSchemasMatchAPI(t *testing.T) {
 			}
 			c.change(want)
 			optionalNull(want, required)
+			for _, name := range c.own {
+				required = append(required, name)
+			}
 
 			if g, w := slices.Sorted(maps.Keys(gotProps)), slices.Sorted(maps.Keys(want)); !slices.Equal(g, w) {
 				t.Errorf("properties = %v, want %v", g, w)

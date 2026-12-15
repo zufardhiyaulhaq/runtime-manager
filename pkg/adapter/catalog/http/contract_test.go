@@ -92,7 +92,7 @@ func TestContractEmptyFields(t *testing.T) {
 		in, fields string
 		ok         bool
 	}{
-		{addon, `"category":null,"type":null,"depends_on":null,"allow_freeform_values":null,"install_selector":null,"uninstall_policy":null,"versions":null,"overlays":null`, true},
+		{addon, `"category":null,"type":null,"depends_on":null,"allow_freeform_values":null,"install_selector":null,"uninstall_policy":null`, true},
 		{addon, `"category":"","type":"","depends_on":[],"install_selector":"","uninstall_policy":"","versions":[],"overlays":[]`, true},
 		{version, `"default_values":null,"k8s_min":null,"k8s_max":null,"argocd":null,"requires_secrets":null,"status":null`, true},
 		{version, `"default_values":{},"values_schema":{},"k8s_min":"","k8s_max":"","argocd":{},"requires_secrets":[],"status":""`, true},
@@ -100,6 +100,8 @@ func TestContractEmptyFields(t *testing.T) {
 		{overlay, `"selector":null,"priority":null,"values":null`, true},
 		{overlay, `"selector":"","priority":0,"values":{}`, true},
 
+		{addon, `"versions":null`, false},
+		{addon, `"overlays":null`, false},
 		{version, `"values_schema":null`, false},
 		{version, `"status":"missing"`, false},
 		{version, `"artifact":null`, false},

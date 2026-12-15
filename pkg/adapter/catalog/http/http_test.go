@@ -27,8 +27,15 @@ const example = `{"revision": "r42",
                   "default_values": {"replicas": 2}}],
     "overlays": [{"name": "prod", "selector": "env=prod", "priority": 10, "values": {"replicas": 3}}]}]}`
 
-// answer is an answer with revision r1 and one addon for each body.
+// answer is an answer with revision r1 and one addon for each body. An addon
+// with no versions or overlays gets an empty list: the last value of a key
+// wins, so the empty lists go first.
 func answer(addons ...string) []byte {
+	for i, a := range addons {
+		if rest, ok := strings.CutPrefix(a, "{"); ok {
+			addons[i] = `{"versions":[],"overlays":[],` + rest
+		}
+	}
 	return []byte(`{"revision":"r1","addons":[` + strings.Join(addons, ",") + `]}`)
 }
 
@@ -157,6 +164,10 @@ func TestToSnapshotWholeAnswerErrors(t *testing.T) {
 		want       []string
 	}
 	tests := []test{
+		{"no versions", `{"revision":"r1","addons":[{"name":"a","category":"s3cr3t","overlays":[]}]}`, []string{`addon "a"`, `no "versions" list`}},
+		{"null versions", `{"revision":"r1","addons":[{"name":"a","category":"s3cr3t","versions":null,"overlays":[]}]}`, []string{`addon "a"`, `no "versions" list`}},
+		{"no overlays", `{"revision":"r1","addons":[{"name":"a","category":"s3cr3t","versions":[]}]}`, []string{`addon "a"`, `no "overlays" list`}},
+		{"null overlays", `{"revision":"r1","addons":[{"name":"a","category":"s3cr3t","versions":[],"overlays":null}]}`, []string{`addon "a"`, `no "overlays" list`}},
 		{"not JSON", `<html>s3cr3t</html>`, []string{"JSON"}},
 		{"empty body", ``, []string{"JSON"}},
 		{"text after the JSON", example + `{}`, []string{"JSON"}},
@@ -242,9 +253,10 @@ func TestToSnapshotUnchanged(t *testing.T) {
 // The core reads each file as YAML. A value must mean the same there as in the
 // JSON of the service, however the service escapes it.
 func TestToSnapshotValuesSurviveYAML(t *testing.T) {
-	// Every character that JSON can hold, each between 2 letters and spaces.
+	// Every character but NUL, which breaks the addon, each between 2 letters
+	// and spaces.
 	var all strings.Builder
-	for r := rune(0); r <= 0xffff; r++ {
+	for r := rune(1); r <= 0xffff; r++ {
 		if r < 0xd800 || r > 0xdfff {
 			all.WriteString("a " + string(r) + " b")
 		}
@@ -316,6 +328,57 @@ func TestToSnapshotNumberTooBig(t *testing.T) {
 	}
 }
 
+// PostgreSQL cannot store a NUL character. A NUL in the data of an addon, or in
+// the error of the core that quotes it, would stop the whole sync. So it breaks
+// only its addon, and the error has no NUL.
+func TestToSnapshotNULBreaksOnlyThatAddon(t *testing.T) {
+	version := func(fields string) string {
+		return `{"name":"bad","target_namespace":"x","versions":[{"version":"1","artifact":{"repo_url":"u","chart":"c","target_revision":"1"},` + fields + `}]}`
+	}
+	for name, bad := range map[string]string{
+		"addon field":         `{"name":"bad","target_namespace":"x","category":"a\u0000b"}`,
+		"unknown field":       `{"name":"bad","target_namespace":"x","a\u0000b":1}`,
+		"in a list":           `{"name":"bad","target_namespace":"x","depends_on":["a\u0000b"]}`,
+		"default value":       version(`"default_values":{"a":[{"b":"a\u0000b"}]}`),
+		"key of a value":      version(`"default_values":{"a":[{"a\u0000b":1}]}`),
+		"key of a schema":     version(`"values_schema":{"properties":{"a\u0000b":{"type":5}}}`),
+		"pattern":             version(`"default_values":{"a":"x"},"values_schema":{"properties":{"a":{"pattern":"^\u0000$"}}}`),
+		"overlay value":       `{"name":"bad","target_namespace":"x","overlays":[{"name":"o","values":{"a":"a\u0000b"}}]}`,
+		"selector of overlay": `{"name":"bad","target_namespace":"x","overlays":[{"name":"o","selector":"a\u0000b"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := answer(`{"name":"good","target_namespace":"x"}`, bad)
+			onlyBroken(t, body, "bad", "NUL character")
+			snap, _, err := cathttp.ToSnapshot(body, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, errs := catalog.Parse(snap); strings.Contains(fmt.Sprint(errs["bad"]), "\x00") {
+				t.Errorf("the error holds a NUL: %q", errs["bad"])
+			}
+		})
+	}
+	// The 6 characters \u0000 as text are no NUL.
+	snap, _, err := cathttp.ToSnapshot(answer(`{"name":"a","target_namespace":"x","category":"\\u0000"}`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed, errs := catalog.Parse(snap); len(errs) != 0 || parsed["a"].Addon.Category != `\u0000` {
+		t.Errorf("category = %q, errors = %v", parsed["a"].Addon.Category, errs)
+	}
+}
+
+// The error of an addon is the same at each fetch. A new error writes an event.
+func TestToSnapshotSameReasonEachTime(t *testing.T) {
+	body := answer(`{"name":"a","overlays":[{"name":"o","values":{"a":1e400,"b":"\u0000"}}]}`)
+	first := files(t, body)["addons/a/overlays/o.yaml"]
+	for range 50 {
+		if got := files(t, body)["addons/a/overlays/o.yaml"]; got != first {
+			t.Fatalf("file = %s, before it was %s", got, first)
+		}
+	}
+}
+
 func TestNew(t *testing.T) {
 	for _, u := range []string{"http://catalog.example.com", "https://catalog.example.com/api/"} {
 		s, err := cathttp.New(cathttp.Options{Name: "platform", URL: u})
@@ -332,12 +395,24 @@ func TestNew(t *testing.T) {
 	}
 	for _, u := range []string{"", "catalog.example.com", "ftp://s3cr3t.example.com", "https://", "https:///s3cr3t", "file:///s3cr3t",
 		"https://s3cr3t@catalog.example.com", "https://u:s3cr3t@catalog.example.com", "https://catalog.example.com?t=s3cr3t",
-		"https://catalog.example.com/?", "https://catalog.example.com/#s3cr3t", "https://catalog.example.com/%zzs3cr3t"} {
+		"https://catalog.example.com/?", "https://catalog.example.com/#s3cr3t", "https://catalog.example.com/api#", "https://catalog.example.com/#/", "https://catalog.example.com/%zzs3cr3t"} {
 		_, err := cathttp.New(cathttp.Options{Name: "platform", URL: u, Token: "tok-1"})
 		if err == nil {
 			t.Errorf("%q: no error", u)
 		} else if strings.Contains(err.Error(), "s3cr3t") || strings.Contains(err.Error(), "tok-1") || !strings.Contains(err.Error(), "platform") {
 			t.Errorf("%q: error = %q", u, err)
+		}
+	}
+}
+
+// A token from a file often ends with a newline. No request can send it.
+func TestNewBadToken(t *testing.T) {
+	for _, token := range []string{"s3cr3t\n", "s3cr3t\r\nX-Other: 1", "s3\x00cr3t", "\ts3cr3t", "s3cr3t\x7f"} {
+		_, err := cathttp.New(cathttp.Options{Name: "platform", URL: "https://catalog.example.com", Token: token})
+		if err == nil {
+			t.Errorf("%q: no error", token)
+		} else if !strings.Contains(err.Error(), "token") || !strings.Contains(err.Error(), "platform") || strings.Contains(err.Error(), "cr3t") {
+			t.Errorf("%q: error = %q", token, err)
 		}
 	}
 }
@@ -386,7 +461,7 @@ func TestFetchNewRevision(t *testing.T) {
 	if _, _, err := s.Fetch(t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
-	current = `{"revision":"r2","addons":[{"name":"b","category":"new"}]}`
+	current = `{"revision":"r2","addons":[{"name":"b","category":"new","versions":[],"overlays":[]}]}`
 	snap, changed, err := s.Fetch(t.Context(), "r1")
 	if err != nil || !changed || snap.Revision != "r2" || len(snap.Files) != 1 || snap.Files[0].Path != "addons/b/addon.yaml" {
 		t.Fatalf("snapshot = %+v, changed = %v, err = %v", snap, changed, err)
@@ -423,7 +498,7 @@ func TestFetchEscapesSince(t *testing.T) {
 	var got map[string][]string
 	s := start(t, "", func(w http.ResponseWriter, r *http.Request) {
 		raw, got = r.URL.RawQuery, r.URL.Query()
-		_, _ = w.Write([]byte(`{"revision":"` + since + `","addons":[{"name":"a"}]}`))
+		_, _ = w.Write([]byte(`{"revision":"` + since + `","addons":[{"name":"a","versions":[],"overlays":[]}]}`))
 	})
 	if _, changed, err := s.Fetch(t.Context(), since); err != nil || changed {
 		t.Errorf("changed = %v, err = %v, want unchanged", changed, err)
