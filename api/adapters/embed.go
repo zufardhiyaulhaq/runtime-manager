@@ -11,6 +11,9 @@ var access []byte
 //go:embed approval.yaml
 var approval []byte
 
+//go:embed catalog.yaml
+var catalog []byte
+
 //go:embed events.yaml
 var events []byte
 
@@ -21,6 +24,7 @@ var inventory []byte
 var Files = map[string][]byte{
 	"access":    access,
 	"approval":  approval,
+	"catalog":   catalog,
 	"events":    events,
 	"inventory": inventory,
 }

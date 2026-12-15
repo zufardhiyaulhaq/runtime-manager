@@ -1,0 +1,293 @@
+openapi: 3.1.0
+info:
+  title: runtime-manager catalog source
+  version: 1.0.0
+  description: |
+    The service that you build to be a catalog source of type `http`. It gives
+    runtime-manager your addons, their versions and their overlays.
+
+    Set the base URL of your service in `catalog_sources[].url`. Each path in
+    this file is relative to that URL.
+
+    How runtime-manager calls your service:
+
+    - It sends `GET /catalog` at each `catalog_sources[].interval`, and after a
+      call to its sync webhook.
+    - When `token_env` is set, each request has the header
+      `Authorization: Bearer <token>`. When it is not set, the header is absent.
+    - A call has a time limit of 1 minute, with the time to read the answer.
+    - It does not follow a redirect. A redirect is a failure.
+    - It reads at most 32 MiB of an answer, counted after decompression. A
+      larger answer is a failure.
+    - Send `200` for a good answer. runtime-manager reads any other `2xx` in
+      the same way. Any other status is a failure, also `304`.
+    - Send the header `Content-Type: application/json` with each answer.
+      runtime-manager does not read it today.
+    - The error of a failed call names the URL and the status code. It never
+      holds the answer body.
+    - A failed call changes nothing. The last good catalog stays, and
+      runtime-manager asks again at the next interval.
+
+    The revision:
+
+    - `revision` names the content of your catalog, for example a commit or a
+      counter. Give a new one each time the content changes. It must be there
+      and not be empty. Keep it short: it comes back in the URL as `since`.
+    - Only `revision` tells if something changed. When it equals `since`,
+      runtime-manager applies nothing and does not look at `addons`. So a
+      change with the same revision is not applied.
+    - When `revision` equals `since`, you can leave out `addons`. When it
+      differs, or when there is no `since`, `addons` is required and must hold
+      the full catalog, with the addons that did not change.
+    - You can ignore `since` and always send the full catalog.
+
+    An answer that is wrong as a whole. In these cases the call is a failure:
+
+    - The body is not a JSON object.
+    - `revision` is missing, empty or not a string.
+    - `revision` is new and `addons` is missing or empty. So a broken service
+      cannot remove your whole catalog.
+    - `addons`, `versions` or `overlays` is not a list of objects.
+    - 2 addons have the same name, or 2 versions or 2 overlays of one addon
+      have the same name.
+    - An addon or an overlay has no `name`, or a version has no `version`.
+    - One of these names is empty, holds a `/`, or is `.` or `..`.
+    - One of these names or the revision holds a NUL character.
+
+    An addon that is wrong. Any other mistake breaks only its own addon. That
+    addon keeps its last good state, and the status of the source shows its
+    error. The other addons are applied. Examples are:
+
+    - A field that this file does not name, at any level outside of
+      `default_values`, `values_schema`, `values` and `ignore_differences`.
+      runtime-manager does not ignore it, because it could be a value that you
+      meant to set.
+    - A field with a wrong type, or a rule of a schema below that is broken.
+    - A number that does not fit a 64-bit float, or a key with more than 1000
+      characters.
+
+    An addon that the API or another catalog source owns is skipped, and the
+    status of the source says so.
+
+    An addon, a version or an overlay that you leave out:
+
+    - A version that is gone gets the status `missing`. It takes no new
+      installs. Running instances go on working.
+    - An overlay that is gone is deleted. This changes the values of the
+      running addons that it matched.
+    - An addon that is gone keeps its overlays. All its versions get the status
+      `missing`.
+
+    An optional field can be `null`, but not `values_schema`. That is the same
+    as a field that is not there. It is better to leave the field out.
+
+    Numbers in values are read as 64-bit floats. Send a long id as a string.
+
+    Your service must ignore a request header or a query parameter that it
+    does not know. A later minor version can add one.
+  license: {name: Apache-2.0, identifier: Apache-2.0}
+security:
+  - {}
+  - bearerAuth: []
+paths:
+  /catalog:
+    get:
+      operationId: getCatalog
+      summary: Read the catalog
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: |
+            The revision that runtime-manager has, escaped for a URL query. It
+            is not there when runtime-manager wants the full catalog: at the
+            first call after a server starts to lead, and after a sync with an
+            error. When your service does not know this revision, send the full
+            catalog.
+          schema: {type: string}
+          example: r41
+      responses:
+        "200":
+          description: The full catalog, or only the revision when nothing changed since `since`.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Catalog'}
+              examples:
+                catalog:
+                  summary: One addon
+                  value:
+                    revision: r42
+                    addons:
+                      - name: ingress
+                        category: networking
+                        target_namespace: ingress
+                        versions:
+                          - version: 4.11.0
+                            status: default
+                            artifact: {repo_url: 'https://charts.example.com', chart: ingress, target_revision: 4.11.0}
+                            default_values: {replicas: 2}
+                        overlays:
+                          - name: prod
+                            selector: env=prod
+                            priority: 10
+                            values: {replicas: 3}
+                full:
+                  summary: Every field, and an addon with only the required fields
+                  value:
+                    revision: r43
+                    addons:
+                      - name: ingress
+                        category: networking
+                        type: argocd-helm
+                        target_namespace: ingress
+                        depends_on: [cert-manager]
+                        allow_freeform_values: false
+                        install_selector: env in (staging, prod)
+                        uninstall_policy: orphan
+                        versions:
+                          - version: 4.11.0
+                            status: default
+                            artifact: {repo_url: 'https://charts.example.com', chart: ingress, target_revision: 4.11.0}
+                            default_values: {replicas: 2}
+                            values_schema:
+                              type: object
+                              properties: {replicas: {type: integer, minimum: 1}}
+                            k8s_min: '1.30'
+                            k8s_max: '1.34'
+                            argocd:
+                              sync_options: [ServerSideApply=true]
+                              ignore_differences:
+                                - {group: apps, kind: Deployment, jsonPointers: [/spec/replicas]}
+                              sync_wave: 1
+                            requires_secrets:
+                              - {name: ingress-tls, namespace: ingress, keys: [tls.crt, tls.key]}
+                          - version: 4.10.0
+                            status: deprecated
+                            artifact: {repo_url: 'https://charts.example.com', chart: ingress, target_revision: 4.10.0}
+                        overlays:
+                          - name: prod
+                            selector: env=prod
+                            priority: 10
+                            values: {replicas: 3}
+                      - name: cert-manager
+                        target_namespace: cert-manager
+                unchanged:
+                  summary: The answer to since=r42 when nothing changed
+                  value: {revision: r42}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: The token in the env var that `catalog_sources[].token_env` names.
+  schemas:
+    Catalog:
+      type: object
+      required: [revision]
+      properties:
+        revision: {type: string, minLength: 1, description: The name of this content.}
+        addons:
+          type: [array, 'null']
+          items: {$ref: '#/components/schemas/CatalogAddon'}
+          description: |
+            Every addon of the catalog. Required and not empty when `revision`
+            differs from `since`.
+    CatalogAddon:
+      type: object
+      additionalProperties: false
+      required: [name, target_namespace]
+      description: |
+        One addon. It holds the fields of `POST /v1/addons`, plus `versions`
+        and `overlays`.
+
+        - `name` and `target_namespace` are DNS labels: `a-z`, `0-9` and `-`,
+          at most 63 characters.
+        - `type` can only be `argocd-helm`. That is the default.
+        - `depends_on` holds the names of the addons that must be healthy on a
+          cluster first.
+        - `install_selector` is a Kubernetes label selector. runtime-manager
+          installs the addon at the onboarding of each cluster with labels that
+          match. An empty value installs nothing.
+        - `uninstall_policy` says what an uninstall does with the objects of the
+          addon: `cascade` deletes them and `orphan` keeps them. The default is
+          `cascade`, also for an empty value.
+      properties:
+        name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}
+        category: {type: [string, 'null']}
+        type: {type: [string, 'null'], default: argocd-helm}
+        target_namespace: {type: string}
+        depends_on: {type: [array, 'null'], items: {type: string}}
+        allow_freeform_values: {type: [boolean, 'null']}
+        install_selector: {type: [string, 'null']}
+        uninstall_policy: {type: [string, 'null'], enum: [cascade, orphan, '', null]}
+        versions:
+          type: [array, 'null']
+          items: {$ref: '#/components/schemas/CatalogVersion'}
+          description: The versions of the addon. Each `version` is used once. At most one has the status `default`.
+        overlays:
+          type: [array, 'null']
+          items: {$ref: '#/components/schemas/CatalogOverlay'}
+          description: The overlays of the addon. Each `name` is used once.
+    CatalogVersion:
+      type: object
+      additionalProperties: false
+      required: [version, artifact]
+      description: |
+        One version of an addon. It holds the fields of
+        `POST /v1/addons/{a}/versions`.
+
+        - The 3 fields of `artifact` must not be empty.
+        - `k8s_min` and `k8s_max` are the Kubernetes versions that it supports.
+        - `values_schema` is a JSON Schema of the final values. It must be a
+          valid schema, and `default_values` must match it. Empty
+          `default_values` are not checked.
+        - `status` is `available` by default. An empty value is the default.
+          You cannot send `missing`: only runtime-manager sets it.
+      properties:
+        version: {type: string}
+        artifact: {$ref: '#/components/schemas/Artifact'}
+        default_values: {type: [object, 'null'], additionalProperties: true}
+        values_schema: {type: object, description: JSON Schema of the final values}
+        k8s_min: {type: [string, 'null'], examples: ['1.30']}
+        k8s_max: {type: [string, 'null']}
+        argocd:
+          type: [object, 'null']
+          properties:
+            sync_options: {type: [array, 'null'], items: {type: string}}
+            ignore_differences: {type: [array, 'null'], items: {type: object}}
+            sync_wave: {type: [integer, 'null']}
+        requires_secrets: {type: [array, 'null'], items: {$ref: '#/components/schemas/SecretRef'}}
+        status: {type: [string, 'null'], enum: [available, default, deprecated, blocked, '', null]}
+    CatalogOverlay:
+      type: object
+      additionalProperties: false
+      required: [name]
+      description: |
+        Values for the clusters that a selector matches. It holds the fields of
+        `POST /v1/addons/{a}/overlays`. `name` is a DNS label: `a-z`, `0-9` and
+        `-`, at most 63 characters.
+
+        - An empty or missing `selector` matches every cluster.
+        - When 2 overlays set the same value, the one with the higher
+          `priority` wins.
+        - A new or changed overlay changes the values of the running addons on
+          the clusters that it matches.
+      properties:
+        name: {type: string}
+        selector: {type: [string, 'null'], description: Kubernetes label selector, examples: [env=prod]}
+        priority: {type: [integer, 'null']}
+        values: {type: [object, 'null'], additionalProperties: true}
+    Artifact:
+      type: object
+      required: [repo_url, chart, target_revision]
+      properties:
+        repo_url: {type: string}
+        chart: {type: string}
+        target_revision: {type: string}
+    SecretRef:
+      type: object
+      required: [name, namespace]
+      properties:
+        name: {type: string}
+        namespace: {type: string}
+        keys: {type: [array, 'null'], items: {type: string}}

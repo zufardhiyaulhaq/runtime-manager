@@ -19,7 +19,7 @@ import (
 var jsonHeader = http.Header{"Content-Type": {"application/json"}}
 
 func TestFilesValid(t *testing.T) {
-	for _, name := range []string{"inventory", "access", "approval", "events"} {
+	for _, name := range []string{"inventory", "access", "approval", "events", "catalog"} {
 		if len(adapterspec.Files[name]) == 0 {
 			t.Errorf("no contract file %q", name)
 		}
@@ -292,7 +292,7 @@ func TestCleanOtherErrors(t *testing.T) {
 }
 
 func TestBearerTokenIsOptional(t *testing.T) {
-	for _, name := range []string{"inventory", "access", "approval"} {
+	for _, name := range []string{"inventory", "access", "approval", "catalog"} {
 		doc, err := adaptercontract.Load(name)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
