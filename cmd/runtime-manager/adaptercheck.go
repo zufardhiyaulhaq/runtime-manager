@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercheck"
@@ -18,57 +17,59 @@ const adapterCheckUsage = `Check a service that you built for runtime-manager ag
 Usage:
   runtime-manager adapter-check KIND --url URL [flags]
 
-KIND is inventory, access or catalog. The kinds approval and events are not
-ready yet.
+KIND is inventory, access, approval, events or catalog.
 
 Flags:
   --url URL            The url that you set in the config of runtime-manager.
                        Every kind needs it.
   --token-env NAME     The environment variable that holds the bearer token.
-                       For every kind, when your service wants a token.
+                       For every kind except events, when your service wants a
+                       token.
   --request FILE       A JSON file with the request body for a cluster that your
                        service knows: {"cluster": {...}}. access needs it.
   --secret-env NAME    The environment variable that holds the secret for the
                        signature. events needs it.
   --create-ticket      Allow the check to open one test ticket. approval needs it.
   --wait DURATION      How long to wait for a decision on the test ticket, for
-                       example 5m. Only for approval.
+                       example 5m. Only for approval. Approve or reject the
+                       ticket in your service during this time.
 
-The check of access gets a real admin kubeconfig from your service. It stays in
-memory only, and it is not used to call the cluster.
+Run it against a test instance of your service:
+  access     It gets a real admin kubeconfig from your service. It stays in
+             memory only, and it is not used to call the cluster.
+  approval   It opens exactly one ticket, of the kind install for the cluster
+             adapter-check. It does not close the ticket.
+  events     It sends exactly 4 events of the type adapter.check: 2 good ones,
+             one with a bad signature and one with an old timestamp. When your
+             service does not take the first one, it sends no other.
 
 Each check writes one line: PASS, FAIL with the reason, or SKIP. No line holds a
-token, a kubeconfig or the body of an answer.
+token, a secret, a kubeconfig or the body of an answer.
 
 Exit codes: 0 when no check failed, 1 when a check failed, 2 when the command is
 wrong and no check ran.
 `
 
-var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
 // fromEnv reads the environment variable name, which flag gave. An empty name
 // gives an empty value. A user can write "$TOKEN" in place of TOKEN, so the
-// error shows the name only when it does not look like a token.
-func fromEnv(flag, name string, env func(string) string) (string, error) {
+// error never shows a name that is not a variable.
+func fromEnv(flag, name string, env func(string) (string, bool)) (string, error) {
 	if name == "" {
 		return "", nil
 	}
-	if !envName.MatchString(name) {
-		return "", fmt.Errorf("%s takes the name of an environment variable, not its value", flag)
-	}
-	v := env(name)
+	v, ok := env(name)
 	switch {
-	case v != "":
-		return v, nil
-	case len(name) > 20 && !strings.Contains(name, "_"):
-		return "", fmt.Errorf("%s takes the name of an environment variable, not its value; if it is a name, the variable is not set", flag)
+	case !ok:
+		return "", fmt.Errorf("%s: that environment variable is not set (the flag takes the name of a variable, not its value)", flag)
+	case v == "":
+		return "", fmt.Errorf("%s: environment variable %s is empty", flag, name)
 	}
-	return "", fmt.Errorf("environment variable %s is not set", name)
+	return v, nil
 }
 
 // adapterCheck runs the command adapter-check with the arguments after its
 // name, and gives the exit code. env reads an environment variable.
-func adapterCheck(args []string, env func(string) string, out, errOut io.Writer) int {
+func adapterCheck(args []string, env func(string) (string, bool), out, errOut io.Writer) int {
 	usageError := func(format string, a ...any) int {
 		fmt.Fprintf(errOut, "adapter-check: "+format+"\nSee: runtime-manager adapter-check -h\n", a...)
 		return 2

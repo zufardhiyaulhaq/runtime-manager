@@ -28,9 +28,11 @@ func TestAdapterCheckCommand(t *testing.T) {
 	if err := os.WriteFile(file, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env := func(name string) string {
-		return map[string]string{"TOKEN": "tok-1", "LONGNAMEWITHNOUNDERSCORE": "tok-2"}[name]
+	env := func(name string) (string, bool) {
+		v, ok := map[string]string{"TOKEN": "tok-1", "LONGNAMEWITHNOUNDERSCORE": "tok-2", "EMPTY_VAR": ""}[name]
+		return v, ok
 	}
+	const notSet = ": that environment variable is not set (the flag takes the name of a variable, not its value)"
 
 	for name, c := range map[string]struct {
 		args        []string
@@ -46,18 +48,21 @@ func TestAdapterCheckCommand(t *testing.T) {
 		"2 kinds":          {[]string{"inventory", "--url", srv.URL, "access"}, 2, "", `"access"`},
 		"no url":           {[]string{"inventory"}, 2, "", "--url"},
 		"unknown flag":     {[]string{"inventory", "--urls", "x"}, 2, "", "-urls"},
-		"empty token env":  {[]string{"inventory", "--url", srv.URL, "--token-env", "EMPTY_VAR"}, 2, "", "EMPTY_VAR"},
-		"empty secret env": {[]string{"inventory", "--url", srv.URL, "--secret-env", "EMPTY_SECRET"}, 2, "", "EMPTY_SECRET"},
-		// "$TOKEN" in place of TOKEN.
-		"token as name":        {[]string{"inventory", "--url", srv.URL, "--token-env", "abc.SECRET-1"}, 2, "", "--token-env takes the name of an environment variable, not its value"},
-		"secret as name":       {[]string{"inventory", "--url", srv.URL, "--secret-env", "SECRET+/="}, 2, "", "--secret-env takes the name of an environment variable, not its value"},
-		"token of letters":     {[]string{"inventory", "--url", srv.URL, "--token-env", "SECRETabcdefghij01234"}, 2, "", "--token-env takes the name of an environment variable, not its value"},
-		"long name is allowed": {[]string{"inventory", "--url", srv.URL + "/good", "--token-env", "LONGNAMEWITHNOUNDERSCORE"}, 0, "PASS list\n", ""},
-		"long unset name":      {[]string{"inventory", "--url", srv.URL, "--token-env", "RM_INVENTORY_CMDB_TOKEN"}, 2, "", "environment variable RM_INVENTORY_CMDB_TOKEN is not set"},
-		"no request":           {[]string{"access", "--url", srv.URL}, 2, "", "--request"},
-		"no such file":         {[]string{"access", "--url", srv.URL, "--request", file + "x"}, 2, "", file + "x"},
-		"help":                 {[]string{"-h"}, 0, "--create-ticket", ""},
-		"help of a kind":       {[]string{"inventory", "-h"}, 0, "--secret-env", ""},
+		"empty token env":  {[]string{"inventory", "--url", srv.URL, "--token-env", "EMPTY_VAR"}, 2, "", "--token-env: environment variable EMPTY_VAR is empty"},
+		"empty secret env": {[]string{"events", "--url", srv.URL, "--secret-env", "EMPTY_VAR"}, 2, "", "--secret-env: environment variable EMPTY_VAR is empty"},
+		// "$TOKEN" in place of TOKEN. A token can look like a name.
+		"token as name":            {[]string{"inventory", "--url", srv.URL, "--token-env", "abc.SECRET-1"}, 2, "", "--token-env" + notSet},
+		"secret as name":           {[]string{"inventory", "--url", srv.URL, "--secret-env", "SECRET+/="}, 2, "", "--secret-env" + notSet},
+		"token with an underscore": {[]string{"inventory", "--url", srv.URL, "--token-env", "ghp_SECRET0123"}, 2, "", "--token-env" + notSet},
+		"long name is allowed":     {[]string{"inventory", "--url", srv.URL + "/good", "--token-env", "LONGNAMEWITHNOUNDERSCORE"}, 0, "PASS list\n", ""},
+		"approval with no ticket":  {[]string{"approval", "--url", srv.URL}, 2, "", "--create-ticket"},
+		"approval":                 {[]string{"approval", "--url", srv.URL, "--create-ticket", "--wait", "1s"}, 1, "SKIP decision: needs request\n", ""},
+		"events with no secret":    {[]string{"events", "--url", srv.URL}, 2, "", "--secret-env"},
+		"events":                   {[]string{"events", "--url", srv.URL, "--secret-env", "TOKEN"}, 1, "FAIL signed: ", ""},
+		"no request":               {[]string{"access", "--url", srv.URL}, 2, "", "--request"},
+		"no such file":             {[]string{"access", "--url", srv.URL, "--request", file + "x"}, 2, "", file + "x"},
+		"help":                     {[]string{"-h"}, 0, "--create-ticket", ""},
+		"help of a kind":           {[]string{"inventory", "-h"}, 0, "--secret-env", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			auth = nil
@@ -70,7 +75,7 @@ func TestAdapterCheckCommand(t *testing.T) {
 					t.Errorf("%s = %q, want %q in it", s.what, s.got, s.want)
 				}
 			}
-			if strings.Contains(errOut.String(), "SECRET") && name != "empty secret env" {
+			if strings.Contains(errOut.String(), "SECRET") {
 				t.Errorf("stderr shows the value: %s", errOut.String())
 			}
 			if name == "good" && (len(auth) == 0 || auth[0] != "Bearer tok-1") {

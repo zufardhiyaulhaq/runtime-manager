@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 
+	"k8s.io/client-go/rest"
+
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	acchttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/http"
@@ -84,6 +86,9 @@ func checkKubeconfig(kc []byte) []string {
 			return []string{ke.Msg} // it never holds text of the kubeconfig
 		}
 		return []string{"it cannot be used"}
+	}
+	if !rest.IsConfigTransportTLS(*rc) {
+		return []string{"cluster.server must start with https://, or the login is not sent"} // by client-go
 	}
 	if rc.BearerToken == "" && (len(rc.CertData) == 0 || len(rc.KeyData) == 0) && (rc.Username == "" || rc.Password == "") {
 		return []string{"the user of current-context has no token, client certificate or password"}

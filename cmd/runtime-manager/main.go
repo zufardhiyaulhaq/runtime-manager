@@ -21,7 +21,7 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "adapter-check" {
-		os.Exit(adapterCheck(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
+		os.Exit(adapterCheck(os.Args[2:], os.LookupEnv, os.Stdout, os.Stderr))
 	}
 	configPath := flag.String("config", "/etc/runtime-manager/config.yaml", "path to the config file")
 	flag.Parse()

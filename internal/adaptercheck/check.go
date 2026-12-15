@@ -10,7 +10,9 @@ package adaptercheck
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,14 +54,16 @@ type Options struct {
 // cannot start.
 var kinds = map[string]func(context.Context, *checker) error{
 	"access":    checkAccess,
+	"approval":  checkApproval,
 	"catalog":   checkCatalog,
+	"events":    checkEvents,
 	"inventory": checkInventory,
 }
 
 // Run checks the service of one kind and writes one line for each check:
 // PASS, FAIL or SKIP. failed is true when a check failed. err means that the
-// run could not start. Neither the output nor err holds a token, a kubeconfig
-// or the body of an answer.
+// run could not start. Neither the output nor err holds a token, a secret, a
+// kubeconfig or the body of an answer.
 func Run(ctx context.Context, kind string, o Options, out io.Writer) (failed bool, err error) {
 	check, ok := kinds[kind]
 	if !ok {
@@ -90,6 +94,23 @@ const (
 	maxReasons = 10
 )
 
+// randomID is a new id for a test ticket or a test event.
+func randomID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b) // it never fails
+	return name + "-" + hex.EncodeToString(b)
+}
+
+// pause waits for d, or until ctx ends.
+func pause(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
 // checker is one run.
 type checker struct {
 	kind   string
@@ -100,7 +121,7 @@ type checker struct {
 	// The last answer, as the client read it.
 	status  int // 0 when there was none
 	body    []byte
-	bodyErr error
+	callErr error // why there was no answer, or only a part of it
 }
 
 // result writes the line of a check, and reports whether it passed: it has no
@@ -129,13 +150,13 @@ func (c *checker) skip(reason string, checks ...string) {
 	}
 }
 
-// redact puts *** in place of each part of the token in s: a service can send
-// the token back in a name. 12 characters count as a part, because a message
-// can hold a name that is cut.
+// redact puts *** in place of each part of the token or the secret in s: a
+// service can send them back in a name. 12 characters count as a part, because
+// a message can hold a name that is cut.
 func (c *checker) redact(s string) string {
-	quoted := strconv.Quote(c.o.Token)
+	token, secret := strconv.Quote(c.o.Token), strconv.Quote(string(c.o.Secret))
 	hide := make([]bool, len(s))
-	for _, t := range []string{c.o.Token, quoted[1 : len(quoted)-1]} {
+	for _, t := range []string{c.o.Token, token[1 : len(token)-1], string(c.o.Secret), secret[1 : len(secret)-1]} {
 		n := min(len(t), 12)
 		for i := 0; n > 0 && i+n <= len(t); i++ {
 			for from := 0; ; {
@@ -201,11 +222,12 @@ type recorder struct {
 }
 
 func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
-	r.c.status, r.c.body, r.c.bodyErr = 0, nil, nil
+	r.c.status, r.c.body, r.c.callErr = 0, nil, nil
 	r.end, _ = req.Context().Deadline() // from the Timeout of the client
 	resp, err := r.base.RoundTrip(req)
 	if err != nil {
-		return nil, r.clean(err)
+		r.c.callErr = r.clean(err)
+		return nil, r.c.callErr
 	}
 	r.c.status = resp.StatusCode
 	// Without it the client follows no redirect, and makes no error that
@@ -225,7 +247,7 @@ func (b *recordedBody) Read(p []byte) (int, error) {
 	b.r.c.body = append(b.r.c.body, p[:n]...)
 	if err != nil && err != io.EOF {
 		err = b.r.clean(err)
-		b.r.c.bodyErr = err
+		b.r.c.callErr = err
 	}
 	return n, err
 }
@@ -275,8 +297,8 @@ func (c *checker) answer(err error, method, path string) []string {
 		} else if err != nil && !isJSON {
 			url, _, _ := strings.Cut(c.text(err), ": ")
 			switch {
-			case c.bodyErr != nil:
-				return []string{url + ": " + c.bodyErr.Error()}
+			case c.callErr != nil:
+				return []string{url + ": " + c.callErr.Error()}
 			case len(c.body) >= maxBody:
 				return []string{url + ": the answer is larger than 8 MiB"}
 			}
