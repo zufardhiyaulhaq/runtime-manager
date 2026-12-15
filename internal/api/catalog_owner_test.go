@@ -38,7 +38,7 @@ func TestCatalogWriteToGitAddonIs409(t *testing.T) {
 	h := newHarness(t)
 	// git1 is a configured source of the harness.
 	seedGitAddon(t, h, "g", "git1")
-	want := "addon g is owned by catalog source git1; change it in git"
+	want := "addon g is owned by catalog source git1; change it in the source"
 	one := `"1"`
 	cases := []struct {
 		name, method, path string
@@ -196,7 +196,7 @@ func TestCheckOwner(t *testing.T) {
 		t.Errorf("empty source: %v", err)
 	}
 	err := catalog.CheckOwner(store.Addon{Name: "a", Source: "s1"}, configured)
-	if !errors.Is(err, catalog.ErrOwned) || err.Error() != "addon a is owned by catalog source s1; change it in git" {
+	if !errors.Is(err, catalog.ErrOwned) || err.Error() != "addon a is owned by catalog source s1; change it in the source" {
 		t.Errorf("owned: %v", err)
 	}
 	// A source that is not configured any more owns nothing.
@@ -280,7 +280,7 @@ func TestDeleteMissingVersionOfGitAddon(t *testing.T) {
 		t.Fatalf("onboard: %d %s", r.Code, r.Body)
 	}
 	seedGitAddon(t, h, "g", "git1")
-	owned := "addon g is owned by catalog source git1; change it in git"
+	owned := "addon g is owned by catalog source git1; change it in the source"
 	// Not missing: 409 owned.
 	if r := h.do("DELETE", "/v1/addons/g/versions/1.0.0", nil, "If-Match", `"1"`); r.Code != 409 || r.json(t)["detail"] != owned {
 		t.Fatalf("available version: %d %s", r.Code, r.Body)
@@ -326,7 +326,7 @@ func TestDeleteRetiredGitAddon(t *testing.T) {
 	if _, err := h.store.Pool().Exec(t.Context(), `INSERT INTO addon_versions (addon, version, artifact, status) VALUES ('g', '0.9.0', '{"repo_url":"https://charts.example.com","chart":"g","target_revision":"0.9.0"}', 'missing')`); err != nil {
 		t.Fatal(err)
 	}
-	owned := "addon g is owned by catalog source git1; change it in git"
+	owned := "addon g is owned by catalog source git1; change it in the source"
 	// One version is not missing: 409 owned.
 	if r := h.do("DELETE", "/v1/addons/g", nil, "If-Match", `"1"`); r.Code != 409 || r.json(t)["detail"] != owned {
 		t.Fatalf("one version available: %d %s", r.Code, r.Body)

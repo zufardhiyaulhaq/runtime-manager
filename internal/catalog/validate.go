@@ -1,5 +1,5 @@
-// Package catalog holds the rules for catalog data that the API and the git
-// sync share. The functions are pure: no HTTP types, no store calls.
+// Package catalog holds the rules for catalog data that the API and the
+// catalog sync share. The functions are pure: no HTTP types, no store calls.
 package catalog
 
 import (
@@ -34,7 +34,7 @@ type OwnedError struct {
 }
 
 func (e *OwnedError) Error() string {
-	return fmt.Sprintf("addon %s is owned by catalog source %s; change it in git", e.Addon, e.Source)
+	return fmt.Sprintf("addon %s is owned by catalog source %s; change it in the source", e.Addon, e.Source)
 }
 
 // Is makes errors.Is(err, ErrOwned) true.

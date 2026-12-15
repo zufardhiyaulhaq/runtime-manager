@@ -93,8 +93,8 @@ func WithClusterInventory(i adapter.ClusterInventory) Option {
 
 // WithCatalogSource adds a CatalogSource (by Name). It is used only when a
 // catalog_sources entry in the config names it as its type; the entry gives
-// the source name and the interval. The name "git" is taken by the built-in
-// type.
+// the source name and the interval. The names "git" and "http" are taken by
+// the built-in types.
 func WithCatalogSource(s adapter.CatalogSource) Option {
 	return func(o *options) { o.catalogs = append(o.catalogs, s) }
 }

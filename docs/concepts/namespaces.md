@@ -40,7 +40,7 @@ curl -X POST $RM/v1/addons/system-namespaces/versions -H "Authorization: Bearer 
 }'
 ```
 
-You do not install this addon on a cluster. runtime-manager uses it by itself for each cluster that has a namespace here. With a [git catalog](git-catalog.md), add the same 2 objects as files.
+You do not install this addon on a cluster. runtime-manager uses it by itself for each cluster that has a namespace here. With a [git catalog](git-catalog.md), add the same 2 objects as files. With an [HTTP catalog](http-catalog.md), send them in the answer.
 
 ## Add, change and remove a namespace
 

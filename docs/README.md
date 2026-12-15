@@ -16,6 +16,7 @@
 - [Clusters](concepts/clusters.md): onboard, adopt a cluster ArgoCD already has, day 2, release, offboard, ArgoCD instances and the delete breaker.
 - [Namespaces](concepts/namespaces.md): namespaces with labels and annotations.
 - [Git catalog](concepts/git-catalog.md): keep the catalog in a git repository.
+- [HTTP catalog](concepts/http-catalog.md): fill the catalog from your own service.
 - [Inventories](concepts/inventories.md): take cluster data from your inventory or CMDB.
 - [Access providers](concepts/access-providers.md): one-time cluster access for setup.
 - [Approval](concepts/approval.md): hold changes until they are approved.

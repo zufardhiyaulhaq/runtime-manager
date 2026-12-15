@@ -76,7 +76,7 @@ func New(o Options) (*Source, error) {
 	}
 	u, err := url.Parse(o.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fail("url must be an http or https URL with a host")
+		return fail("url must start with http:// or https:// and have a host")
 	}
 	if u.User != nil {
 		return fail("url must not hold a user or password; give the token with token_env")

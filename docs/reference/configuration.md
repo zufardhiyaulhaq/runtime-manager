@@ -135,17 +135,17 @@ See [Access providers](../concepts/access-providers.md).
 
 ## Catalog sources
 
-See [Git catalog](../concepts/git-catalog.md).
+See [Git catalog](../concepts/git-catalog.md) and [HTTP catalog](../concepts/http-catalog.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `catalog_sources` | list | none | Sources of catalog files. |
 | `catalog_sources[].name` | string | none | Name: a DNS label, used once. |
-| `catalog_sources[].type` | string | none | `git` is built in. |
-| `catalog_sources[].url` | string | none | `https://` or `file://`. No user, password, query or fragment. |
-| `catalog_sources[].branch` | string | `main` | The branch to read. |
-| `catalog_sources[].path` | string | empty | The folder in the repository. Empty is the root. |
-| `catalog_sources[].token_env` | string | empty | Env var with a token, sent as the basic-auth password. Only for `https` URLs. |
+| `catalog_sources[].type` | string | none | `git` and `http` are built in. |
+| `catalog_sources[].url` | string | none | For `git`: `https://` or `file://`. For `http`: `http://` or `https://`. No user, password, query or fragment. |
+| `catalog_sources[].branch` | string | `main` | The branch to read. Only for `git`. |
+| `catalog_sources[].path` | string | empty | The folder in the repository. Empty is the root. Only for `git`. |
+| `catalog_sources[].token_env` | string | empty | Env var with a token. For `git`: sent as the basic-auth password, only for `https` URLs. For `http`: sent as `Authorization: Bearer <token>`. |
 | `catalog_sources[].interval` | duration | `5m` | How often the leader reads the source again. |
 
 ## Environment variables

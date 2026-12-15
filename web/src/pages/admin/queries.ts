@@ -5,7 +5,7 @@ import type { components } from '@/api/schema'
 type Addon = components['schemas']['Addon']
 
 // useCatalogSources reads the configured catalog sources. An addon is owned
-// by git when its source is one of these names.
+// by a catalog source when its source is one of these names.
 export function useCatalogSources() {
   return useQuery({
     queryKey: ['catalog-sources'],
@@ -30,7 +30,8 @@ export function ownershipOf(addon: Addon, sources: string[] | undefined): Owners
   return sources.includes(s) ? 'owned' : 'released'
 }
 
-export const ownedNote = (source: string) => `Owned by catalog source ${source}; change it in git.`
+export const ownedNote = (source: string) =>
+  `Owned by catalog source ${source}; change it in the source.`
 export const RELEASED_NOTE = 'Released: its catalog source is no longer configured.'
 
 type Page<T> = { items?: T[]; next_cursor?: string } | undefined

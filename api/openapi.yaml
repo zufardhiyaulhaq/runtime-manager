@@ -822,9 +822,10 @@ paths:
       tags: [catalog]
       security: []
       description: >-
-        Asks the leader to sync the catalog source soon. Point a git webhook here. It needs no bearer token and
-        ignores the body: the content always comes from the source itself. The leader runs at most one sync of a
-        source every 10 s; calls in between merge into one sync. An unknown source is 404.
+        Asks the leader to sync the catalog source soon. Point a git webhook here, or let the service of
+        an http source call it. It needs no bearer token and ignores the body: the content always comes from the
+        source itself. The leader runs at most one sync of a source every 10 s; calls in between merge into one
+        sync. An unknown source is 404.
       responses:
         "202": {description: The sync is asked for}
         "404": {$ref: '#/components/responses/Problem'}
@@ -961,7 +962,7 @@ components:
       description: >
         The addon is owned by a configured catalog source, or the write conflicts in another way (an addon with
         instances, an overlay in use, a concurrent change). For an owned addon the detail reads "addon <name> is
-        owned by catalog source <source>; change it in git". Change it in the source instead. 2 deletes on an owned addon are
+        owned by catalog source <source>; change it in the source". 2 deletes on an owned addon are
         allowed when no instance uses what they delete: a version whose status is missing, and the addon when
         all its versions are missing. An addon of a source that is no longer configured is released: the API
         may change it, and the first write sets its source to api.
@@ -1470,8 +1471,8 @@ components:
       required: [name, type, revision, error, errors, last_attempt_at, last_success_at]
       properties:
         name: {type: string}
-        type: {type: string, description: 'git, or the type of a catalog source a private build added'}
-        revision: {type: string, description: 'The last revision that was applied (for git, the commit)'}
+        type: {type: string, description: 'git, http, or the type of a catalog source a private build added'}
+        revision: {type: string, description: 'The last revision that was applied (for git, the commit; for http, the revision of the answer)'}
         error: {type: string, description: 'Why the last sync failed; empty after a good one'}
         errors: {type: object, additionalProperties: {type: string}, description: 'Per addon: why it was left as it was'}
         last_attempt_at: {type: [string, "null"], format: date-time}

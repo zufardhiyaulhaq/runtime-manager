@@ -1,6 +1,6 @@
 # Git catalog
 
-The catalog of addons, versions and overlays can live in git instead of in API calls. runtime-manager reads it and writes it to the database. Git changes are not gated, like API catalog changes.
+The catalog of addons, versions and overlays can live in git instead of in API calls. runtime-manager reads it and writes it to the database. Git changes are not gated, like API catalog changes. To fill the catalog from your own service, see the [HTTP catalog](http-catalog.md).
 
 ```yaml
 catalog_sources:
@@ -47,7 +47,7 @@ A version may use status `available`, `default`, `deprecated` or `blocked`. `mis
 
 ## How a sync applies the files
 
-Each addon is applied on its own, all or nothing:
+An [HTTP catalog](http-catalog.md) uses the same rules: there, "gone from git" means "not in the answer". Each addon is applied on its own, all or nothing:
 
 - **A broken addon folder** keeps its last good state, and its error shows in `errors` of the source status. A broken folder has any of: bad YAML, a YAML anchor or alias (`&x`, `*x`), an unknown field, an unknown file (for example `notes.txt` or `x.yml`), a name that does not match the path, status `missing`, 2 default versions, no `addon.yaml`, or a value the API would refuse with `422`. The other addons still apply.
 - **An addon that the API or another configured source owns** is skipped, and its error says `owned by <owner>`.
@@ -59,7 +59,7 @@ Each addon is applied on its own, all or nothing:
 
 A sync never changes an instance row and never uninstalls anything. But an overlay is part of the values of every running Application it matches: changing or removing an overlay file changes the values of those Applications at their next render. A removed addon folder keeps its overlays, so its running Applications keep their values. Each sync that changed rows writes one audit row (actor `catalog:<source>`, action `sync`, object `catalog_source/<source>`, with the revision and the changed addons) and one `catalog.synced` event.
 
-An addon that a configured source owns can only change in git. The API answers `PATCH` or `DELETE` on the addon, and any write to its versions or overlays, with `409`: `addon <a> is owned by catalog source <s>; change it in git`. 2 deletes are allowed, to clean up what git removed:
+An addon that a configured source owns can only change in its source. The API answers `PATCH` or `DELETE` on the addon, and any write to its versions or overlays, with `409`: `addon <a> is owned by catalog source <s>; change it in the source`. 2 deletes are allowed, to clean up what git removed:
 
 - `DELETE` of a version whose status is `missing`.
 - `DELETE` of the addon when all its versions are `missing` (for example, its folder is gone from git) or it has no versions. Its versions and overlays go with it.
@@ -70,7 +70,7 @@ An addon of a source that is no longer in the config is released: the API may ch
 
 ## When it syncs
 
-The leader syncs each source when it starts to lead, then every `interval`. The first sync after it starts to lead reads the whole source, so a change of the source config (a new `path`, or a `url` of a mirror with the same commits) or of the file rules after an upgrade is applied at once, not only at the next commit. Rows that did not change are not written. Later syncs ask only for what changed since the last revision. To sync sooner, point a git webhook at:
+The leader syncs each source when it starts to lead, then every `interval`. The first sync after it starts to lead reads the whole source, so a change of the source config (a new `path`, or a `url` of a mirror with the same commits) or of the file rules after an upgrade is applied at once, without a new commit. Rows that did not change are not written. Later syncs ask only for what changed since the last revision. To sync sooner, point a git webhook at:
 
 ```
 POST https://<runtime-manager>/v1/catalog-sources/<source>:sync

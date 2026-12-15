@@ -47,7 +47,7 @@ describe('Addons list', () => {
     expect(within(web).getByText('api')).toBeInTheDocument()
     const dns = within(table).getByRole('row', { name: /dns/ })
     expect(within(dns).getByText('git-main')).toBeInTheDocument()
-    expect(within(dns).getByText('Owned by git')).toBeInTheDocument()
+    expect(within(dns).getByText('Owned by a source')).toBeInTheDocument()
     const old = within(table).getByRole('row', { name: /old/ })
     expect(within(old).getByText('Released')).toBeInTheDocument()
   })

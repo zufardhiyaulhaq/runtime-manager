@@ -473,7 +473,7 @@ describe('Addon page, an addon of a catalog source', () => {
   it('is read only and says who owns it', async () => {
     show(['admin'], { ...owned, versions: [version('1.0.0', 'default')] })
     expect(
-      await screen.findByText('Owned by catalog source git-main; change it in git.'),
+      await screen.findByText('Owned by catalog source git-main; change it in the source.'),
     ).toBeInTheDocument()
     await screen.findByRole('table', { name: 'Versions' })
     expect(screen.queryByRole('button', { name: 'Edit addon' })).not.toBeInTheDocument()

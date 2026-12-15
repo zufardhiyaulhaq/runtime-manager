@@ -57,7 +57,7 @@ export default function Addons() {
           <span className="flex flex-wrap items-center gap-2">
             <span className="font-mono">{a.source || 'api'}</span>
             {o === 'owned' && sources.data && (
-              <span className="bg-muted rounded px-1.5 py-0.5 text-xs">Owned by git</span>
+              <span className="bg-muted rounded px-1.5 py-0.5 text-xs">Owned by a source</span>
             )}
             {o === 'released' && (
               <span className="rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
