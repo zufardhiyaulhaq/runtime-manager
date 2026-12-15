@@ -12,8 +12,9 @@
 //
 // The source turns the JSON into the files that a git source gives, one for
 // each addon, version and overlay, and keeps every field. The core parses,
-// checks and applies them, so a bad field breaks only its own addon. Only an
-// answer that cannot become a list of files fails as a whole.
+// checks and applies them, so a bad field breaks only its own addon. An answer
+// fails as a whole when it cannot become a list of files, or when a JSON
+// reader would change it with no error (see checkBody).
 package http
 
 import (
@@ -36,6 +37,7 @@ import (
 
 	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/catalog/internal/limit"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/internal/safeurl"
 )
 
@@ -172,13 +174,17 @@ func cause(err error) error {
 type object = map[string]json.RawMessage
 
 // ToSnapshot turns the body of an answer into a snapshot. When its revision
-// equals since, changed is false and the list is not read. An answer that
+// equals since, changed is false and the list is only checked as JSON. An answer that
 // breaks a rule for the whole answer is an error. The error names the addon
 // and the rule, and holds no other value.
 func ToSnapshot(body []byte, since string) (snap adapter.CatalogSnapshot, changed bool, err error) {
 	var top object
 	if err := json.Unmarshal(body, &top); err != nil || top == nil {
 		return adapter.CatalogSnapshot{}, false, errors.New("the answer is not a JSON object")
+	}
+	count, err := checkBody(body)
+	if err != nil {
+		return adapter.CatalogSnapshot{}, false, err
 	}
 	rev, err := text(top, "revision")
 	if err != nil {
@@ -195,6 +201,8 @@ func ToSnapshot(body []byte, since string) (snap adapter.CatalogSnapshot, change
 		return adapter.CatalogSnapshot{}, false, errors.New(`the answer has a new revision but no "addons" list`)
 	case len(addons) == 0:
 		return adapter.CatalogSnapshot{}, false, errors.New(`the "addons" list is empty`)
+	case count > limit.Files:
+		return adapter.CatalogSnapshot{}, false, fmt.Errorf("the answer has %d addons, versions and overlays; the limit is %d", count, limit.Files)
 	}
 	items, err := named("addon", "name", addons)
 	if err != nil {

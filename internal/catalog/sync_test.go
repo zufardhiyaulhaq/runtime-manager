@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"sort"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
+	cathttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/catalog/http"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/driver/argocdhelm"
 )
 
@@ -615,6 +618,52 @@ func TestFetchErrorChangesNothing(t *testing.T) {
 	if last != "" {
 		t.Errorf("since = %q after a failed sync, want a full read", last)
 	}
+	if st := e.status(); st.Error != "" {
+		t.Errorf("status = %+v", st)
+	}
+}
+
+// JSON readers keep the last of 2 equal keys. A service that sends "overlays"
+// twice must not delete the overlays, and the status must show the error.
+func TestHTTPCatalogWithAKeyTwiceChangesNothing(t *testing.T) {
+	const addon = `"name":"web","target_namespace":"web",
+		"versions":[{"version":"1.0.0","status":"default","artifact":{"repo_url":"https://charts.example.com","chart":"web","target_revision":"1.0.0"}}],
+		"overlays":[{"name":"prod","selector":"env=prod","values":{"city":"Malmo"}}]`
+	good := `{"revision":"r1","addons":[{` + addon + `}]}`
+	answer := good
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(answer)) }))
+	defer srv.Close()
+	e := newSyncEnv(t)
+	src, err := cathttp.New(cathttp.Options{Name: "git1", URL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.sy.Sources["git1"], e.sy.Types["git1"] = src, "http"
+	e.sync()
+	before, err := e.st.GetOverlay(bg, "web", "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, c := range map[string]struct{ answer, want string }{
+		"2 overlays lists": {`{"revision":"r2","addons":[{` + addon + `,"overlays":[]}]}`, `addon "web": the key "overlays" is set twice`},
+		"Latin-1":          {strings.Replace(strings.Replace(good, "Malmo", "Malm\xf6", 1), "r1", "r3", 1), "not valid UTF-8"},
+	} {
+		answer = c.answer
+		e.now = e.now.Add(time.Minute)
+		if err := e.sy.Sync(bg, "git1", false); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+		if got, err := e.st.GetOverlay(bg, "web", "prod"); err != nil || got.RV != before.RV {
+			t.Errorf("%s: overlay = %+v, %v; want it as before", name, got, err)
+		}
+		if st := e.status(); st.Revision != "r1" || !strings.Contains(st.Error, c.want) || strings.Contains(st.Error, "Malm") {
+			t.Errorf("%s: status = %+v, want r1 and the error %q", name, st, c.want)
+		}
+	}
+
+	answer = good
+	e.sync()
 	if st := e.status(); st.Error != "" {
 		t.Errorf("status = %+v", st)
 	}

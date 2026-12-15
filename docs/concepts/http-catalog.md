@@ -58,12 +58,19 @@ You can also ignore `since` and always send the full catalog. A change with the 
 In these cases nothing changes. The last good catalog stays, and the error shows in `error` of the source status:
 
 - The body is not a JSON object, or `revision` is missing, empty or not a string.
+- A key is set twice in one object, at any depth, also inside `default_values`, `values_schema` and `values`. Many JSON readers keep only the last one, so a second `"overlays": []` could delete overlays with no error.
+- The body is not valid UTF-8, or a text has half of a surrogate pair as an escape, such as `\ud800` with no second half.
 - `revision` is new, and `addons` is missing or empty. So a broken service cannot make the whole catalog `missing`.
 - An addon has no `versions` or no `overlays`, or one of them is `null`.
 - `addons`, `versions` or `overlays` is not a list of objects.
 - 2 addons have the same name, or 2 versions or 2 overlays of one addon have the same name.
 - A name is missing, is empty, holds a `/`, or is `.` or `..`. This is the `name` of an addon or an overlay, and the `version` of a version.
 - A name or the revision holds a NUL character.
+- The answer has more than 10,000 addons, versions and overlays in total. A git catalog has the same limit for its files.
+
+The rules for the body and for `revision` also hold when `revision` equals `since`.
+
+The names of the top-level fields are exact: `Addons` is not `addons`. runtime-manager ignores an unknown field at the top level.
 
 ## When one addon fails
 

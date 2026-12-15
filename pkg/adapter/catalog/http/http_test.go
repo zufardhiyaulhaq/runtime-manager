@@ -28,13 +28,15 @@ const example = `{"revision": "r42",
     "overlays": [{"name": "prod", "selector": "env=prod", "priority": 10, "values": {"replicas": 3}}]}]}`
 
 // answer is an answer with revision r1 and one addon for each body. An addon
-// with no versions or overlays gets an empty list: the last value of a key
-// wins, so the empty lists go first.
+// with no versions or overlays gets an empty list.
 func answer(addons ...string) []byte {
 	for i, a := range addons {
-		if rest, ok := strings.CutPrefix(a, "{"); ok {
-			addons[i] = `{"versions":[],"overlays":[],` + rest
+		for _, list := range []string{`"overlays":`, `"versions":`} {
+			if rest, ok := strings.CutPrefix(a, "{"); ok && !strings.Contains(a, list) {
+				a = "{" + list + "[]," + rest
+			}
 		}
+		addons[i] = a
 	}
 	return []byte(`{"revision":"r1","addons":[` + strings.Join(addons, ",") + `]}`)
 }
@@ -196,6 +198,49 @@ func TestToSnapshotWholeAnswerErrors(t *testing.T) {
 		{"version with no version", string(answer(`{"name":"a","versions":[{"k8s_min":"s3cr3t"}]}`)), []string{`addon "a"`, "version 1", `"version"`}},
 		{"overlay with no name", string(answer(`{"name":"a","overlays":[{"selector":"s3cr3t"}]}`)), []string{`addon "a"`, "overlay 1", `"name"`}},
 	}
+	overlay := func(fields string) string {
+		return string(answer(`{"name":"a","overlays":[{"name":"o"},{"name":"prod",` + fields + `}]}`))
+	}
+	version := func(fields string) string {
+		return string(answer(ok, `{"name":"a","versions":[{"version":"1.0.0",`+fields+`}]}`))
+	}
+	const twice = "a key is set twice"
+	tests = append(tests,
+		test{"addons in other case", `{"revision":"r1","Addons":[` + ok + `]}`, []string{`no "addons" list`}},
+		test{"2 revisions", `{"revision":"r0","addons":[],"revision":"s3cr3t"}`, []string{`the key "revision" is set twice`}},
+		test{"2 addons lists", `{"revision":"r1","addons":[` + ok + `],"addons":[]}`, []string{`the key "addons" is set twice`}},
+		test{"2 equal keys in an unknown field", `{"revision":"r1","addons":[` + ok + `],"s3cr3t":{"s3cr3t":1,"s3cr3t":1}}`, []string{twice}},
+		test{"2 equal unknown fields", `{"revision":"r1","addons":[` + ok + `],"s3cr3t":1,"s3cr3t":1}`, []string{twice}},
+		test{"2 overlays lists", string(answer(ok, `{"name":"a","overlays":[{"name":"prod","selector":"s3cr3t"}],"overlays":[]}`)), []string{`addon "a": the key "overlays" is set twice`}},
+		test{"2 overlays lists, one escaped", string(answer(`{"name":"a","overlays":[{"name":"prod"}],"\u006fverlays":[]}`)), []string{`addon "a": the key "overlays" is set twice`}},
+		test{"2 addon names", string(answer(`{"name":"a","name":"b"}`)), []string{"addon", `the key "name" is set twice`}},
+		test{"2 equal keys, addon with no name", string(answer(ok, `{"category":"s3cr3t","category":"s3cr3t"}`)), []string{"addon 2 of the list", `the key "category" is set twice`}},
+		test{"2 equal keys in a version", version(`"status":"s3cr3t","status":"default"`), []string{`addon "a": version "1.0.0": the key "status" is set twice`}},
+		test{"2 equal keys in an artifact", version(`"artifact":{"chart":"s3cr3t","chart":"c"}`), []string{`addon "a": version "1.0.0": "artifact": a key is set twice`}},
+		test{"2 equal keys in default_values", version(`"default_values":{"a":[{"s3cr3t":1,"b":{},"s3cr3t":2}]}`), []string{`addon "a": version "1.0.0": "default_values": a key is set twice`}},
+		test{"2 equal keys in values_schema", version(`"values_schema":{"properties":{"s3cr3t":{},"s3cr3t":{}}}`), []string{`version "1.0.0": "values_schema"`, twice}},
+		test{"2 equal keys in an overlay", overlay(`"priority":12345,"priority":1`), []string{`addon "a": overlay "prod": the key "priority" is set twice`}},
+		test{"2 equal unknown keys in an overlay", overlay(`"s3cr3t":1,"s3cr3t":1`), []string{`addon "a": overlay "prod": a key is set twice`}},
+		test{"2 equal keys in values", overlay(`"values":{"s3cr3t":1,"s3cr3t":1}`), []string{`addon "a": overlay "prod": "values": a key is set twice`}},
+		test{"a value is not UTF-8", overlay("\"values\":{\"city\":\"s3cr3t Malm\xf6\"}"), []string{`addon "a": overlay "prod": "values":`, "not valid UTF-8"}},
+		test{"a key is not UTF-8", overlay("\"values\":{\"s3cr3t\xf6\":1}"), []string{`addon "a": overlay "prod": "values":`, "not valid UTF-8"}},
+		test{"the revision is not UTF-8", "{\"revision\":\"s3cr3t\xf6\",\"addons\":[" + ok + "]}", []string{`"revision":`, "not valid UTF-8"}},
+		test{"an unknown field is not UTF-8", "{\"revision\":\"r1\",\"foo\":\"s3cr3t\xf6\",\"addons\":[" + ok + "]}", []string{"not valid UTF-8"}},
+	)
+	for what, text := range map[string]string{
+		"first half alone":   `s3cr3t\ud800`,
+		"first half, text":   `s3cr3t\uD83Dxxxxxx`,
+		"first half, escape": `s3cr3t\ud83d\n12345`,
+		"2 first halves":     `s3cr3t\ud83d\ud83d\ude00`,
+		"first half, letter": `s3cr3t\ud83d\u0041`,
+		"second half alone":  `s3cr3t\uDE00`,
+		"after a backslash":  `s3cr3t\\\ud800`,
+	} {
+		tests = append(tests,
+			test{"surrogate in a value, " + what, overlay(`"values":{"a":"` + text + `"}`), []string{`addon "a": overlay "prod": "values":`, "surrogate pair"}},
+			test{"surrogate in a key, " + what, overlay(`"values":{"` + text + `":1}`), []string{`addon "a": overlay "prod": "values":`, "surrogate pair"}},
+		)
+	}
 	for _, n := range []string{"", "a/b", ".", "..", "a\x00b"} {
 		j, _ := json.Marshal(n)
 		tests = append(tests,
@@ -234,6 +279,50 @@ func TestToSnapshotErrorQuotesNames(t *testing.T) {
 	_, _, err := cathttp.ToSnapshot(answer(`{"name":"`+name+`"}`, `{"name":"`+name+`"}`), "")
 	if err == nil || strings.Contains(err.Error(), "\n") || len(err.Error()) > 500 {
 		t.Errorf("error = %.600q, want one short line", err)
+	}
+}
+
+// The error of a broken body names an addon too, by its name.
+func TestToSnapshotBodyErrorQuotesNames(t *testing.T) {
+	name := `a\nlevel=ERROR fake` + strings.Repeat("x", 5000)
+	_, _, err := cathttp.ToSnapshot(answer(`{"name":"`+name+`","overlays":[{"name":"`+name+`","values":{"a":1,"a":2}}]}`), "")
+	if err == nil || strings.Contains(err.Error(), "\n") || len(err.Error()) > 500 || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("error = %.600q, want one short line", err)
+	}
+}
+
+// Top-level names are exact. Another case is an unknown field, which is
+// ignored and sets nothing.
+func TestToSnapshotTopLevelNamesAreExact(t *testing.T) {
+	body := `{"Revision":"r0","revision":"r1","REVISION":"r2","Addons":[],"addons":[{"name":"a","versions":[],"overlays":[]}],"ADDONS":null,"foo":{"a":1}}`
+	snap, changed, err := cathttp.ToSnapshot([]byte(body), "r0")
+	if err != nil || !changed || snap.Revision != "r1" || len(snap.Files) != 1 {
+		t.Errorf("snapshot = %+v, changed = %v, err = %v", snap, changed, err)
+	}
+}
+
+// A git source has the same limit.
+func TestToSnapshotFileLimit(t *testing.T) {
+	list := func(format string, n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, ","+format, i)
+		}
+		return b.String()[1:]
+	}
+	// 2 addons, 5000 versions and the overlays.
+	body := func(overlays int) []byte {
+		return answer(`{"name":"a","versions":[`+list(`{"version":"1.0.%d"}`, 5000)+`]}`,
+			`{"name":"b","overlays":[`+list(`{"name":"o%d","values":{"overlays":[1,2,3]}}`, overlays)+`]}`)
+	}
+	if got := files(t, body(4998)); len(got) != 10000 {
+		t.Errorf("%d files, want 10000", len(got))
+	}
+	for name, b := range map[string][]byte{"overlays": body(4999), "addons": answer(list(`{"name":"a%d","versions":[],"overlays":[]}`, 10001))} {
+		snap, changed, err := cathttp.ToSnapshot(b, "")
+		if err == nil || changed || snap.Files != nil || !strings.Contains(err.Error(), "10000") {
+			t.Errorf("%s: %d files, changed = %v, err = %v, want an error with the limit", name, len(snap.Files), changed, err)
+		}
 	}
 }
 
@@ -279,14 +368,13 @@ func TestToSnapshotValuesSurviveYAML(t *testing.T) {
 		"every character, plain":   strings.NewReplacer(`\u2028`, "\u2028", `\u2029`, "\u2029").Replace(plain.String()),
 		"escaped slash":            `"https:\/\/example.com\/a"`,
 		"surrogate pair":           `"\` + `ud83d\` + `ude00"`,
-		"half a surrogate pair":    `"a\` + `ud800b"`,
-		"not UTF-8":                "\"a\xffb\"",
+		"text of an escape":        `"\\ud800 \\\\udc00"`,
+		"a key in 2 objects":       `[{"a":1},{"a":{"a":2}},"a","a"]`,
 		"escapes":                  `"\"\\\b\f\n\r\t\` + `u0041"`,
 		"long string":              long,
 		"strings that look typed":  `["2020-01-01","yes","null","~","0x1F","1e3","010","<<","&a","*a","!!binary eA==","- a","# a","a: b","%TAG","---",""," a "]`,
 		"keys that look typed":     `{"true":1,"1":2,"~":3,"":4,"<<":{"a":1},"2020-01-01":5,"a: b":6,"a\/b":7,"\` + `ud83d\` + `ude00":8}`,
 		"keys in different case":   `{"key":1,"KEY":2,"Key":3}`,
-		"a key that is set twice":  `{"a":1,"a":2}`,
 		"big and small numbers":    `[9007199254740993,9223372036854775807,-9223372036854775808,18446744073709551615,12345678901234567890123,1e308,5e-324,1e-400]`,
 		"numbers in every form":    `[0,-0,-1,1.0,1.50,1e3,1E3,1e+3,1.5E-3,-0.0,0e0,100000000000000000000]`,
 		"true, false, null, empty": `[true,false,null,{},[],[[]],{"a":{}}]`,

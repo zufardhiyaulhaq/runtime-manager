@@ -104,14 +104,13 @@ func TestContractEmptyFields(t *testing.T) {
 		{addon, `"overlays":null`, false},
 		{version, `"values_schema":null`, false},
 		{version, `"status":"missing"`, false},
-		{version, `"artifact":null`, false},
-		{addon, `"target_namespace":null`, false},
-		{addon, `"name":null`, false},
+		{`{"name":"a","target_namespace":"x","versions":[{"version":"1",%}]}`, `"artifact":null`, false},
+		{`{"name":"a",%}`, `"target_namespace":null`, false},
+		{`{"target_namespace":"x",%}`, `"name":null`, false},
 		{addon, `"source":null`, false},
-		{overlay, `"name":null`, false},
+		{`{"name":"a","target_namespace":"x","overlays":[{%}]}`, `"name":null`, false},
 		{overlay, `"created_at":null`, false},
 	} {
-		// A repeated key has its last value, so the fields go last.
 		body := answer(strings.Replace(c.in, "%", c.fields, 1))
 		err := adaptercontract.ValidateResponse("catalog", httptest.NewRequest("GET", "/catalog", nil), 200,
 			http.Header{"Content-Type": {"application/json"}}, body)

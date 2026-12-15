@@ -44,6 +44,13 @@ info:
     An answer that is wrong as a whole. In these cases the call is a failure:
 
     - The body is not a JSON object.
+    - A key is set twice in one object, at any depth. This is also true inside
+      `default_values`, `values_schema` and `values`, and in a field that this
+      file does not name. Many JSON readers keep only the last one, so a second
+      `overlays: []` could delete overlays with no error.
+    - The body is not valid UTF-8.
+    - A text has half of a surrogate pair as an escape, such as `\ud800` with no
+      second half. A correct pair such as `\ud83d\ude00` is fine.
     - `revision` is missing, empty or not a string.
     - `revision` is new and `addons` is missing or empty. So a broken service
       cannot remove your whole catalog.
@@ -55,6 +62,14 @@ info:
     - An addon or an overlay has no `name`, or a version has no `version`.
     - One of these names is empty, holds a `/`, or is `.` or `..`.
     - One of these names or the revision holds a NUL character.
+    - The answer has more than 10,000 addons, versions and overlays in total.
+
+    The rules for the body and for `revision` also hold when nothing changed
+    since `since`.
+
+    The names of the top-level fields are exact. `Addons` is not `addons`: it is
+    a field that this file does not name. runtime-manager ignores such a field
+    at the top level.
 
     An empty list removes. With `versions: []`, all versions of the addon get
     the status `missing`. With `overlays: []`, all its overlays are deleted.
