@@ -160,7 +160,9 @@ func TestCleanLines(t *testing.T) {
 		{"missing in an object", "/clusters/c1", 200, jsonHeader, `{"name":"s3cr3t","endpoint":{"host":"s3cr3t"}}`, "/endpoint/server: required"},
 		{"missing at the top", "/clusters", 200, jsonHeader, `{"s3cr3t":"s3cr3t"}`, "/clusters: required"},
 		{"2 problems", "/clusters/c1", 200, jsonHeader, `{"name":["s3cr3t"],"endpoint":"s3cr3t"}`, "/endpoint: type\n/name: type"},
-		{"a key that needs an escape", "/clusters/c1", 200, jsonHeader, `{"name":"s3cr3t","labels":{"example.com/a~b":["s3cr3t"]},"endpoint":{"server":"s3cr3t"}}`, "/labels/example.com~1a~0b: type"},
+		{"a map key", "/clusters/c1", 200, jsonHeader, `{"name":"s3cr3t","labels":{"s3cr3t":["s3cr3t"]},"endpoint":{"server":"s3cr3t"}}`, "/labels/*: type"},
+		{"a map key that is a number", "/clusters/c1", 200, jsonHeader, `{"name":"s3cr3t","labels":{"12345":["s3cr3t"]},"endpoint":{"server":"s3cr3t"}}`, "/labels/*: type"},
+		{"null", "/clusters/c1", 200, jsonHeader, `{"name":null,"endpoint":{"server":null}}`, "/endpoint/server: type\n/name: type"},
 		{"not JSON", "/clusters/c1", 200, jsonHeader, `s3cr3t`, "body: not valid JSON"},
 		{"empty", "/clusters/c1", 200, jsonHeader, ``, "body: not valid JSON"},
 		{"content type", "/clusters/c1", 200, http.Header{"Content-Type": {"text/s3cr3t"}}, ok, "header Content-Type: not in the contract"},
@@ -176,6 +178,39 @@ func TestCleanLines(t *testing.T) {
 				t.Errorf("Clean = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// A key of a map comes from the service. It can hold a secret, or a newline
+// that makes a false line.
+func TestCleanHidesMapKey(t *testing.T) {
+	err := validateInventory("/clusters", 200, jsonHeader, `{"clusters":[
+		{"name":"c1","labels":{"a\nPASS fake":1},"endpoint":{"server":"https://10.0.0.10:6443"}},
+		{"name":"c2","labels":{"s3cr3t-key":1},"endpoint":{"server":"https://10.0.0.11:6443"}}]}`)
+	want := "/clusters/0/labels/*: type\n/clusters/1/labels/*: type"
+	if got := adaptercontract.Clean(err); got != want {
+		t.Errorf("Clean = %q, want %q", got, want)
+	}
+}
+
+// A wrong name is a mistake of the caller, not of the service.
+func TestCleanUnknownContract(t *testing.T) {
+	r := httptest.NewRequest("GET", "/clusters", nil)
+	_, loadErr := adaptercontract.Load("nope")
+	_, examplesErr := adaptercontract.Examples("nope", "GET", "/clusters", 200)
+	for name, err := range map[string]error{
+		"Load":             loadErr,
+		"Examples":         examplesErr,
+		"ValidateRequest":  adaptercontract.ValidateRequest("nope", r, nil),
+		"ValidateResponse": adaptercontract.ValidateResponse("nope", r, 200, jsonHeader, []byte(`{}`)),
+	} {
+		if got, want := adaptercontract.Clean(err), `contract file "nope": does not exist`; got != want {
+			t.Errorf("%s: Clean = %q, want %q", name, got, want)
+		}
+	}
+	_, err := adaptercontract.Examples("inventory", "GET", "/nope", 200)
+	if got, want := adaptercontract.Clean(err), `contract file "inventory": has no GET /nope`; got != want {
+		t.Errorf("Clean = %q, want %q", got, want)
 	}
 }
 

@@ -20,6 +20,8 @@ info:
     - It reads at most 8 MiB of an answer. A larger answer is a failure.
     - Send `200` for a good answer. runtime-manager reads any other `2xx` in
       the same way.
+    - Send the header `Content-Type: application/json` with each answer that
+      has a body. runtime-manager does not read it today.
     - A `404` means that your service has no kubeconfig for this cluster. Any
       other status that is not `2xx` is a failure.
     - The error of a failed call names the URL and the status code. It never
@@ -27,11 +29,12 @@ info:
     - It ignores a field in an answer that it does not know.
     - It keeps the kubeconfig in memory only. It never stores it or logs it.
 
-    The kubeconfig must hold its login inline. runtime-manager refuses one
-    that names a file (`tokenFile`, `client-certificate`, `client-key`,
+    The kubeconfig must hold its login inline. runtime-manager checks only the
+    cluster and the user of the `current-context`. It refuses one that names a
+    file (`tokenFile`, `client-certificate`, `client-key`,
     `certificate-authority`) or a command (`exec`, `auth-provider`). Use
-    `token`, `client-certificate-data`, `client-key-data` and
-    `certificate-authority-data`.
+    `token`, or `client-certificate-data` with `client-key-data`, or `username`
+    with `password`. Use `certificate-authority-data` for the CA.
 
     Your service must ignore a field in the request that it does not know. A
     later minor version can add one.

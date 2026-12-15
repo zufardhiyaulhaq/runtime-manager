@@ -113,6 +113,32 @@ func TestContractExamples(t *testing.T) {
 	}
 }
 
+// The contract and the adapter agree on null: an optional field can be null,
+// and it is the same as a field that is not there.
+func TestContractNullFields(t *testing.T) {
+	const cluster = `{"name":"c1","env":null,"provider":null,"labels":null,"endpoint":{"server":"https://10.0.0.10:6443","ca_data":null,"server_name":null,"proxy_url":null}}`
+	const nullLabel = `{"name":"c1","labels":{"team":null},"endpoint":{"server":"https://10.0.0.10:6443"}}`
+	header := http.Header{"Content-Type": {"application/json"}}
+	for _, body := range []string{cluster, nullLabel} {
+		list := `{"clusters":[` + body + `]}`
+		for path, b := range map[string]string{"/clusters/c1": body, "/clusters": list} {
+			if err := adaptercontract.ValidateResponse("inventory", httptest.NewRequest("GET", path, nil), 200, header, []byte(b)); err != nil {
+				t.Errorf("GET %s: the contract refuses null: %s", path, adaptercontract.Clean(err))
+			}
+		}
+		got, err := (&contractServer{status: 200, body: []byte(body)}).inventory(t, "").Get(t.Context(), "c1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Env != "" || got.Provider != "" || got.Labels["team"] != "" || got.Endpoint != (adapter.Endpoint{Server: "https://10.0.0.10:6443"}) {
+			t.Errorf("a null field is not empty: %+v", got)
+		}
+		if l, err := (&contractServer{status: 200, body: []byte(list)}).inventory(t, "").List(t.Context()); err != nil || len(l) != 1 {
+			t.Errorf("List = %d clusters, %v", len(l), err)
+		}
+	}
+}
+
 // decodeExample refuses a field that the adapter does not read: the contract
 // must not show one.
 func decodeExample(t *testing.T, body []byte, v any) {
