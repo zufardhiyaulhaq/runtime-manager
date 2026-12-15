@@ -87,7 +87,8 @@ func TestEventTypesMatchSource(t *testing.T) {
 var (
 	sqlComment  = regexp.MustCompile(`--[^\n]*`)
 	sqlFunction = regexp.MustCompile(`(?is)CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(\w+)\s*\(.*?\$\$(.*?)\$\$`)
-	sqlInsert   = regexp.MustCompile(`(?i)INSERT\s+INTO\s+events\b`)
+	sqlNamed    = regexp.MustCompile(`\$[A-Za-z_]\w*\$`)
+	sqlInsert   = regexp.MustCompile(`(?i)INSERT\s+INTO\s+(?:"?\w+"?\s*\.\s*)?"?events\b`)
 	sqlType     = regexp.MustCompile(`(?is)^INSERT\s+INTO\s+events\s*\(\s*type\s*,[^)]*\)\s*VALUES\s*\(\s*(.*)`)
 	sqlLiteral  = regexp.MustCompile(`^'([^']*)'\s*,`)
 	sqlState    = regexp.MustCompile(`(?i)^'([^']*)'\s*\|\|\s*lower\(NEW\.state\)\s*,`)
@@ -99,9 +100,14 @@ var (
 
 // sqlEventTypes gives the event types that the migrations write. A function
 // that a later migration replaces counts only in its last form. A type that it
-// cannot read is an error, so no type can hide.
+// cannot read is an error, and so is a form that could hide one: a function in
+// named quotes, a table name with a schema or in quotes, and 2 rows in one
+// INSERT.
 func sqlEventTypes(sql string) ([]string, error) {
 	sql = sqlComment.ReplaceAllString(sql, "")
+	if q := sqlNamed.FindString(sql); q != "" {
+		return nil, fmt.Errorf("migrations: this test cannot read a function in %s quotes; use $$", q)
+	}
 	bodies := map[string]string{"": sqlFunction.ReplaceAllString(sql, "")}
 	for _, m := range sqlFunction.FindAllStringSubmatch(sql, -1) {
 		bodies[m[1]] = m[2]
@@ -123,7 +129,7 @@ func sqlEventTypes(sql string) ([]string, error) {
 // sqlInsertTypes reads the type of the INSERT statement at the start of stmt.
 func sqlInsertTypes(stmt, all string) (types []string, ok bool) {
 	m := sqlType.FindStringSubmatch(stmt)
-	if m == nil {
+	if m == nil || !oneRow(m[1]) {
 		return nil, false
 	}
 	if lit := sqlLiteral.FindStringSubmatch(m[1]); lit != nil {
@@ -151,6 +157,26 @@ func sqlInsertTypes(stmt, all string) (types []string, ok bool) {
 		types = append(types, r[1])
 	}
 	return types, len(types) > 0
+}
+
+// oneRow reports whether a VALUES list has only one row. row starts after the
+// "(" of the first one.
+func oneRow(row string) bool {
+	depth, quoted := 1, false
+	for i, r := range row {
+		switch {
+		case r == '\'':
+			quoted = !quoted
+		case quoted:
+		case r == '(':
+			depth++
+		case r == ')':
+			if depth--; depth == 0 {
+				return !strings.HasPrefix(strings.TrimSpace(row[i+1:]), ",")
+			}
+		}
+	}
+	return false
 }
 
 // eventWriter is the only Go file that may insert into the table events.
@@ -213,6 +239,11 @@ func TestEventSourceReaders(t *testing.T) {
 		{"select", "INSERT INTO events (type) SELECT 'a.b'", nil, false},
 		{"replaced", fn("f", insert("'a.old'")) + fn("f", insert("'a.new'")), []string{"a.new"}, true},
 		{"comment", "-- INSERT INTO events\n", nil, true},
+		{"a function with a named quote", strings.ReplaceAll(fn("f", insert("'a.b'")), "$$", "$fn$") + fn("g", insert("'a.c'")), nil, false},
+		{"a schema", strings.Replace(fn("f", insert("'a.b'")), "INTO events", "INTO public.events", 1), nil, false},
+		{"a quoted table", strings.Replace(fn("f", insert("'a.b'")), "INTO events", `INTO "public"."events"`, 1), nil, false},
+		{"2 rows", fn("f", "INSERT INTO events (type, data) VALUES ('a.b', f('),')), ('a.c', '{}');"), nil, false},
+		{"1 row with a call", fn("f", "INSERT INTO events (type, data) VALUES ('a.b', f('),(', 1)) ON CONFLICT DO NOTHING;"), []string{"a.b"}, true},
 		{"another table", "INSERT INTO event_deliveries (event_id) VALUES ('x');", nil, true},
 	} {
 		got, err := sqlEventTypes(c.sql)
@@ -230,6 +261,7 @@ func TestEventSourceReaders(t *testing.T) {
 		{"variable", `tx.Event(typ, "k", "x", nil)`, nil, false},
 		{"joined", `tx.Event("a."+state, "k", "x", nil)`, nil, false},
 		{"raw insert", `tx.Exec("INSERT INTO events (type) VALUES ('a.b')")`, nil, false},
+		{"raw insert with a schema", `tx.Exec("INSERT INTO public.events (type) VALUES ('a.b')")`, nil, false},
 	} {
 		got, err := goEventTypes("internal/x/x.go", []byte("package x\nfunc f() { "+c.code+" }\n"))
 		if (err == nil) != c.ok || !slices.Equal(got, c.want) {

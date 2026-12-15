@@ -75,7 +75,7 @@ func New(o Options) (*Source, error) {
 		return nil, fmt.Errorf("catalog http %q: %s", o.Name, msg)
 	}
 	u, err := url.Parse(o.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return fail("url must start with http:// or https:// and have a host")
 	}
 	if u.User != nil {

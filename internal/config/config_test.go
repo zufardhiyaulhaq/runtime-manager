@@ -450,6 +450,7 @@ func TestConfigHTTPCatalogSourceErrors(t *testing.T) {
 		"file url":           {"url: file:///secret-host", scheme},
 		"no scheme":          {"url: secret-host.example.com", scheme},
 		"no host":            {"url: https:///secret-host", "host"},
+		"a port and no host": {"url: 'https://:8443/secret-host'", "have a host"},
 		"not a url":          {"url: 'https://secret-host.example.com/%zz'", "url"},
 		"user":               {"url: https://secret-host@catalog.example.com", "token_env"},
 		"user and password":  {"url: https://u:secret-host@catalog.example.com", "token_env"},

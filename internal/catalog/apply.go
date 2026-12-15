@@ -212,7 +212,7 @@ func applyAddon(tx *store.Tx, source string, af AddonFiles, configured func(stri
 		inGit[v.Version] = true
 	}
 	// Order keeps the one-default index valid at every statement: first a
-	// version that left git (a default among them stops being one), then
+	// version that left the source (a default among them stops being one), then
 	// the versions that are not default (an old default is demoted here),
 	// and the default one last.
 	for _, v := range cur {
