@@ -51,6 +51,25 @@ Known limits:
 - Roles are global (`viewer`, `operator`, `admin`). There is no scope per team or per cluster.
 - Traces are the only OpenTelemetry signal.
 
+### Adapters in 0.1.0
+
+A build from `main` that does not know the command `adapter-check` does not have these parts. They need no migration.
+
+New:
+
+- **5 contract files.** [`api/adapters`](../api/adapters) has one OpenAPI file for each service that you can build: `inventory.yaml`, `access.yaml`, `approval.yaml`, `events.yaml` and `catalog.yaml`. The calls of the first 4 did not change, so a service that follows the docs needs no change. See [Write an adapter service](concepts/adapters.md#write-an-adapter-service).
+- **The command `runtime-manager adapter-check`.** It tests such a service against its contract. See [adapter-check](reference/adapter-check.md).
+- **The catalog type `http`.** The catalog can come from your own service. In each addon, both lists `versions` and `overlays` are required. An empty list removes what was there. See [HTTP catalog](concepts/http-catalog.md).
+- **The event type `adapter.check`.** Only `adapter-check` sends it. Drop it, and answer with a `2xx`.
+
+Check these:
+
+- **Your event receivers must refuse a bad signature and a timestamp more than 5 minutes from their clock.** This is a rule of the contract now. runtime-manager still sends events to a receiver that does not, but anybody who finds its URL can send it events, and `adapter-check events` fails. See [the webhook](concepts/events.md#the-webhook).
+- **The name `http` is reserved for a catalog source.** A private build that adds its own source with this name does not start. Give the source another name.
+- **The `priority` of an overlay must be from -2147483648 to 2147483647.** The API answers `422` for another number. In a catalog source it breaks only its own addon, which keeps its last good state. Before, it also stopped the sync of the addons after it.
+- **The text of one error is different.** A write to an addon that a source owns still answers `409`, but the text now ends with `change it in the source`. Before, it was `change it in git`.
+- **2 extensions of `api/openapi.yaml` are replaced.** `x-inventory-http-protocol` and `x-access-http-protocol` had the calls of an inventory and an access provider. Now each has only `contract`, the path of the contract file. A tool that reads them must read that file.
+
 ## Changes on main before 0.1.0
 
 This section has the changes on `main` after 2026-12-12. No release has them yet, and 0.1.0 will be the first. Read it when you run an older build from `main`. First look [which build you have](#which-build-you-have). Then do the steps in this order: [before the upgrade](#before-the-upgrade), [the upgrade from a clone](setup/install.md#upgrade-from-a-clone) with [what happens during the rollout](#during-the-rollout), and [after the upgrade](#after-the-upgrade). [What works in another way](#what-works-in-another-way) has the other changes.
@@ -70,7 +89,7 @@ Run it before the first try of the upgrade. The first new pod migrates the datab
 | `5` or less | `main` from before 2026-12-13. It cannot adopt clusters: the API has no `POST /v1/clusters/{c}:adopt`. | Every step. |
 | `6` | `main` of 2026-12-13. It is the first build that can adopt clusters. | Every step. |
 | `9` | `main` of 2026-12-14. It has a part of the changes already. | Before the upgrade, only steps 1, 3, 5, 6 and 9. |
-| `11` | It has all migrations of this section. | Nothing, if the build is from `main`. |
+| `11` | It has all migrations of this section. | No step, if the build is from `main`. Read [Adapters in 0.1.0](#adapters-in-010). |
 | Another number | A build from a branch. | Every step. |
 
 The text below calls a build by this number, for example "a build with migration `9`".

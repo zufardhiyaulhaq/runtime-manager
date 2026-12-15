@@ -28,6 +28,8 @@
 ## Reference
 
 - [Configuration](reference/configuration.md): every config key, and the OpenTelemetry env vars.
+- [adapter-check](reference/adapter-check.md): test an adapter service that you built.
+- Contracts for an adapter service (OpenAPI): [inventory](../api/adapters/inventory.yaml), [access](../api/adapters/access.yaml), [approval](../api/adapters/approval.yaml), [events](../api/adapters/events.yaml), [catalog](../api/adapters/catalog.yaml). Start with [Write an adapter service](concepts/adapters.md#write-an-adapter-service).
 - [Upgrading](upgrading.md): the upgrade policy, release notes and release recovery.
 - [HTTP API (OpenAPI)](../api/openapi.yaml)
 - [Design](design/2026-12-08-runtime-manager-design.md)

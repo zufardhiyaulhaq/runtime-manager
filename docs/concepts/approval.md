@@ -33,7 +33,7 @@ A rule with any other kind stops the server at start, and the error lists the ki
 
 ## The http gate
 
-runtime-manager talks to your approval service in 3 calls. The full contract is the OpenAPI file [`api/adapters/approval.yaml`](../../api/adapters/approval.yaml).
+runtime-manager talks to your approval service in 3 calls. The full contract is the OpenAPI file [`api/adapters/approval.yaml`](../../api/adapters/approval.yaml). To test your service, run [`adapter-check approval`](../reference/adapter-check.md#approval).
 
 - **Request.** `POST <url>` with a JSON body `{operation_id, kind, cluster, instance, actor, approval_ref, summary, callback_url}`. The answer is `{"ref": "<ticket id>"}`. The same `operation_id` can come more than once, see [below](#what-your-approval-service-must-do). If `token_env` is set, the call carries `Authorization: Bearer <token>`.
 - **Status.** `GET <url>/<ref>` answers `{"state": "pending" | "approved" | "rejected", "message": "..."}`. runtime-manager asks every `poll_interval`.

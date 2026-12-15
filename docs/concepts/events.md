@@ -26,13 +26,13 @@ A sink name is a DNS label and is used once; `builtin`, `inline` and `api` are r
 | `breaker.tripped`, `breaker.reset` | `argocd_instance`, the name | the delete breaker of an ArgoCD instance trips or is reset |
 | `orphan.found` | `orphan`, `<argocd>/<project>/<app>` | a new orphan Application is found |
 | `catalog.synced`, `catalog.sync_failed` | `catalog_source`, the name | a catalog sync changed rows, or its error changed |
-| `adapter.check` | `adapter_check`, `adapter-check` | only from `runtime-manager adapter-check`; drop it |
+| `adapter.check` | `adapter_check`, `adapter-check` | only from [`runtime-manager adapter-check`](../reference/adapter-check.md#events); drop it |
 
 Every `cluster.` event has `origin` in `data`: `onboarded` or `adopted`. Use it to tell the 2 kinds of cluster apart, for example in a sink that has `types: [cluster.]`.
 
 ## The webhook
 
-Each event is one `POST <url>`. The full contract is the OpenAPI file [`api/adapters/events.yaml`](../../api/adapters/events.yaml), which also names the fields of `data` for each type. The body is:
+Each event is one `POST <url>`. The full contract is the OpenAPI file [`api/adapters/events.yaml`](../../api/adapters/events.yaml), which also names the fields of `data` for each type. To test your service, run [`adapter-check events`](../reference/adapter-check.md#events). The body is:
 
 ```json
 {"id": "0b6f5d1c-...", "type": "operation.failed", "time": "2026-12-11T08:00:00Z",

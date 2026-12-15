@@ -139,7 +139,7 @@ See [Git catalog](../concepts/git-catalog.md) and [HTTP catalog](../concepts/htt
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `catalog_sources` | list | none | Sources of catalog files. |
+| `catalog_sources` | list | none | Sources of the addon catalog. |
 | `catalog_sources[].name` | string | none | Name: a DNS label, used once. |
 | `catalog_sources[].type` | string | none | `git` and `http` are built in. |
 | `catalog_sources[].url` | string | none | For `git`: `https://` or `file://`. For `http`: `http://` or `https://`. No user, password, query or fragment. |

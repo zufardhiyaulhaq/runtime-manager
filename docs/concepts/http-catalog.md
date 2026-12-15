@@ -13,7 +13,7 @@ catalog_sources:
 
 A source name is a DNS label and is used once; `builtin`, `inline` and `api` are reserved. `url` is `http://` or `https://`. It may not hold a user, a password, a query or a fragment. Use `https://` when you set a token, because `http://` sends it as plain text. `branch` and `path` are only for a [git catalog](git-catalog.md). The server does not start when the URL is wrong, or when the token holds a control character, such as a newline at its end.
 
-The full contract is the OpenAPI file [`api/adapters/catalog.yaml`](../../api/adapters/catalog.yaml). To test your service, run [`adapter-check catalog`](../reference/adapter-check.md).
+The full contract is the OpenAPI file [`api/adapters/catalog.yaml`](../../api/adapters/catalog.yaml). To test your service, run [`adapter-check catalog`](../reference/adapter-check.md#catalog).
 
 ## The call
 
@@ -72,6 +72,9 @@ Any other mistake breaks only its own addon. That addon keeps its last good stat
 - An unknown field. It is an error and not ignored, because it could be a value that you meant to set. Inside `default_values`, `values_schema`, `values` and `ignore_differences` you can use any field.
 - A value that the API would refuse with `422`, the status `missing`, or 2 default versions.
 - A NUL character in a value or a key. The database cannot store it.
+- `"values_schema": null`. Leave the field out when a version has no schema. The other optional fields can be `null`, which is the same as a field that is not there.
+
+Numbers in values are read as 64-bit floats, so a long number can change without an error. Send a long id as a string.
 
 runtime-manager reads each addon, version and overlay as one file of a git catalog. So an error names a file, for example `addons/ingress/versions/4.11.0.yaml` for the version `4.11.0` of `ingress`.
 
