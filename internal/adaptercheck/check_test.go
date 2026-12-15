@@ -1055,7 +1055,9 @@ func TestApprovalShowsNoSecretOfTheService(t *testing.T) {
 
 // A long name is cut. No part of a token may stay when the cut goes through it.
 func TestOutputHoldsNoPartOfACutToken(t *testing.T) {
-	for what, token := range map[string]string{"long": "tOkEn-0123456789-abcdef", "short": "tOkEn"} {
+	for what, token := range map[string]string{"long": "tOkEn-0123456789-abcdef", "short": "tOkEn",
+		// The last letter is also the first one.
+		"same ends": "s3cr3ts", "same ends 2": "hunter2h"} {
 		for pad := 100 - len(token); pad <= 100; pad++ {
 			name := strings.Repeat("x", pad) + token
 			n := 0
@@ -1073,7 +1075,7 @@ func TestOutputHoldsNoPartOfACutToken(t *testing.T) {
 					kind = "catalog"
 				}
 				out, failed := run(t, kind, s, options(token))
-				if !failed || !strings.Contains(out, "xxxx") || strings.Contains(out, "xt") {
+				if !failed || !strings.Contains(out, "xxxx") || strings.Contains(out, "x"+token[:1]) {
 					t.Errorf("%s token, %s, %d characters before it:\n%s", what, kind, pad, out)
 				}
 			}

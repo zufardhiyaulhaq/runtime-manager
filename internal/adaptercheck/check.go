@@ -311,13 +311,16 @@ var quotedText = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 // hideCutToken hides the start of a token at the end of a cut name in s, the
 // error of a client. The catalog client itself cuts a name to 100 characters
-// and puts it in quotes, so quote comes too late for it.
+// and puts it in quotes, so quote comes too late for it. Whole tokens go
+// first: the end of a whole token can look like the start of a cut one, and
+// without that end redact would not know the token.
 func (c *checker) hideCutToken(s string) string {
 	return quotedText.ReplaceAllStringFunc(s, func(q string) string {
 		name, err := strconv.Unquote(q)
 		if err != nil || utf8.RuneCountInString(name) != 100 {
 			return q
 		}
+		name = c.redact(name)
 		for _, t := range c.secrets() {
 			for n := min(len(t)-1, len(name)); n > 0; n-- {
 				if strings.HasSuffix(name, t[:n]) {
@@ -325,7 +328,7 @@ func (c *checker) hideCutToken(s string) string {
 				}
 			}
 		}
-		return q
+		return strconv.Quote(name)
 	})
 }
 

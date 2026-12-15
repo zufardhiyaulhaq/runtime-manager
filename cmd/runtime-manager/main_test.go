@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,35 @@ import (
 	"strings"
 	"testing"
 )
+
+// The help names the subcommands. The flags of the server stay as they are.
+func TestServerFlags(t *testing.T) {
+	var out strings.Builder
+	flags := func() (*flag.FlagSet, *string) {
+		fs := flag.NewFlagSet("runtime-manager", flag.ContinueOnError)
+		fs.SetOutput(&out)
+		return fs, serverFlags(fs)
+	}
+	fs, _ := flags()
+	if err := fs.Parse([]string{"-h"}); err != flag.ErrHelp {
+		t.Errorf("-h: err = %v, want flag.ErrHelp", err)
+	}
+	for _, want := range []string{"runtime-manager version", "runtime-manager adapter-check", "-config", "/etc/runtime-manager/config.yaml"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the help has no %q:\n%s", want, out.String())
+		}
+	}
+	for want, args := range map[string][]string{
+		"/etc/runtime-manager/config.yaml": nil,
+		"a.yaml":                           {"-config", "a.yaml"},
+		"b.yaml":                           {"--config=b.yaml", "word"},
+	} {
+		fs, config := flags()
+		if err := fs.Parse(args); err != nil || *config != want {
+			t.Errorf("%v: config = %q, err = %v, want %q", args, *config, err, want)
+		}
+	}
+}
 
 func TestAdapterCheckCommand(t *testing.T) {
 	var auth []string
