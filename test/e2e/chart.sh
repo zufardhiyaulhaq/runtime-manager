@@ -67,6 +67,8 @@ diagnose() {
   k -n "$NS" describe pods -l "app.kubernetes.io/instance=$RELEASE" >&2 || true
   echo "--- logs of $RELEASE" >&2
   k -n "$NS" logs -l "app.kubernetes.io/instance=$RELEASE" --all-containers --prefix --tail=50 >&2 || true
+  echo "--- logs of $RELEASE before a restart" >&2
+  k -n "$NS" logs -l "app.kubernetes.io/instance=$RELEASE" --all-containers --prefix --tail=50 --previous >&2 || true
 }
 
 # On every exit: the pods and logs when the install or the command failed,
