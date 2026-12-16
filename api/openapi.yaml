@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: runtime-manager
-  version: v1
+  version: 0.1.0
   description: |
     Onboards Kubernetes clusters to ArgoCD and manages cluster addons.
     Errors are RFC 9457 problem details. Writes to an existing object need

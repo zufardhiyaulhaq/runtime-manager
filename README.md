@@ -92,7 +92,7 @@ Tested with ArgoCD v3.6.6, PostgreSQL 17 and kind v0.33.0.
 
 ## Install
 
-Install the Helm chart. See [docs/setup/install.md](docs/setup/install.md) for the full guide. The last block needs a [release](https://github.com/zufardhiyaulhaq/runtime-manager/releases): before the first one there is no chart repository and no image, so [install from a clone](docs/setup/install.md#install-from-a-clone). The commands need `kubectl`, `helm`, `openssl` and [`jq`](https://jqlang.org).
+Install the Helm chart. See [docs/setup/install.md](docs/setup/install.md) for the full guide. The last block installs the newest [release](https://github.com/zufardhiyaulhaq/runtime-manager/releases). To run a build of your own, [install from a clone](docs/setup/install.md#install-from-a-clone). The commands need `kubectl`, `helm`, `openssl` and [`jq`](https://jqlang.org).
 
 ```bash
 kubectl create namespace runtime-manager

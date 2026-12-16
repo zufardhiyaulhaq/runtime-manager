@@ -2,7 +2,7 @@
 
 runtime-manager onboards Kubernetes clusters to ArgoCD and manages their addons
 
-![Version: 0.0.0](https://img.shields.io/badge/Version-0.0.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: v0.0.0](https://img.shields.io/badge/AppVersion-v0.0.0-informational?style=flat-square)
+![Version: 0.1.0](https://img.shields.io/badge/Version-0.1.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: v0.1.0](https://img.shields.io/badge/AppVersion-v0.1.0-informational?style=flat-square)
 
 The chart runs the runtime-manager API, UI and reconciler. PostgreSQL is not part of it: bring your own and give its URL in a Secret. The image is built for `linux/amd64` and `linux/arm64` and runs as user 65532.
 
@@ -110,8 +110,8 @@ extraEnv:
 Every release image is signed by the release workflow with cosign (keyless). Check the signature before you install:
 
 ```console
-cosign verify ghcr.io/zufardhiyaulhaq/runtime-manager:v0.0.0 \
-  --certificate-identity https://github.com/zufardhiyaulhaq/runtime-manager/.github/workflows/release.yml@refs/tags/v0.0.0 \
+cosign verify ghcr.io/zufardhiyaulhaq/runtime-manager:v0.1.0 \
+  --certificate-identity https://github.com/zufardhiyaulhaq/runtime-manager/.github/workflows/release.yml@refs/tags/v0.1.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -129,7 +129,7 @@ cosign verify ghcr.io/zufardhiyaulhaq/runtime-manager:v0.0.0 \
 | fullnameOverride | string | `""` | Overrides the full resource name. |
 | image.pullPolicy | string | `"IfNotPresent"` | Image pull policy. |
 | image.repository | string | `"ghcr.io/zufardhiyaulhaq/runtime-manager"` | Image repository. |
-| image.tag | string | `"v0.0.0"` | Image tag. A released chart pins its own release. Empty means the chart appVersion. |
+| image.tag | string | `"v0.1.0"` | Image tag. A released chart pins its own release. Empty means the chart appVersion. |
 | imagePullSecrets | list | `[]` | Secrets for pulling the image from a private registry. |
 | ingress.annotations | object | `{}` | Annotations of the Ingress. |
 | ingress.className | string | `""` | Ingress class name. |
