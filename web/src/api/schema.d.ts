@@ -632,7 +632,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Asks the leader to sync the catalog source soon. Point a git webhook here. It needs no bearer token and ignores the body: the content always comes from the source itself. The leader runs at most one sync of a source every 10 s; calls in between merge into one sync. An unknown source is 404. */
+        /** @description Asks the leader to sync the catalog source soon. Point a git webhook here, or let the service of an http source call it. It needs no bearer token and ignores the body: the content always comes from the source itself. The leader runs at most one sync of a source every 10 s; calls in between merge into one sync. An unknown source is 404. */
         post: operations["syncCatalogSource"];
         delete?: never;
         options?: never;
@@ -824,13 +824,17 @@ export interface components {
             artifact: components["schemas"]["Artifact"];
             default_values?: components["schemas"]["Values"];
             /** @description JSON Schema of the final values */
-            values_schema?: Record<string, never>;
+            values_schema?: {
+                [key: string]: unknown;
+            };
             /** @example 1.30 */
             k8s_min?: string;
             k8s_max?: string;
             argocd?: {
                 sync_options?: string[];
-                ignore_differences?: Record<string, never>[];
+                ignore_differences?: {
+                    [key: string]: unknown;
+                }[];
                 sync_wave?: number;
             };
             requires_secrets?: components["schemas"]["SecretRef"][] | null;
@@ -1125,9 +1129,9 @@ export interface components {
         };
         CatalogSourceStatus: {
             name: string;
-            /** @description git, or the type of a catalog source a private build added */
+            /** @description git, http, or the type of a catalog source a private build added */
             type: string;
-            /** @description The last revision that was applied (for git, the commit) */
+            /** @description The last revision that was applied (for git, the commit; for http, the revision of the answer) */
             revision: string;
             /** @description Why the last sync failed; empty after a good one */
             error: string;
@@ -1204,7 +1208,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description The addon is owned by a configured catalog source, or the write conflicts in another way (an addon with instances, an overlay in use, a concurrent change). For an owned addon the detail reads "addon <name> is owned by catalog source <source>; change it in git". Change it in the source instead. 2 deletes on an owned addon are allowed when no instance uses what they delete: a version whose status is missing, and the addon when all its versions are missing. An addon of a source that is no longer configured is released: the API may change it, and the first write sets its source to api. Catalog writes answer in this order: 404, then 409, then 412 (stale If-Match), then 422 (invalid body). */
+        /** @description The addon is owned by a configured catalog source, or the write conflicts in another way (an addon with instances, an overlay in use, a concurrent change). For an owned addon the detail reads "addon <name> is owned by catalog source <source>; change it in the source". 2 deletes on an owned addon are allowed when no instance uses what they delete: a version whose status is missing, and the addon when all its versions are missing. An addon of a source that is no longer configured is released: the API may change it, and the first write sets its source to api. Catalog writes answer in this order: 404, then 409, then 412 (stale If-Match), then 422 (invalid body). */
         OwnedByCatalog: {
             headers: {
                 [name: string]: unknown;
@@ -2505,7 +2509,7 @@ export interface operations {
                     ref: string;
                     /** @enum {string} */
                     state: "pending" | "approved" | "rejected";
-                    message?: string;
+                    message?: string | null;
                 };
             };
         };

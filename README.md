@@ -37,7 +37,7 @@ Managed Kubernetes services give you an add-on list: pick an addon, pick a versi
 - 🎛️ **[Values and overlays](docs/concepts/addon-catalog.md#values):** default values per version, overlays by cluster label (`env=prod`, `provider=aws`), and a JSON Schema that checks the result. Preview shows the result before anything changes.
 - 🔗 **[Dependencies](docs/concepts/addon-catalog.md#addons):** an addon waits for the addons it needs, and cannot be removed while another needs it.
 - 🎯 **[Install by label](docs/concepts/addon-catalog.md#addons):** a new cluster gets the addons whose selector matches its labels.
-- 📚 **[Git catalog](docs/concepts/git-catalog.md):** keep the catalog as YAML files in git, and review changes as pull requests.
+- 📚 **[Git catalog](docs/concepts/git-catalog.md):** keep the catalog as YAML files in git, and review changes as pull requests. Or fill it from [your own service](docs/concepts/http-catalog.md).
 - 📥 **[Import and adopt](docs/concepts/import-and-adopt.md):** take over addons that already run, with nothing created again.
 
 **Clusters**
@@ -73,7 +73,7 @@ Managed Kubernetes services give you an add-on list: pick an addon, pick a versi
 
 ## How it works
 
-1. An admin registers ArgoCD instances and fills the addon catalog, through the API or from git.
+1. An admin registers ArgoCD instances and fills the addon catalog, through the API, from git or from your own service.
 2. Onboarding a cluster registers it in ArgoCD and gives it its own AppProject.
 3. An install or change writes the desired state to PostgreSQL and returns an Operation.
 4. The reconciler writes one ArgoCD Application per addon, waits for the addons it depends on, and tracks health until the Operation ends.

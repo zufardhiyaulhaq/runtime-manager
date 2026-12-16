@@ -32,10 +32,17 @@ func (h *harness) loseLock() {
 }
 
 // remove sends DELETE for c1 and waits until it is OFFBOARDED. An offboard with a
-// record needs the reconciler to run.
+// record needs the reconciler to run, and a pass of it can hold the cluster lock at
+// this moment. So the DELETE is sent again for that answer, and for no other one.
 func (h *harness) remove() {
 	h.t.Helper()
-	h.waitOp(h.offboardOp(h.offboard("c1", "")), store.OpSucceeded)
+	r := h.offboard("c1", "")
+	for end := time.Now().Add(5 * time.Second); r.Code == http.StatusConflict &&
+		r.json(h.t)["detail"] == store.ErrBusy.Error() && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+		r = h.offboard("c1", "")
+	}
+	h.waitOp(h.offboardOp(r), store.OpSucceeded)
 }
 
 // secondArgoCD registers another ArgoCD as a2.

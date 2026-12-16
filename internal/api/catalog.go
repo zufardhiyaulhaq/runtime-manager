@@ -22,7 +22,7 @@ import (
 // If-Match checks pass.
 //
 // An addon of a configured catalog source takes 409 for every write but 2,
-// which clean up after git: DELETE of a missing version, and DELETE of the
+// which clean up after the source: DELETE of a missing version, and DELETE of the
 // addon when all its versions are missing. Both still answer 409 while an
 // instance uses what they would delete. An addon of a source that is not
 // configured any more is released (catalog.Released): the API may change
@@ -188,8 +188,8 @@ func (s *Server) deleteAddon(w http.ResponseWriter, r *http.Request) {
 	err := s.d.Store.InTx(r.Context(), func(tx *store.Tx) error {
 		_, err := s.writeOwned(tx, name, true)
 		if errors.Is(err, catalog.ErrOwned) {
-			// A source's addon whose folder is gone from git (every
-			// version missing) may be deleted.
+			// A source's addon that is gone from it (every version
+			// missing) may be deleted.
 			retired, verr := versionsMissing(tx, name, "")
 			if verr != nil {
 				return verr
@@ -324,8 +324,8 @@ func (s *Server) deleteAddonVersion(w http.ResponseWriter, r *http.Request) {
 	err := s.d.Store.InTx(r.Context(), func(tx *store.Tx) error {
 		locked, err := s.writeOwned(tx, a, false)
 		if errors.Is(err, catalog.ErrOwned) {
-			// A version gone from git (missing) may be deleted from a
-			// source's addon.
+			// A version gone from its source (missing) may be deleted
+			// from a source's addon.
 			missing, verr := versionsMissing(tx, a, v)
 			if verr != nil {
 				return verr

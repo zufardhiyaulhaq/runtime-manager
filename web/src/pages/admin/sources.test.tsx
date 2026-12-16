@@ -60,6 +60,13 @@ describe('Sources page', () => {
     expect(container.querySelector('b')).toBeNull()
   })
 
+  it('shows the whole revision of a source that is not git', async () => {
+    show([], [{ ...source, name: 'cat-a', type: 'http', revision: '2026-12-15.3' }])
+    const table = await screen.findByRole('table', { name: 'Catalog sources' })
+    expect(within(table).getByText('http')).toBeInTheDocument()
+    expect(within(table).getByText('2026-12-15.3')).toBeInTheDocument()
+  })
+
   it('shows OK for a source with no error', async () => {
     show([], [{ ...source, errors: {}, last_success_at: '2026-12-01T10:00:00Z' }])
     const table = await screen.findByRole('table', { name: 'Catalog sources' })

@@ -17,6 +17,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	catgit "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/catalog/git"
+	cathttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/catalog/http"
 )
 
 // Config is the loaded configuration with defaults applied and secrets resolved.
@@ -139,20 +140,23 @@ type AccessProvider struct {
 	Token    string `yaml:"-"`
 }
 
-// CatalogSource is one outside source of catalog files. Type "git" is built
-// in; any other type names a source added with server.WithCatalogSource.
-// URL, Branch, Path and TokenEnv are for git only. Interval is how often the
-// leader reads the source again; the default is 5 minutes.
+// CatalogSource is one outside source of the addon catalog. Types "git" and
+// "http" are built in; any other type names a source added with
+// server.WithCatalogSource. URL and TokenEnv are for git and http only,
+// Branch and Path for git only. Interval is how often the leader reads the
+// source again; the default is 5 minutes.
 type CatalogSource struct {
 	Name string `yaml:"name"`
 	Type string `yaml:"type"`
-	// URL is https:// or file://. It may not hold a user, a password, a
-	// query or a fragment.
+	// URL is https:// or file:// for git, and http:// or https:// for http.
+	// It may not hold a user, a password, a query or a fragment.
 	URL string `yaml:"url"`
 	// Branch is the branch to read; the default is "main".
 	Branch string `yaml:"branch"`
 	// Path is the folder in the repository; the default "" is the root.
-	Path     string `yaml:"path"`
+	Path string `yaml:"path"`
+	// TokenEnv names the env var with the token. git sends it as the
+	// basic-auth password, http as a bearer token.
 	TokenEnv string `yaml:"token_env"`
 	// IntervalSet is the interval as written; nil means "use the default".
 	IntervalSet *time.Duration `yaml:"interval"`
@@ -521,9 +525,9 @@ func (c *Config) resolveAccessProviders() error {
 
 // resolveCatalogSources checks each catalog source, applies the defaults
 // (interval 5m, branch main) and reads its token from the environment.
-// Whether a type other than git exists, and whether the branch name is
-// valid, is checked by the server when it builds the sources. An error never
-// holds the token or the URL.
+// Whether a type other than git and http exists, and whether the branch name
+// is valid, is checked by the server when it builds the sources. An error
+// never holds the token or the URL.
 func (c *Config) resolveCatalogSources() error {
 	seen := map[string]bool{}
 	for i := range c.CatalogSources {
@@ -539,16 +543,22 @@ func (c *Config) resolveCatalogSources() error {
 			v.Interval = *v.IntervalSet
 		}
 		if v.Type == "" {
-			return fmt.Errorf("config: catalog source %q needs a type (the built-in type is git)", v.Name)
+			return fmt.Errorf("config: catalog source %q needs a type (the built-in types are git and http)", v.Name)
 		}
-		if v.Type != "git" {
+		if v.Type != "git" && v.Type != "http" {
 			if v.URL != "" || v.Branch != "" || v.Path != "" || v.TokenEnv != "" {
-				return fmt.Errorf("config: catalog source %q: url, branch, path and token_env are only for type git", v.Name)
+				return fmt.Errorf("config: catalog source %q: url, branch, path and token_env are only for the built-in types git and http", v.Name)
 			}
 			continue
 		}
 		if v.URL == "" {
 			return fmt.Errorf("config: catalog source %q needs a url", v.Name)
+		}
+		if v.Type == "http" {
+			if err := v.resolveHTTP(); err != nil {
+				return err
+			}
+			continue
 		}
 		u, err := url.Parse(v.URL)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "file") {
@@ -574,6 +584,24 @@ func (c *Config) resolveCatalogSources() error {
 				return fmt.Errorf("config: catalog source %q: %w", v.Name, err)
 			}
 		}
+	}
+	return nil
+}
+
+// resolveHTTP checks a catalog source of type http and reads its token.
+func (v *CatalogSource) resolveHTTP() (err error) {
+	if v.Branch != "" || v.Path != "" {
+		return fmt.Errorf("config: catalog source %q: branch and path are only for type git", v.Name)
+	}
+	if v.TokenEnv != "" {
+		if v.Token, err = mustEnv(v.TokenEnv); err != nil {
+			return fmt.Errorf("config: catalog source %q: %w", v.Name, err)
+		}
+	}
+	// New holds the rules for the URL and the token. Its error names the
+	// source, and holds neither of them.
+	if _, err = cathttp.New(cathttp.Options{Name: v.Name, URL: v.URL, Token: v.Token}); err != nil {
+		return fmt.Errorf("config: %w", err)
 	}
 	return nil
 }

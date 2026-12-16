@@ -240,8 +240,8 @@ type Authorizer interface {
 }
 
 // ApprovalRequest is what a gate gets when a change needs approval. ApprovalRef
-// is the ref the core made for this request. CallbackURL is empty when the
-// server has no callback_base_url.
+// is the approval_ref that the caller sent with the change, and is empty when
+// there is none. CallbackURL is empty when the server has no callback_base_url.
 type ApprovalRequest struct {
 	OperationID, Kind, Cluster, Instance, Actor, ApprovalRef, Summary, CallbackURL string
 }

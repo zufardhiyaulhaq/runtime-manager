@@ -1,0 +1,120 @@
+package http_test
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract/contracttest"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	acchttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/http"
+)
+
+func provider(t *testing.T, s *contracttest.Server, token string) *acchttp.Provider {
+	t.Helper()
+	p, err := acchttp.New(acchttp.Options{Name: "acc", URL: s.Start(t), Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func examples(t *testing.T) [][]byte {
+	t.Helper()
+	return contracttest.Examples(t, "access", "POST", "/kubeconfig")
+}
+
+// What the adapter sends is what api/adapters/access.yaml says.
+func TestContractRequests(t *testing.T) {
+	infos := map[string]adapter.ClusterInfo{
+		"only the required fields": {Name: "c1", Endpoint: adapter.Endpoint{Server: "https://10.0.0.10:6443"}},
+		"every field": {
+			Name: "c1", Env: "prod", Provider: "cloud-a", Labels: map[string]string{"team": "payments"},
+			Endpoint: adapter.Endpoint{Server: "https://10.0.0.10:6443", CAData: "Y2E=", ServerName: "api.c1.example.com",
+				ProxyURL: "http://proxy.example.com:3128", ClientCertRef: "db://certs/c1", CARef: "db://cas/c1"},
+			AccessConfig: json.RawMessage(`{"kubeconfig_ref":"db://kubeconfigs/c1"}`),
+		},
+		"an empty access config": {Name: "c1", Labels: map[string]string{}, AccessConfig: json.RawMessage(`{}`)},
+	}
+	for name, info := range infos {
+		for _, token := range []string{"", "tok-1"} {
+			s := &contracttest.Server{Status: 200, Body: examples(t)[0]}
+			if _, err := provider(t, s, token).AdminKubeconfig(t.Context(), info); err != nil {
+				t.Fatal(err)
+			}
+			if len(s.Reqs) != 1 {
+				t.Fatalf("%s: %d requests, want 1", name, len(s.Reqs))
+			}
+			if err := adaptercontract.ValidateRequest("access", s.Reqs[0], s.Bodies[0]); err != nil {
+				t.Errorf("%s: the request is not in the contract: %s", name, adaptercontract.Clean(err))
+			}
+			documented(t, s.Bodies[0])
+			want := ""
+			if token != "" {
+				want = "Bearer " + token
+			}
+			if got := s.Reqs[0].Header.Get("Authorization"); got != want {
+				t.Errorf("%s: Authorization = %q, want %q", name, got, want)
+			}
+		}
+	}
+}
+
+// documented checks that the contract names every field that the adapter sends.
+// A field that it does not name passes ValidateRequest, because the objects
+// allow more fields.
+func documented(t *testing.T, body []byte) {
+	t.Helper()
+	doc, err := adaptercontract.Load("access")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent any
+	if err := json.Unmarshal(body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	var walk func(path string, v any, s *openapi3.Schema)
+	walk = func(path string, v any, s *openapi3.Schema) {
+		fields, ok := v.(map[string]any)
+		if !ok || len(s.Properties) == 0 {
+			return
+		}
+		for k, v := range fields {
+			if s.Properties[k] == nil {
+				t.Errorf("the contract does not name the field %s/%s", path, k)
+				continue
+			}
+			walk(path+"/"+k, v, s.Properties[k].Value)
+		}
+	}
+	walk("", sent, doc.Paths.Value("/kubeconfig").Post.RequestBody.Value.Content["application/json"].Schema.Value)
+}
+
+// The adapter accepts every answer that the contract shows.
+func TestContractExamples(t *testing.T) {
+	info := adapter.ClusterInfo{Name: "c1", Endpoint: adapter.Endpoint{Server: "https://10.0.0.10:6443"}}
+	for _, body := range examples(t) {
+		var want struct{ Kubeconfig string }
+		if err := json.Unmarshal(body, &want); err != nil {
+			t.Fatal(err)
+		}
+		got, err := provider(t, &contracttest.Server{Status: 200, Body: body}, "").AdminKubeconfig(t.Context(), info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if base64.StdEncoding.EncodeToString(got) != want.Kubeconfig {
+			t.Error("the kubeconfig is not the one of the example")
+		}
+	}
+
+	if ex, err := adaptercontract.Examples("access", "POST", "/kubeconfig", 404); err != nil || len(ex) != 0 {
+		t.Errorf("the contract must have a 404 with no body: %d examples, %v", len(ex), err)
+	}
+	if _, err := provider(t, &contracttest.Server{Status: 404}, "").AdminKubeconfig(t.Context(), info); !errors.Is(err, acchttp.ErrNoKubeconfig) {
+		t.Errorf("a 404: err = %v, want ErrNoKubeconfig", err)
+	}
+}

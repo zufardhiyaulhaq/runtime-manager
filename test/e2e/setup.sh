@@ -217,7 +217,8 @@ if ! docker ps --format '{{.Names}}' | grep -qx rm-e2e-pg; then
   docker rm -f rm-e2e-pg >/dev/null 2>&1 || true
   docker run -d --name rm-e2e-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=rm_e2e -p "$PG_PORT:5432" "$POSTGRES_IMAGE" >/dev/null
 fi
-for _ in $(seq 30); do docker exec rm-e2e-pg pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
+# -h: the temporary server of the first start listens only on the socket.
+for _ in $(seq 30); do docker exec rm-e2e-pg pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 1; done
 
 # Dex: started again on every run, so it always has the current config. Its
 # storage is in memory. The config file must be readable by the Dex user.

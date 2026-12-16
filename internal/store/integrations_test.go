@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract/contracttest"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
@@ -40,7 +41,8 @@ func countEvents(t *testing.T, s *store.Store) int {
 }
 
 // oneEvent asserts exactly one event of typ with the subject and data keys
-// given, and no params or values key in data.
+// given, and no params or values key in data. It also checks the event, as the
+// sinks get it, against api/adapters/events.yaml.
 func oneEvent(t *testing.T, s *store.Store, typ, kind, key string, keys ...string) map[string]any {
 	t.Helper()
 	evs := eventsOf(t, s, typ)
@@ -51,6 +53,10 @@ func oneEvent(t *testing.T, s *store.Store, typ, kind, key string, keys ...strin
 	if e.SubjectKind != kind || e.SubjectKey != key {
 		t.Errorf("%s subject = %s/%s, want %s/%s", typ, e.SubjectKind, e.SubjectKey, kind, key)
 	}
+	contracttest.CheckEvent(t, adapter.Event{ID: e.ID, Type: e.Type, Time: e.At, Subject: adapter.EventSubject{Kind: e.SubjectKind, Key: e.SubjectKey}, Data: e.Data})
+	checkedEvents.Lock()
+	checkedEvents.types[typ] = true
+	checkedEvents.Unlock()
 	var data map[string]any
 	if err := json.Unmarshal(e.Data, &data); err != nil {
 		t.Fatal(err)
@@ -327,9 +333,11 @@ func deliveries(t *testing.T, s *store.Store) map[string][]string {
 func TestTxEventWritesRow(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
-	addEvent(t, s, "catalog.synced")
-	data := oneEvent(t, s, "catalog.synced", "catalog_source", "main", "name")
-	if data["name"] != "main" {
+	mustTx(t, s, func(tx *store.Tx) error {
+		return tx.Event("catalog.synced", "catalog_source", "main", map[string]any{"revision": "r1", "addons": []string{"web"}})
+	})
+	data := oneEvent(t, s, "catalog.synced", "catalog_source", "main", "revision", "addons")
+	if data["revision"] != "r1" {
 		t.Errorf("data = %v", data)
 	}
 }

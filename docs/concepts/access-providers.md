@@ -27,7 +27,7 @@ Only the cluster and the user of the `current-context` are checked:
 | `client-certificate`, `client-key` | `client-certificate-data`, `client-key-data` |
 | `certificate-authority` | `certificate-authority-data` |
 
-`username` with `password` is accepted too. The `server` must not hold a user, a password, a query or a fragment, and a redirect from it is not followed. A refused kubeconfig answers `422` with the name of the field, and nothing is sent to the cluster. An offboard does not stop: it keeps the ServiceAccount on the cluster, and its last message says why.
+`username` with `password` is accepted too. The `server` must start with `https://`: with `http://`, the login is not sent and the cluster refuses the calls. It must not hold a user, a password, a query or a fragment, and a redirect from it is not followed. A refused kubeconfig answers `422` with the name of the field, and nothing is sent to the cluster. An offboard does not stop: it keeps the ServiceAccount on the cluster, and its last message says why.
 
 This command puts the content of the certificate files into the kubeconfig:
 
@@ -49,5 +49,5 @@ Your system answers 1 call. When `token_env` is set, it carries `Authorization: 
  "access_config": {"kubeconfig_ref": "db://kubeconfigs/c1"}}}
 ```
 
-The answer is `{"kubeconfig": "<base64>"}`. `404` means there is no kubeconfig for this cluster, and the onboarding fails with `422`. `access_config` is what the cluster stores for access: today only `kubeconfig_ref`, when the onboard request gave one. The request never holds the kubeconfig of the onboard request, the auth config or any login material. The answer is kept in memory, is never stored and is never logged. Any answer other than `2xx` is a failure, and the error names the URL and the status code, never the body. The same protocol is in `api/openapi.yaml` under `x-access-http-protocol`.
+The answer is `{"kubeconfig": "<base64>"}`. `404` means there is no kubeconfig for this cluster, and the onboarding fails with `422`. `access_config` is what the cluster stores for access: today only `kubeconfig_ref`, when the onboard request gave one. The request never holds the kubeconfig of the onboard request, the auth config or any login material. The answer is kept in memory, is never stored and is never logged. Any answer other than `2xx` is a failure, and the error names the URL and the status code, never the body. The full contract is the OpenAPI file [`api/adapters/access.yaml`](../../api/adapters/access.yaml). To test your service, run [`adapter-check access`](../reference/adapter-check.md#access).
 

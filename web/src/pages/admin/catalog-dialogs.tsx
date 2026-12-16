@@ -206,7 +206,7 @@ export function AddonDialog({
       open
       onOpenChange={(o) => !o && onClose()}
       title={edit ? `Edit ${addon.name}` : 'Create addon'}
-      description="An addon you write here belongs to the API, not to git."
+      description="An addon you write here belongs to the API, not to a catalog source."
       confirmLabel={edit ? 'Save' : 'Create'}
       pending={invalid || (edit && !etag) || mutation.isPending}
       onConfirm={() => mutation.mutate()}

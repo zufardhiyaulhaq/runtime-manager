@@ -45,6 +45,7 @@ import (
 	"github.com/go-git/go-git/v5/storage/memory"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/catalog/internal/limit"
 )
 
 // Timeout is the limit of one Fetch, the network part and the read together.
@@ -55,7 +56,7 @@ const Timeout = time.Minute
 // the head commit, not only the path, into memory before the files are
 // counted, and that memory is freed when Fetch returns. Tests change them.
 var (
-	maxFiles       = 10000
+	maxFiles       = limit.Files
 	maxBytes int64 = 32 << 20
 )
 

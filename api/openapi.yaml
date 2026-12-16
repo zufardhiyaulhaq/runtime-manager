@@ -10,65 +10,8 @@ info:
 security:
   - bearerAuth: []
   - cookieAuth: []
-x-inventory-http-protocol:
-  description: >-
-    What a system must serve to be an inventory of type http (config inventories[].url). runtime-manager sends
-    GET requests only, with "Authorization: Bearer <token>" when token_env is set, and a 10 s timeout. It
-    follows no redirect. Any answer other than 2xx (and 404 on a single cluster) is a failure; an error never
-    holds the answer body. Unknown fields in an answer are ignored.
-  endpoints:
-    - request: GET <url>/clusters/<name>
-      answer: The cluster object below. 404 means the inventory does not know the cluster.
-    - request: GET <url>/clusters
-      answer: '{"clusters": [<cluster object>, ...]}. Every name is set and used once, or the whole list is refused. An answer without the "clusters" list (for example {}) is a failure, not an empty list.'
-  cluster:
-    type: object
-    required: [name, endpoint]
-    properties:
-      name: {type: string, description: 'The cluster name; for GET <url>/clusters/<name> it must be <name>'}
-      env: {type: string}
-      provider: {type: string}
-      labels: {type: object, additionalProperties: {type: string}, description: Kubernetes label keys and values}
-      endpoint:
-        type: object
-        required: [server]
-        description: Where ArgoCD reaches the cluster API server. There is no insecure flag.
-        properties:
-          server: {type: string, format: uri, description: 'http or https URL with no user, password, query or fragment'}
-          ca_data: {type: string, description: Base64 PEM}
-          server_name: {type: string}
-          proxy_url: {type: string, description: 'http, https or socks5 URL with no user, password, query or fragment'}
-x-access-http-protocol:
-  description: >-
-    What a system must serve to be an access provider of type http (config access_providers[].url). A cluster
-    picks it with access.provider. runtime-manager asks it for the admin kubeconfig when a login needs one
-    (onboarding with a strategy such as serviceaccount-token, and offboarding). It sends one POST, with
-    "Authorization: Bearer <token>" when token_env is set, and a 10 s timeout. It follows no redirect. Any
-    answer other than 2xx (and 404) is a failure; an error never holds the answer body. The request holds no
-    login material: not the kubeconfig of the request, not the auth config. The answer is kept in memory only.
-  endpoints:
-    - request: POST <url>/kubeconfig
-      body:
-        type: object
-        required: [cluster]
-        properties:
-          cluster:
-            type: object
-            required: [name, endpoint]
-            properties:
-              name: {type: string}
-              env: {type: string}
-              provider: {type: string}
-              labels: {type: object, additionalProperties: {type: string}}
-              endpoint:
-                type: object
-                description: The cluster endpoint as stored (server, ca_data, server_name, proxy_url, ca_ref, client_cert_ref).
-                properties:
-                  server: {type: string, format: uri}
-              access_config:
-                type: object
-                description: The cluster's access config as stored, if any. Today it holds kubeconfig_ref when the onboard request gave one. It holds no secret value.
-      answer: '{"kubeconfig": "<base64 of the kubeconfig>"}. 404 means the system has no kubeconfig for this cluster. An empty or non-base64 value is a failure. The kubeconfig must hold its login inline: one that names a file (tokenFile, client-certificate, client-key, certificate-authority) or a command (exec, auth-provider) is refused.'
+x-inventory-http-protocol: {contract: api/adapters/inventory.yaml}
+x-access-http-protocol: {contract: api/adapters/access.yaml}
 paths:
   /v1/argocd-instances:
     get:
@@ -807,7 +750,7 @@ paths:
               properties:
                 ref: {type: string, description: The ref the gate returned for the request}
                 state: {type: string, enum: [pending, approved, rejected]}
-                message: {type: string}
+                message: {type: [string, "null"]}
       responses:
         "204": {description: The decision is taken}
         "503":
@@ -879,9 +822,10 @@ paths:
       tags: [catalog]
       security: []
       description: >-
-        Asks the leader to sync the catalog source soon. Point a git webhook here. It needs no bearer token and
-        ignores the body: the content always comes from the source itself. The leader runs at most one sync of a
-        source every 10 s; calls in between merge into one sync. An unknown source is 404.
+        Asks the leader to sync the catalog source soon. Point a git webhook here, or let the service of
+        an http source call it. It needs no bearer token and ignores the body: the content always comes from the
+        source itself. The leader runs at most one sync of a source every 10 s; calls in between merge into one
+        sync. An unknown source is 404.
       responses:
         "202": {description: The sync is asked for}
         "404": {$ref: '#/components/responses/Problem'}
@@ -1018,7 +962,7 @@ components:
       description: >
         The addon is owned by a configured catalog source, or the write conflicts in another way (an addon with
         instances, an overlay in use, a concurrent change). For an owned addon the detail reads "addon <name> is
-        owned by catalog source <source>; change it in git". Change it in the source instead. 2 deletes on an owned addon are
+        owned by catalog source <source>; change it in the source". 2 deletes on an owned addon are
         allowed when no instance uses what they delete: a version whose status is missing, and the addon when
         all its versions are missing. An addon of a source that is no longer configured is released: the API
         may change it, and the first write sets its source to api.
@@ -1216,14 +1160,14 @@ components:
             version: {type: string}
             artifact: {$ref: '#/components/schemas/Artifact'}
             default_values: {$ref: '#/components/schemas/Values'}
-            values_schema: {type: object, description: JSON Schema of the final values}
+            values_schema: {type: object, additionalProperties: true, description: JSON Schema of the final values}
             k8s_min: {type: string, examples: ["1.30"]}
             k8s_max: {type: string}
             argocd:
               type: object
               properties:
                 sync_options: {type: array, items: {type: string}}
-                ignore_differences: {type: array, items: {type: object}}
+                ignore_differences: {type: array, items: {type: object, additionalProperties: true}}
                 sync_wave: {type: integer}
             requires_secrets: {type: [array, "null"], items: {$ref: '#/components/schemas/SecretRef'}}
             status: {type: string, enum: [available, default, deprecated, blocked, missing]}
@@ -1236,7 +1180,7 @@ components:
             addon: {type: string, readOnly: true}
             name: {type: string}
             selector: {type: string, description: Kubernetes label selector, examples: ["env=prod"]}
-            priority: {type: integer}
+            priority: {type: integer, minimum: -2147483648, maximum: 2147483647}
             values: {$ref: '#/components/schemas/Values'}
             source: {type: string, readOnly: true}
     Endpoint:
@@ -1527,8 +1471,8 @@ components:
       required: [name, type, revision, error, errors, last_attempt_at, last_success_at]
       properties:
         name: {type: string}
-        type: {type: string, description: 'git, or the type of a catalog source a private build added'}
-        revision: {type: string, description: 'The last revision that was applied (for git, the commit)'}
+        type: {type: string, description: 'git, http, or the type of a catalog source a private build added'}
+        revision: {type: string, description: 'The last revision that was applied (for git, the commit; for http, the revision of the answer)'}
         error: {type: string, description: 'Why the last sync failed; empty after a good one'}
         errors: {type: object, additionalProperties: {type: string}, description: 'Per addon: why it was left as it was'}
         last_attempt_at: {type: [string, "null"], format: date-time}

@@ -28,8 +28,9 @@ function columns<T extends Status>(what: 'cluster' | 'addon'): Column<T>[] {
       header: 'Revision',
       cell: (s) =>
         s.revision ? (
-          <span title={s.revision} className="font-mono text-xs">
-            {s.revision.slice(0, 7)}
+          <span title={s.revision} className="block max-w-64 truncate font-mono text-xs">
+            {/* Only a commit is still clear when it is cut. */}
+            {s.type === 'git' ? s.revision.slice(0, 7) : s.revision}
           </span>
         ) : (
           <span className="text-muted-foreground">none</span>

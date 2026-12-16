@@ -29,7 +29,7 @@ A version has a status:
 | `available` | yes | yes |
 | `deprecated` | no | no: move the instance to another version |
 | `blocked` | no | no |
-| `missing` | no | no (its folder is gone from git) |
+| `missing` | no | no (it is gone from its catalog source) |
 
 Upgrade and rollback are the same call: `PUT` the instance with the version you want.
 
@@ -45,7 +45,7 @@ An **overlay** adds values to every instance of an addon on clusters whose label
 
 **A new or changed overlay changes running addons.** runtime-manager builds the values of every instance on a matching cluster again, normally within about a minute (`reconcile.interval`), and ArgoCD syncs them. There is no Operation, no approval and no preview. Objects that the new values do not turn on any more are deleted, also when the addon has `uninstall_policy: orphan`. An empty `selector` matches every cluster. When the new values do not pass the `values_schema`, the instance stays on its old ones and its `last_error` says why. An [`IMPORTED`](import-and-adopt.md) instance does not change.
 
-The API refuses the `DELETE` of an overlay with `409` while it matches a cluster that has an instance of the addon. To take an overlay away from running addons, first change its `selector` so that it matches none of these clusters. Their values then change as above. An overlay that is removed from a [git catalog](git-catalog.md) is not refused, and the values change in the same way.
+The API refuses the `DELETE` of an overlay with `409` while it matches a cluster that has an instance of the addon. To take an overlay away from running addons, first change its `selector` so that it matches none of these clusters. Their values then change as above. An overlay that is removed from a [git catalog](git-catalog.md) or an [HTTP catalog](http-catalog.md) is not refused, and the values change in the same way.
 
 The merge follows Helm: maps merge deeply, a list replaces the whole list, and `null` removes a key. Every layer may use Go-template variables: `.Cluster.Name`, `.Cluster.Env`, `.Cluster.Provider`, `.Cluster.Labels.<key>`, `.Instance` and `.Namespace`.
 
@@ -57,6 +57,7 @@ A preview of values that do not match the schema is `422`, as the install is. Wi
 
 - **The API:** admins create addons, versions and overlays with `POST /v1/addons` and the routes under it, or in the UI.
 - **Git:** a [git catalog source](git-catalog.md) syncs a folder of YAML files. Those addons are read-only in the API.
+- **HTTP:** an [HTTP catalog source](http-catalog.md) reads the addons from your own service. They are read-only in the API too.
 
 ## Instances
 

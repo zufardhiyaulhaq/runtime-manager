@@ -25,9 +25,12 @@ spec:
         - {name: POSTGRES_DB, value: runtime_manager}
         ports:
         - containerPort: 5432
+        # -h: over the network. On the first start the image runs a temporary
+        # server that listens only on the socket, and a check of the socket
+        # passes before another pod can connect.
         readinessProbe:
           exec:
-            command: [pg_isready, -U, postgres, -d, runtime_manager]
+            command: [pg_isready, -h, 127.0.0.1, -U, postgres, -d, runtime_manager]
           periodSeconds: 2
 ---
 apiVersion: v1

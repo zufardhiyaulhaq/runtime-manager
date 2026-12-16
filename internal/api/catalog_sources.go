@@ -21,10 +21,11 @@ func (s *Server) listCatalogSources(w http.ResponseWriter, r *http.Request) {
 }
 
 // syncCatalogSource asks the leader to sync a catalog source soon. It needs
-// no login (a git webhook calls it), so it does one thing only: one NOTIFY
-// for a configured source. It does not read the body. The content always
-// comes from the source itself, and the leader runs at most one sync per
-// source every 10 s, so many calls cost no more than one.
+// no login (a git webhook or the service of an http source calls it), so it
+// does one thing only: one NOTIFY for a configured source. It does not read
+// the body. The content always comes from the source itself, and the leader
+// runs at most one sync per source every 10 s, so many calls cost no more
+// than one.
 func (s *Server) syncCatalogSource(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("s")
 	if s.d.Catalog == nil || !s.d.Catalog.Has(name) {

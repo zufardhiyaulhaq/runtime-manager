@@ -38,7 +38,7 @@ func TestCatalogWriteToGitAddonIs409(t *testing.T) {
 	h := newHarness(t)
 	// git1 is a configured source of the harness.
 	seedGitAddon(t, h, "g", "git1")
-	want := "addon g is owned by catalog source git1; change it in git"
+	want := "addon g is owned by catalog source git1; change it in the source"
 	one := `"1"`
 	cases := []struct {
 		name, method, path string
@@ -133,6 +133,8 @@ func TestCheckFunctionsMatchAPI(t *testing.T) {
 		{"version defaults", "/v1/addons/a/versions", map[string]any{"version": "1", "artifact": art, "values_schema": schema, "default_values": map[string]any{"replicas": "two"}}, versionCheck},
 		{"overlay name", "/v1/addons/a/overlays", map[string]any{"name": "Bad_Name", "selector": "env=dev"}, overlayCheck},
 		{"overlay selector", "/v1/addons/a/overlays", map[string]any{"name": "dev", "selector": "env in ("}, overlayCheck},
+		{"overlay priority too high", "/v1/addons/a/overlays", map[string]any{"name": "dev", "priority": 2147483648}, overlayCheck},
+		{"overlay priority too low", "/v1/addons/a/overlays", map[string]any{"name": "dev", "priority": -2147483649}, overlayCheck},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -154,6 +156,16 @@ func TestCheckFunctionsMatchAPI(t *testing.T) {
 				t.Fatalf("api %q / %q, pure %q / %q", p["title"], p["detail"], inv.Title, inv.Detail)
 			}
 		})
+	}
+	// The largest and the smallest priority that the database can store.
+	for name, priority := range map[string]int{"max": 2147483647, "min": -2147483648} {
+		o := h.do("POST", "/v1/addons/a/overlays", map[string]any{"name": name, "priority": priority})
+		if o.Code != 201 || o.json(t)["priority"] != float64(priority) {
+			t.Errorf("priority %d: %d %s, want 201", priority, o.Code, o.Body)
+		}
+		if r := h.do("PATCH", "/v1/addons/a/overlays/"+name, map[string]any{"priority": priority * 2}, "If-Match", etag(o)); r.Code != 422 {
+			t.Errorf("change to priority %d: %d %s, want 422", priority*2, r.Code, r.Body)
+		}
 	}
 	// Valid input passes the pure checks.
 	if err := versionCheck([]byte(`{"version":"1","artifact":{"repo_url":"u","chart":"c","target_revision":"1"}}`)); err != nil {
@@ -196,7 +208,7 @@ func TestCheckOwner(t *testing.T) {
 		t.Errorf("empty source: %v", err)
 	}
 	err := catalog.CheckOwner(store.Addon{Name: "a", Source: "s1"}, configured)
-	if !errors.Is(err, catalog.ErrOwned) || err.Error() != "addon a is owned by catalog source s1; change it in git" {
+	if !errors.Is(err, catalog.ErrOwned) || err.Error() != "addon a is owned by catalog source s1; change it in the source" {
 		t.Errorf("owned: %v", err)
 	}
 	// A source that is not configured any more owns nothing.
@@ -280,7 +292,7 @@ func TestDeleteMissingVersionOfGitAddon(t *testing.T) {
 		t.Fatalf("onboard: %d %s", r.Code, r.Body)
 	}
 	seedGitAddon(t, h, "g", "git1")
-	owned := "addon g is owned by catalog source git1; change it in git"
+	owned := "addon g is owned by catalog source git1; change it in the source"
 	// Not missing: 409 owned.
 	if r := h.do("DELETE", "/v1/addons/g/versions/1.0.0", nil, "If-Match", `"1"`); r.Code != 409 || r.json(t)["detail"] != owned {
 		t.Fatalf("available version: %d %s", r.Code, r.Body)
@@ -326,7 +338,7 @@ func TestDeleteRetiredGitAddon(t *testing.T) {
 	if _, err := h.store.Pool().Exec(t.Context(), `INSERT INTO addon_versions (addon, version, artifact, status) VALUES ('g', '0.9.0', '{"repo_url":"https://charts.example.com","chart":"g","target_revision":"0.9.0"}', 'missing')`); err != nil {
 		t.Fatal(err)
 	}
-	owned := "addon g is owned by catalog source git1; change it in git"
+	owned := "addon g is owned by catalog source git1; change it in the source"
 	// One version is not missing: 409 owned.
 	if r := h.do("DELETE", "/v1/addons/g", nil, "If-Match", `"1"`); r.Code != 409 || r.json(t)["detail"] != owned {
 		t.Fatalf("one version available: %d %s", r.Code, r.Body)

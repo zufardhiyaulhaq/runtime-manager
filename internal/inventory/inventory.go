@@ -79,7 +79,7 @@ func check(c adapter.InventoryCluster) error {
 // shows the server. The one that cl uses is not: an older build may have stored
 // it, and the env and labels of cl must still follow the inventory.
 func checkListed(cl store.Cluster, c adapter.InventoryCluster) error {
-	if err := check(c); err != nil || sameEndpoint(cl.Endpoint, c.Endpoint) {
+	if err := check(c); err != nil || SameEndpoint(cl.Endpoint, c.Endpoint) {
 		return err
 	}
 	if err := validate.Endpoint(clusterlogin.TrimServer(c.Endpoint.Server), c.Endpoint.ProxyURL); err != nil {
@@ -113,9 +113,9 @@ func (s *Service) Lookup(ctx context.Context, inv, name string) (adapter.Invento
 	return c, nil
 }
 
-// checkNames refuses a list with a cluster without a name or with one name
+// CheckNames refuses a list with a cluster without a name or with one name
 // twice: the core cannot tell which entry is the right one.
-func checkNames(list []adapter.InventoryCluster) error {
+func CheckNames(list []adapter.InventoryCluster) error {
 	seen := make(map[string]bool, len(list))
 	for _, c := range list {
 		if c.Name == "" {
@@ -153,7 +153,7 @@ func (s *Service) Resync(ctx context.Context, name string) error {
 	now := s.now()
 	list, err := inv.List(ctx)
 	if err == nil {
-		err = checkNames(list)
+		err = CheckNames(list)
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -231,7 +231,7 @@ func (s *Service) markMissing(ctx context.Context, inv, name string) error {
 func (s *Service) apply(ctx context.Context, inv string, c adapter.InventoryCluster) error {
 	return s.locked(ctx, inv, c.Name, func(tx *store.Tx, cur store.Cluster) error {
 		note := ""
-		if !sameEndpoint(cur.Endpoint, c.Endpoint) {
+		if !SameEndpoint(cur.Endpoint, c.Endpoint) {
 			note = EndpointNote(c.Name, clusterlogin.TrimServer(c.Endpoint.Server))
 		}
 		if err := tx.SetInventoryFlags(c.Name, false, note); err != nil {
@@ -249,9 +249,9 @@ func (s *Service) apply(ctx context.Context, inv string, c adapter.InventoryClus
 	})
 }
 
-// sameEndpoint compares the endpoint fields an inventory carries. A trailing
+// SameEndpoint compares the endpoint fields an inventory carries. A trailing
 // "/" on the server is no difference: onboarding removes it, as ArgoCD does.
-func sameEndpoint(used, reported adapter.Endpoint) bool {
+func SameEndpoint(used, reported adapter.Endpoint) bool {
 	return clusterlogin.TrimServer(used.Server) == clusterlogin.TrimServer(reported.Server) &&
 		used.CAData == reported.CAData && used.ServerName == reported.ServerName && used.ProxyURL == reported.ProxyURL
 }

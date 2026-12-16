@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"sort"
 	"strings"
@@ -11,12 +13,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract/contracttest"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
+	cathttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/catalog/http"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/driver/argocdhelm"
 )
 
@@ -128,8 +134,22 @@ func (e *syncEnv) count(sql string, args ...any) int {
 	return n
 }
 
+// events counts the events of one type. It checks each one, as the sinks get
+// it, against api/adapters/events.yaml.
 func (e *syncEnv) events(typ string) int {
-	return e.count(`SELECT count(*) FROM events WHERE type = $1`, typ)
+	e.t.Helper()
+	rows, err := e.st.Pool().Query(bg, `SELECT id::text AS id, seq, type, subject_kind, subject_key, at, data FROM events WHERE type = $1`, typ)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByName[store.Event])
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	for _, ev := range list {
+		contracttest.CheckEvent(e.t, adapter.Event{ID: ev.ID, Type: ev.Type, Time: ev.At, Subject: adapter.EventSubject{Kind: ev.SubjectKind, Key: ev.SubjectKey}, Data: ev.Data})
+	}
+	return len(list)
 }
 
 // folder returns the files of one addon folder: versions maps a version to
@@ -219,6 +239,30 @@ func TestSyncBrokenAddonKeepsLastGood(t *testing.T) {
 	list, err := e.sy.Statuses(bg)
 	if err != nil || len(list) != 1 || list[0].Type != "git" || list[0].Errors["db"] == "" {
 		t.Errorf("statuses = %+v, %v", list, err)
+	}
+}
+
+// A priority that the database cannot store breaks its own addon, and not the
+// addons after it.
+func TestSyncOverlayPriorityOutOfRange(t *testing.T) {
+	for _, priority := range []string{"2147483648", "-2147483649"} {
+		e := newSyncEnv(t)
+		files := merge(folder("db", "", map[string]string{"1.0.0": "default"}, "prod"), folder("web", "", map[string]string{"1.0.0": "default"}, "prod"))
+		files["addons/db/overlays/prod.yaml"] = "priority: " + priority + "\n"
+		files["addons/web/overlays/prod.yaml"] = "priority: 2147483647\n"
+		e.src.set("r1", files)
+		if err := e.sy.Sync(bg, "git1", false); err != nil {
+			t.Fatalf("priority %s: the sync failed: %v", priority, err)
+		}
+		if o, err := e.st.GetOverlay(bg, "web", "prod"); err != nil || o.Priority != 2147483647 {
+			t.Errorf("web overlay = %+v, %v", o, err)
+		}
+		if _, err := e.st.GetAddon(bg, "db"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("db: %v, want not found", err)
+		}
+		if st := e.status(); st.Revision != "r1" || st.Error != "" || len(st.Errors) != 1 || !strings.Contains(st.Errors["db"], "priority") {
+			t.Errorf("status = %+v", st)
+		}
 	}
 }
 
@@ -579,6 +623,52 @@ func TestFetchErrorChangesNothing(t *testing.T) {
 	}
 }
 
+// JSON readers keep the last of 2 equal keys. A service that sends "overlays"
+// twice must not delete the overlays, and the status must show the error.
+func TestHTTPCatalogWithAKeyTwiceChangesNothing(t *testing.T) {
+	const addon = `"name":"web","target_namespace":"web",
+		"versions":[{"version":"1.0.0","status":"default","artifact":{"repo_url":"https://charts.example.com","chart":"web","target_revision":"1.0.0"}}],
+		"overlays":[{"name":"prod","selector":"env=prod","values":{"city":"Malmo"}}]`
+	good := `{"revision":"r1","addons":[{` + addon + `}]}`
+	answer := good
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(answer)) }))
+	defer srv.Close()
+	e := newSyncEnv(t)
+	src, err := cathttp.New(cathttp.Options{Name: "git1", URL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.sy.Sources["git1"], e.sy.Types["git1"] = src, "http"
+	e.sync()
+	before, err := e.st.GetOverlay(bg, "web", "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, c := range map[string]struct{ answer, want string }{
+		"2 overlays lists": {`{"revision":"r2","addons":[{` + addon + `,"overlays":[]}]}`, `addon "web": the key "overlays" is set twice`},
+		"Latin-1":          {strings.Replace(strings.Replace(good, "Malmo", "Malm\xf6", 1), "r1", "r3", 1), "not valid UTF-8"},
+	} {
+		answer = c.answer
+		e.now = e.now.Add(time.Minute)
+		if err := e.sy.Sync(bg, "git1", false); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+		if got, err := e.st.GetOverlay(bg, "web", "prod"); err != nil || got.RV != before.RV {
+			t.Errorf("%s: overlay = %+v, %v; want it as before", name, got, err)
+		}
+		if st := e.status(); st.Revision != "r1" || !strings.Contains(st.Error, c.want) || strings.Contains(st.Error, "Malm") {
+			t.Errorf("%s: status = %+v, want r1 and the error %q", name, st, c.want)
+		}
+	}
+
+	answer = good
+	e.sync()
+	if st := e.status(); st.Error != "" {
+		t.Errorf("status = %+v", st)
+	}
+}
+
 func TestSyncUnknownSource(t *testing.T) {
 	e := newSyncEnv(t)
 	if err := e.sy.Sync(bg, "nope", false); !errors.Is(err, catalog.ErrUnknownSource) {
@@ -772,6 +862,9 @@ func TestRenamedSourceTakesOver(t *testing.T) {
 	if err := json.Unmarshal(items[0].AfterRaw, &after); err != nil || !reflect.DeepEqual(after.Addons, []string{"web"}) ||
 		!reflect.DeepEqual(after.TakenOver, map[string]string{"web": "old-name"}) {
 		t.Errorf("after = %s, %v", items[0].AfterRaw, err)
+	}
+	if n := e.events("catalog.synced"); n != 1 {
+		t.Errorf("catalog.synced = %d, want 1", n)
 	}
 	// An addon of the API is never taken over.
 	if err := e.st.InTx(bg, func(tx *store.Tx) error {

@@ -409,6 +409,74 @@ catalog_sources:
 	}
 }
 
+func TestConfigHTTPCatalogSources(t *testing.T) {
+	approvalEnv(t)
+	t.Setenv("CAT_TOKEN", "shh")
+	for name, c := range map[string]struct {
+		yaml string
+		want CatalogSource
+	}{
+		"https":          {"url: https://catalog.example.com/api", CatalogSource{URL: "https://catalog.example.com/api", Interval: 5 * time.Minute}},
+		"http":           {"url: http://catalog.example.com", CatalogSource{URL: "http://catalog.example.com", Interval: 5 * time.Minute}},
+		"token_env":      {"url: https://catalog.example.com, token_env: CAT_TOKEN", CatalogSource{URL: "https://catalog.example.com", TokenEnv: "CAT_TOKEN", Token: "shh", Interval: 5 * time.Minute}},
+		"token on http":  {"url: http://catalog.example.com, token_env: CAT_TOKEN", CatalogSource{URL: "http://catalog.example.com", TokenEnv: "CAT_TOKEN", Token: "shh", Interval: 5 * time.Minute}},
+		"interval is 1m": {"url: https://catalog.example.com, interval: 1m", CatalogSource{URL: "https://catalog.example.com", Interval: time.Minute}},
+	} {
+		cfg, err := Load(writeFile(t, "catalog_sources:\n  - {name: c, type: http, "+c.yaml+"}\n"))
+		if err != nil || len(cfg.CatalogSources) != 1 {
+			t.Errorf("%s: sources = %+v, err = %v", name, cfg.CatalogSources, err)
+			continue
+		}
+		got := cfg.CatalogSources[0]
+		got.IntervalSet = nil
+		c.want.Name, c.want.Type = "c", "http"
+		if got != c.want {
+			t.Errorf("%s: source = %+v, want %+v", name, got, c.want)
+		}
+	}
+}
+
+// Each error names the source, and never the URL or the token.
+func TestConfigHTTPCatalogSourceErrors(t *testing.T) {
+	approvalEnv(t)
+	t.Setenv("CAT_TOKEN", "shh")
+	t.Setenv("NEWLINE_TOKEN", "shh\n")
+	const scheme = "url must start with http:// or https://"
+	for name, c := range map[string]struct{ yaml, want string }{
+		"no url":             {"token_env: CAT_TOKEN", "needs a url"},
+		"branch":             {"url: https://secret-host.example.com, branch: main", "branch and path are only for type git"},
+		"path":               {"url: https://secret-host.example.com, path: x", "branch and path are only for type git"},
+		"ftp url":            {"url: ftp://secret-host.example.com", scheme},
+		"file url":           {"url: file:///secret-host", scheme},
+		"no scheme":          {"url: secret-host.example.com", scheme},
+		"no host":            {"url: https:///secret-host", "host"},
+		"a port and no host": {"url: 'https://:8443/secret-host'", "have a host"},
+		"not a url":          {"url: 'https://secret-host.example.com/%zz'", "url"},
+		"user":               {"url: https://secret-host@catalog.example.com", "token_env"},
+		"user and password":  {"url: https://u:secret-host@catalog.example.com", "token_env"},
+		"query":              {"url: 'https://secret-host.example.com?a=b'", "query"},
+		"empty query":        {"url: 'https://secret-host.example.com?'", "query"},
+		"fragment":           {"url: 'https://secret-host.example.com#a'", "fragment"},
+		"empty fragment":     {"url: 'https://secret-host.example.com/#'", "fragment"},
+		"unset token env":    {"url: https://secret-host.example.com, token_env: NOT_SET_TOKEN", "NOT_SET_TOKEN"},
+		"newline in a token": {"url: https://secret-host.example.com, token_env: NEWLINE_TOKEN", "token holds a control character"},
+		"zero interval":      {"url: https://secret-host.example.com, interval: 0s", "interval"},
+	} {
+		_, err := Load(writeFile(t, "catalog_sources:\n  - {name: cat-a, type: http, "+c.yaml+"}\n"))
+		if err == nil {
+			t.Errorf("%s: no error", name)
+			continue
+		}
+		msg := err.Error()
+		if !strings.HasPrefix(msg, "config: ") || !strings.Contains(msg, `"cat-a"`) || !strings.Contains(msg, c.want) {
+			t.Errorf("%s: err = %q, want the source and %q", name, msg, c.want)
+		}
+		if strings.Contains(msg, "shh") || strings.Contains(msg, "secret-host") {
+			t.Errorf("%s: error holds the token or the URL: %q", name, msg)
+		}
+	}
+}
+
 func TestConfigCatalogSourceErrors(t *testing.T) {
 	approvalEnv(t)
 	t.Setenv("CAT_TOKEN", "shh")
@@ -419,7 +487,7 @@ func TestConfigCatalogSourceErrors(t *testing.T) {
 		"reserved api":      {"- {name: api, type: git, " + ok + "}", "reserved"},
 		"reserved builtin":  {"- {name: builtin, type: git, " + ok + "}", "reserved"},
 		"twice":             {"- {name: c, type: git, " + ok + "}\n  - {name: c, type: git, " + ok + "}", "twice"},
-		"no type":           {"- {name: c, " + ok + "}", "type"},
+		"no type":           {"- {name: c, " + ok + "}", "the built-in types are git and http"},
 		"no url":            {"- {name: c, type: git}", "url"},
 		"ssh url":           {"- {name: c, type: git, url: \"ssh://git@git.example.com/c.git\"}", "https"},
 		"scp url":           {"- {name: c, type: git, url: \"git@git.example.com:org/c.git\"}", "https"},
@@ -430,9 +498,10 @@ func TestConfigCatalogSourceErrors(t *testing.T) {
 		"token on file":     {"- {name: c, type: git, url: \"file:///srv/c\", token_env: CAT_TOKEN}", "https"},
 		"zero interval":     {"- {name: c, type: git, " + ok + ", interval: 0s}", "interval"},
 		"dot dot path":      {"- {name: c, type: git, " + ok + ", path: a/../b}", "path"},
-		"url on private":    {"- {name: c, type: private-cat, url: https://git.example.com/c.git}", "git"},
-		"branch on private": {"- {name: c, type: private-cat, branch: x}", "git"},
-		"path on private":   {"- {name: c, type: private-cat, path: x}", "git"},
+		"url on private":    {"- {name: c, type: private-cat, url: https://git.example.com/c.git}", "only for the built-in types git and http"},
+		"branch on private": {"- {name: c, type: private-cat, branch: x}", "only for the built-in types git and http"},
+		"path on private":   {"- {name: c, type: private-cat, path: x}", "only for the built-in types git and http"},
+		"token on private":  {"- {name: c, type: private-cat, token_env: CAT_TOKEN}", "only for the built-in types git and http"},
 		"unknown key":       {"- {name: c, type: git, " + ok + ", nope: 1}", "nope"},
 	} {
 		_, err := Load(writeFile(t, "catalog_sources:\n  "+c.yaml+"\n"))
