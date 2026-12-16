@@ -75,7 +75,7 @@ Check these:
 
 ## Changes on main before 0.1.0
 
-This section has the changes on `main` after 2026-12-12. No release has them yet, and 0.1.0 will be the first. Read it when you run an older build from `main`. First look [which build you have](#which-build-you-have). Then do the steps in this order: [before the upgrade](#before-the-upgrade), [the upgrade from a clone](setup/install.md#upgrade-from-a-clone) with [what happens during the rollout](#during-the-rollout), and [after the upgrade](#after-the-upgrade). Every build also needs the list "Check these" in [Adapters in 0.1.0](#adapters-in-010): read it before the upgrade. [What works in another way](#what-works-in-another-way) has the other changes.
+This section has the changes on `main` after 2026-12-12. 0.1.0 is the first release that has them. Read it when you run an older build from `main`. First look [which build you have](#which-build-you-have). Then do the steps in this order: [before the upgrade](#before-the-upgrade), the upgrade [to the release](#how-to-upgrade) or [from a clone](setup/install.md#upgrade-from-a-clone) with [what happens during the rollout](#during-the-rollout), and [after the upgrade](#after-the-upgrade). Every build also needs the list "Check these" in [Adapters in 0.1.0](#adapters-in-010): read it before the upgrade. [What works in another way](#what-works-in-another-way) has the other changes.
 
 ### Which build you have
 
@@ -234,7 +234,13 @@ The service:
 
 ## Releasing (for maintainers)
 
-The release PR adds chart `X.Y.Z` to `charts/releases` on `main`, and GitHub Pages serves it. Then a `vX.Y.Z` tag starts the release workflow. Its `image` job builds and signs the image. Its `acceptance` job installs the published chart with that image in kind. The workflow does not make the GitHub Release. Make it by hand after both jobs pass.
+The release PR sets the version in these files:
+
+- `charts/runtime-manager`: `version` and `appVersion` in `Chart.yaml`, and `image.tag` in `values.yaml`
+- `api/openapi.yaml`: `info.version`
+- the commands in `docs/setup/install.md` and `docs/tutorials/first-addon.md`
+
+Then it runs `make generate`, `make readme` and `make helm.create.releases`. The last one adds chart `X.Y.Z` to `charts/releases`. After the merge to `main`, GitHub Pages serves it. Then a `vX.Y.Z` tag starts the release workflow. Its `image` job builds and signs the image. Its `acceptance` job installs the published chart with that image in kind. The workflow does not make the GitHub Release. Make it by hand after both jobs pass.
 
 Once chart `X.Y.Z` is in the Helm index on GitHub Pages, it never changes. If a release run fails:
 

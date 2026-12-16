@@ -15,16 +15,16 @@ DELETE /v1/clusters/<c>/namespaces/<ns>
 
 An admin adds the addon `system-namespaces` to the catalog once, with a default version. Without it, every `PUT` of a namespace answers `422`: `add addon system-namespaces to the catalog, with a default version`.
 
-**1. Put the chart in a Helm repository that your ArgoCD can reach.** The chart is in this repository, in [charts/system-namespaces](../../charts/system-namespaces). Its version is `0.1.0`. From a clone, these commands make the files of a Helm repository:
+**1. Put the chart in a Helm repository that your ArgoCD can reach.** The chart is in this repository, in [charts/system-namespaces](../../charts/system-namespaces). Its version is `0.1.0`. It is also in the public Helm repository of runtime-manager, `https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases`. If your ArgoCD can reach that URL, use it as `repo_url` in step 2, and skip the rest of this step. If not, these commands make the files of a Helm repository from a clone:
 
 ```console
 helm package charts/system-namespaces -d charts-repo
 helm repo index charts-repo --url https://charts.example.com
 ```
 
-Serve the folder `charts-repo` at that URL with any web server. If you have a Helm repository already, add the `.tgz` to it. No public Helm repository has the chart before the first [release](https://github.com/zufardhiyaulhaq/runtime-manager/releases).
+Serve the folder `charts-repo` at that URL with any web server. If you have a Helm repository already, add the `.tgz` to it.
 
-**2. Add the addon and its version.** Use the URL of step 1 in `repo_url`. `RM` and `TOKEN` are the address of runtime-manager and the admin token, as in [Your first addon](../tutorials/first-addon.md).
+**2. Add the addon and its version.** Use the URL of the Helm repository in `repo_url`. `RM` and `TOKEN` are the address of runtime-manager and the admin token, as in [Your first addon](../tutorials/first-addon.md).
 
 ```console
 curl -X POST $RM/v1/addons -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{

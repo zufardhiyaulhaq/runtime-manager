@@ -2,8 +2,8 @@ apiVersion: v2
 name: runtime-manager
 description: runtime-manager onboards Kubernetes clusters to ArgoCD and manages their addons
 type: application
-version: 0.0.0
-appVersion: "v0.0.0"
+version: 0.1.0
+appVersion: "v0.1.0"
 home: https://github.com/zufardhiyaulhaq/runtime-manager
 sources:
   - https://github.com/zufardhiyaulhaq/runtime-manager
