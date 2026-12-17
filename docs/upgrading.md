@@ -42,6 +42,18 @@ After a migration, `helm rollback` alone is not enough. The older version starts
 
 5. Check that the pods run the older image and are Ready.
 
+## Unreleased
+
+No migration. The config needs no change.
+
+New:
+
+- **Log in to the UI with a static token.** With `auth.static_tokens` and no `auth.oidc`, the UI now has a login page that asks for a token. Before, it said that browser login is not configured. See [Login](setup/login.md#log-in-with-a-token).
+
+Check this:
+
+- **Every static token can now log in with a browser, also one that you made for a script.** It gives the same rights as before in the API. Anybody who can open runtime-manager can also see the login page.
+
 ## 0.1.0 (first release)
 
 The first release. There is no older release to upgrade from: start with the [install guide](setup/install.md). If you run a build from `main`, read [the changes on `main` before 0.1.0](#changes-on-main-before-010).

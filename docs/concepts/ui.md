@@ -1,6 +1,6 @@
 # UI
 
-The service has a web UI at `/` when it is built with it (`make build`; a plain `go build` gives a page that says "UI not built: run make web"). The UI uses the same API and the same roles. It runs in the browser with the session cookie only: it never asks for a token, a kubeconfig, a key or a password.
+The service has a web UI at `/` when it is built with it (`make build`; a plain `go build` gives a page that says "UI not built: run make web"). The UI uses the same API and the same roles. It runs in the browser with the session cookie only. The login page can ask for a static token; no other page asks for a token, a kubeconfig, a key or a password.
 
 | Page | What it does |
 |---|---|
@@ -40,11 +40,11 @@ The server checks every call; the UI only hides what would fail.
 
 ## Login and limits
 
-Login: the UI needs browser login, so set `auth.oidc` and `external_url` (see [Login](../setup/login.md)). `external_url` must be the address people open in the browser. Without `auth.oidc`, the UI says "Browser login is not configured on this server".
+Login: log in with a static token from the config, or with a provider when `auth.oidc` is set. See [Login](../setup/login.md). With `auth.oidc`, `external_url` must be the address people open in the browser. With no static token and no `auth.oidc`, the UI says "Browser login is not configured on this server".
 
 **Drafts.** The install page keeps what you typed in the storage of the browser tab (`sessionStorage`), so it is still there when your session expired and you log in again. A draft also has copies of the values of the instance, and these can have a password. A saved change and **Discard draft** remove the draft of that page. **Sign out** removes all drafts of the tab, so first save what you want to keep. Another tab keeps its drafts until you close it or sign out there. So on a shared computer, sign out and close the other tabs.
 
-**Sign out** ends the session of runtime-manager, not the one at your provider. The browser then goes to the login again. When the provider still knows you, you are logged in again at once.
+**Sign out** ends the session of runtime-manager, not the one at your provider. The browser then goes to the login again. With a provider that still knows you, you are logged in again at once.
 
 These stay API only: login material pasted in the browser (the UI sends refs only), onboarding with `client-cert` or `exec` auth, ArgoCD credentials, a change of the url of an ArgoCD instance, its delete and its drain, endpoint change, `argocd-auth` changes, import and adopt of addon instances, and namespace edits.
 

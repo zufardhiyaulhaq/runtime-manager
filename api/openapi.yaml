@@ -919,6 +919,36 @@ paths:
         "404": {$ref: '#/components/responses/Problem'}
         "503": {$ref: '#/components/responses/Problem'}
         default: {$ref: '#/components/responses/Problem'}
+  /auth/token-login:
+    post:
+      operationId: authTokenLogin
+      tags: [auth]
+      security: []
+      description: >-
+        Starts a browser session with a static token of the config, so a person can use the UI with no identity
+        provider. It sets the session cookie rm_session (__Host-rm_session when external_url is https), for
+        session_max_age of auth.oidc, or 12 hours without it. The session has the subject and the groups that the
+        token has in the config now, and it ends when the token is changed or removed there. 400 for a body that is
+        not JSON, 401 for a wrong token, 403 when the Origin header is not external_url (or, without external_url,
+        not the host of the request), 404 when auth.static_tokens is empty, 415 for another Content-Type.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties: {token: {type: string, writeOnly: true, minLength: 1}}
+      responses:
+        "204":
+          description: Logged in
+          headers:
+            Set-Cookie: {description: The session cookie, schema: {type: string}}
+            Cache-Control: {description: Always no-store, schema: {type: string}}
+        "401": {$ref: '#/components/responses/Problem'}
+        "403": {$ref: '#/components/responses/Problem'}
+        "404": {$ref: '#/components/responses/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
   /auth/logout:
     post:
       operationId: authLogout

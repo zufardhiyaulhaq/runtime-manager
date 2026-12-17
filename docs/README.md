@@ -4,7 +4,7 @@
 
 - [Install](setup/install.md): the Helm chart, the Secret, the first ArgoCD instance and how to verify the image.
 - [ArgoCD permissions](setup/argocd.md): the token runtime-manager needs per ArgoCD instance.
-- [Login](setup/login.md): browser login with an OpenID Connect provider, sessions and roles.
+- [Login](setup/login.md): browser login with a token or with an OpenID Connect provider, sessions and roles.
 
 ## Tutorials
 

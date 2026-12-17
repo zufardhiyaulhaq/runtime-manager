@@ -17,8 +17,10 @@ import (
 
 // Config is what the server tells the page at start.
 type Config struct {
-	// Login is true when browser login (auth.oidc) is set up.
+	// Login is true when login with a provider (auth.oidc) is set up.
 	Login bool
+	// TokenLogin is true when a browser can log in with a static token.
+	TokenLogin bool
 	// Version is the build version, shown in the page footer.
 	Version string
 }
@@ -87,9 +89,10 @@ func renderIndex(cfg Config, fsys fs.FS) []byte {
 		return nil
 	}
 	js, _ := json.Marshal(struct {
-		Login   bool   `json:"login"`
-		Version string `json:"version"`
-	}{cfg.Login, cfg.Version})
+		Login      bool   `json:"login"`
+		TokenLogin bool   `json:"token_login"`
+		Version    string `json:"version"`
+	}{cfg.Login, cfg.TokenLogin, cfg.Version})
 	return bytes.ReplaceAll(raw, []byte(placeholder), []byte(html.EscapeString(string(js))))
 }
 

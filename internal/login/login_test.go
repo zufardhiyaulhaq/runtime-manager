@@ -204,7 +204,7 @@ func newEnv(t *testing.T, o envOpts) *env {
 	d := api.Deps{Logger: logger, Store: st, ExternalURL: ext,
 		Authenticators: []adapter.Authenticator{
 			statictoken.New([]statictoken.Token{{Name: "admin", Token: "admin-token", Groups: []string{"admins"}}}),
-			session.New(flow.Lookup, flow.Secure()),
+			flow.Authenticator(),
 		},
 		Authorizer: roles.New([]string{"admins"}, []string{"ops"}, []string{"team-a"}),
 	}

@@ -2,12 +2,14 @@ import { useEffect } from 'react'
 import { useLocation } from 'react-router'
 import { ApiError } from '@/api/errors'
 import { readConfig } from '@/api/config'
+import { LOGIN_PATH } from '@/api/redirect'
 import { useMe } from '@/api/session'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { Layout } from '@/components/layout'
 import { Problem } from '@/components/problem'
 import { Skeleton } from '@/components/ui/skeleton'
 import { applyTheme } from '@/lib/theme'
+import Login from '@/pages/login'
 import LoginOff from '@/pages/login-off'
 import { AppRoutes } from './routes'
 
@@ -16,9 +18,16 @@ function Splash({ children }: { children: React.ReactNode }) {
 }
 
 export function App() {
-  const me = useMe()
   const { pathname } = useLocation()
   useEffect(() => applyTheme(), [])
+  const { login, tokenLogin } = readConfig()
+  // The login page needs no user, so it does not ask who the user is.
+  if (pathname === LOGIN_PATH) return login || tokenLogin ? <Login /> : <LoginOff />
+  return <SignedIn pathname={pathname} canLogin={login || tokenLogin} />
+}
+
+function SignedIn({ pathname, canLogin }: { pathname: string; canLogin: boolean }) {
+  const me = useMe()
 
   if (me.isPending) {
     return (
@@ -31,7 +40,7 @@ export function App() {
     const unauthorized = me.error instanceof ApiError && me.error.status === 401
     if (unauthorized) {
       // With a login, the client is already sending the browser there.
-      return readConfig().login ? (
+      return canLogin ? (
         <Splash>
           <p className="text-muted-foreground text-sm">Taking you to sign in…</p>
         </Splash>

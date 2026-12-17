@@ -115,12 +115,15 @@ func TestConfigMetaEscapes(t *testing.T) {
 		t.Errorf("config = %q (%v)", html.UnescapeString(m[1]), err)
 	}
 
-	for _, login := range []bool{true, false} {
-		_, body := get(t, newHandler(Config{Login: login, Version: "v1.2.3"}, testFS()), "GET", "/x")
+	for want, cfg := range map[string]Config{
+		`{"login":true,"token_login":false,"version":"v1.2.3"}`:  {Login: true, Version: "v1.2.3"},
+		`{"login":false,"token_login":true,"version":"v1.2.3"}`:  {TokenLogin: true, Version: "v1.2.3"},
+		`{"login":false,"token_login":false,"version":"v1.2.3"}`: {Version: "v1.2.3"},
+	} {
+		_, body := get(t, newHandler(cfg, testFS()), "GET", "/x")
 		m := metaRe.FindStringSubmatch(body)
-		want := `{"login":` + map[bool]string{true: "true", false: "false"}[login] + `,"version":"v1.2.3"}`
 		if m == nil || html.UnescapeString(m[1]) != want {
-			t.Errorf("login=%v: meta = %v, want %s", login, m, want)
+			t.Errorf("%+v: meta = %v, want %s", cfg, m, want)
 		}
 	}
 }

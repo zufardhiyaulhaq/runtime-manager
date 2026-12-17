@@ -6,7 +6,11 @@ import { redirectToLogin } from './api/redirect'
 import { server } from './test/msw'
 import { renderWithProviders, useUser } from './test/utils'
 
-vi.mock('./api/redirect', () => ({ redirectToLogin: vi.fn(), openLoginPage: vi.fn() }))
+vi.mock('./api/redirect', async (original) => ({
+  ...(await original<typeof import('./api/redirect')>()),
+  redirectToLogin: vi.fn(),
+  openLoginPage: vi.fn(),
+}))
 
 function setMeta(content: string | null) {
   document.head.querySelector('meta[name="rm-config"]')?.remove()
@@ -76,6 +80,32 @@ describe('App shell', () => {
     renderWithProviders(<App />)
     expect(await screen.findByText(/Taking you to sign in/)).toBeInTheDocument()
     expect(redirectToLogin).toHaveBeenCalled()
+  })
+
+  it('waits for the login page on a 401 when only a token works', async () => {
+    setMeta('{"login":false,"token_login":true,"version":"v1"}')
+    server.use(
+      http.get('/v1/me', () =>
+        HttpResponse.json({ title: 'Unauthorized', status: 401 }, { status: 401 }),
+      ),
+    )
+    renderWithProviders(<App />)
+    expect(await screen.findByText(/Taking you to sign in/)).toBeInTheDocument()
+  })
+
+  it('shows the login page at /login and no navigation', async () => {
+    setMeta('{"login":false,"token_login":true,"version":"v1"}')
+    renderWithProviders(<App />, '/login')
+    expect(await screen.findByLabelText('Token')).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Main' })).not.toBeInTheDocument()
+  })
+
+  it('says login is off at /login when the server has no login', async () => {
+    setMeta('{"login":false,"token_login":false,"version":"v1"}')
+    renderWithProviders(<App />, '/login')
+    expect(
+      await screen.findByText('Browser login is not configured on this server'),
+    ).toBeInTheDocument()
   })
 
   it('shows a Retry button when the server cannot be reached', async () => {

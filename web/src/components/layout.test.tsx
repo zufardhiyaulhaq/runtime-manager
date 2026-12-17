@@ -10,11 +10,11 @@ import { Layout } from './layout'
 vi.mock('../api/redirect', () => ({ redirectToLogin: vi.fn(), openLoginPage: vi.fn() }))
 import { openLoginPage } from '../api/redirect'
 
-function setLogin(login: boolean) {
+function setLogin(login: boolean, tokenLogin = false) {
   document.head.querySelector('meta[name="rm-config"]')?.remove()
   const m = document.createElement('meta')
   m.name = 'rm-config'
-  m.content = JSON.stringify({ login, version: 'v1' })
+  m.content = JSON.stringify({ login, token_login: tokenLogin, version: 'v1' })
   document.head.appendChild(m)
 }
 
@@ -81,6 +81,13 @@ describe('Layout', () => {
     renderWithProviders(<Layout>x</Layout>)
     await screen.findByText('user:a@example.com')
     expect(screen.queryByRole('button', { name: 'Sign out' })).not.toBeInTheDocument()
+  })
+
+  it('shows Sign out when the user logged in with a token', async () => {
+    setLogin(false, true)
+    useUser(['admin'], 'token:admin')
+    renderWithProviders(<Layout>x</Layout>)
+    expect(await screen.findByRole('button', { name: 'Sign out' })).toBeInTheDocument()
   })
 
   it('Sign out still goes to login when the logout call fails', async () => {
