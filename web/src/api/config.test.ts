@@ -13,20 +13,20 @@ function setMeta(content: string | null) {
 afterEach(() => setMeta(null))
 
 describe('readConfig', () => {
-  it('reads login and version', () => {
-    setMeta('{"login":true,"version":"v1.2.3"}')
-    expect(readConfig()).toEqual({ login: true, version: 'v1.2.3' })
+  it('reads login, token_login and version', () => {
+    setMeta('{"login":true,"token_login":true,"version":"v1.2.3"}')
+    expect(readConfig()).toEqual({ login: true, tokenLogin: true, version: 'v1.2.3' })
   })
 
   it('falls back when the tag is missing, still a placeholder or broken', () => {
     for (const c of [null, '__RM_CONFIG__', '{broken', '[]', '5']) {
       setMeta(c)
-      expect(readConfig()).toEqual({ login: false, version: 'dev' })
+      expect(readConfig()).toEqual({ login: false, tokenLogin: false, version: 'dev' })
     }
   })
 
   it('ignores fields of the wrong type', () => {
-    setMeta('{"login":"yes","version":7}')
-    expect(readConfig()).toEqual({ login: false, version: 'dev' })
+    setMeta('{"login":"yes","token_login":1,"version":7}')
+    expect(readConfig()).toEqual({ login: false, tokenLogin: false, version: 'dev' })
   })
 })

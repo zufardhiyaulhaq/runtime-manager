@@ -47,8 +47,8 @@ type Services struct {
 	Inventory  *inventory.Service
 	// Catalog lists the catalog sources; the leader runs their syncs.
 	Catalog *catalog.Syncer
-	// Login is the browser login. Nil means auth.oidc is not configured,
-	// and every /auth route answers 404.
+	// Login is the browser login. Nil means that neither auth.oidc nor
+	// auth.static_tokens is configured, and every /auth route answers 404.
 	Login *login.Flow
 }
 
@@ -111,6 +111,7 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"getSummary":            s.getSummary,
 		"authLogin":             s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.Start }),
 		"authCallback":          s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.Callback }),
+		"authTokenLogin":        s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.TokenLogin }),
 		"authLogout":            s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.Logout }),
 	}
 }

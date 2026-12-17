@@ -65,7 +65,7 @@ func TestEveryOperationHasAction(t *testing.T) {
 		}
 	}
 	sort.Strings(anon)
-	if want := []string{"approvalCallback", "authCallback", "authLogin", "syncCatalogSource"}; !slices.Equal(anon, want) {
+	if want := []string{"approvalCallback", "authCallback", "authLogin", "authTokenLogin", "syncCatalogSource"}; !slices.Equal(anon, want) {
 		t.Errorf("anonymous routes = %v, want %v", anon, want)
 	}
 	for path, item := range doc.Paths.Map() {

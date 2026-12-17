@@ -6,7 +6,11 @@ import { App } from './app'
 import { server } from './test/msw'
 import { renderWithProviders, useUser } from './test/utils'
 
-vi.mock('./api/redirect', () => ({ redirectToLogin: vi.fn(), openLoginPage: vi.fn() }))
+vi.mock('./api/redirect', async (original) => ({
+  ...(await original<typeof import('./api/redirect')>()),
+  redirectToLogin: vi.fn(),
+  openLoginPage: vi.fn(),
+}))
 vi.mock('@/pages/clusters', () => ({
   default: () => {
     throw new Error('page broke')

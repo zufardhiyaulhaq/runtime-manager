@@ -19,6 +19,7 @@ export function highestRole(me: Me | undefined): string {
 }
 
 function UserBlock({ me }: { me: Me | undefined }) {
+  const { login, tokenLogin } = readConfig()
   const signOut = useMutation({
     mutationFn: async () => {
       await api.POST('/auth/logout')
@@ -39,7 +40,7 @@ function UserBlock({ me }: { me: Me | undefined }) {
         <p className="text-muted-foreground text-xs">{highestRole(me)}</p>
       </div>
       {/* Without a browser login there is no session to end and no login page. */}
-      {readConfig().login && (
+      {(login || tokenLogin) && (
         <Button
           variant="outline"
           size="sm"

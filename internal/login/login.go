@@ -1,7 +1,7 @@
 // Package login is the browser login: the authorization code flow with PKCE
-// S256 against the OpenID Connect provider. A good login creates a session in
-// the database and sets the session cookie that the session Authenticator
-// reads. It is not an Authenticator itself.
+// S256 against the OpenID Connect provider, and the login with a static token
+// (see TokenLogin). A good login creates a session in the database and sets
+// the session cookie that Flow.Authenticator reads.
 package login
 
 import (
@@ -21,8 +21,10 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/oidc"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/session"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/statictoken"
 )
 
 const (
@@ -51,6 +53,7 @@ const (
 	detailNonce    = "the ID token does not match this login; start the login again"
 	detailClaims   = "the ID token claims are not accepted"
 	detailInternal = "internal error"
+	detailNoLogin  = "login is not configured"
 )
 
 // errorCode is the form of a provider error code that may be shown.
@@ -59,11 +62,20 @@ var errorCode = regexp.MustCompile(`^[a-z_]{1,64}$`)
 // LoginMetrics counts finished logins.
 type LoginMetrics interface{ Login(ok bool) }
 
-// Flow serves /auth/login, /auth/callback and /auth/logout. Set the fields
-// before the first request and do not change them after.
+// Flow serves /auth/login, /auth/callback, /auth/token-login and
+// /auth/logout. Set the fields before the first request and do not change them
+// after.
 type Flow struct {
-	Store    *store.Store
+	Store *store.Store
+	// Provider is nil when there is no provider: then /auth/login and
+	// /auth/callback answer 404.
 	Provider *oidc.Provider
+	// Tokens are the static tokens that can start a session. With none,
+	// /auth/token-login answers 404.
+	Tokens []statictoken.Token
+	// Key is a secret of this installation. It ties a session to its static
+	// token (see tokenMAC), so every replica needs the same one.
+	Key []byte
 	// ClientID and ClientSecret are the client at the provider. The secret
 	// may be empty (a public client); PKCE is used always.
 	ClientID, ClientSecret string
@@ -82,12 +94,14 @@ type Flow struct {
 
 	once   sync.Once
 	secure bool
+	macKey []byte
 	log    *slog.Logger
 }
 
 func (f *Flow) init() {
 	u, err := url.Parse(f.ExternalURL)
 	f.secure = err == nil && strings.EqualFold(u.Scheme, "https")
+	f.macKey = deriveMACKey(f.Key)
 	f.log = f.Logger
 	if f.log == nil {
 		f.log = slog.Default()
@@ -120,6 +134,10 @@ func (f *Flow) oauth2Config(gp *gooidc.Provider) *oauth2.Config {
 func (f *Flow) Start(w http.ResponseWriter, r *http.Request) {
 	f.setup()
 	w.Header().Set("Cache-Control", "no-store")
+	if f.Provider == nil {
+		problem(w, http.StatusNotFound, detailNoLogin)
+		return
+	}
 	gp, ok := f.Provider.Get()
 	if !ok {
 		f.fail(w, http.StatusServiceUnavailable, detailNotReady, "the identity provider is not ready")
@@ -153,6 +171,10 @@ func (f *Flow) Start(w http.ResponseWriter, r *http.Request) {
 func (f *Flow) Callback(w http.ResponseWriter, r *http.Request) {
 	f.setup()
 	w.Header().Set("Cache-Control", "no-store")
+	if f.Provider == nil {
+		problem(w, http.StatusNotFound, detailNoLogin)
+		return
+	}
 	q := r.URL.Query()
 	if code := q.Get("error"); code != "" {
 		detail := detailRefused
@@ -239,23 +261,31 @@ func (f *Flow) Callback(w http.ResponseWriter, r *http.Request) {
 		f.fail(w, http.StatusInternalServerError, detailInternal, "no random session id", "error", err)
 		return
 	}
+	if f.begin(w, r, id, p) {
+		redirect(w, st.ReturnTo)
+	}
+}
+
+// begin stores the session id of p and sets its cookie. When it cannot, it
+// answers the request and returns false.
+func (f *Flow) begin(w http.ResponseWriter, r *http.Request, id string, p adapter.Principal) bool {
 	// A browser that logs in again ends its old session first, so the old
 	// row does not stay until it expires. Only the row of this browser's
 	// own cookie is deleted; an unknown id deletes nothing.
 	if c, err := r.Cookie(session.CookieName(f.secure)); err == nil && c.Value != "" {
 		if err := f.Store.DeleteSession(r.Context(), session.Hash(c.Value)); err != nil {
 			f.fail(w, http.StatusInternalServerError, detailInternal, "store error", "error", err)
-			return
+			return false
 		}
 	}
 	if err := f.Store.CreateSession(r.Context(), session.Hash(id), p.Subject, p.Groups, f.MaxAge); err != nil {
 		f.fail(w, http.StatusInternalServerError, detailInternal, "store error", "error", err)
-		return
+		return false
 	}
 	http.SetCookie(w, session.Cookie(session.CookieName(f.secure), id, f.MaxAge, f.secure))
 	f.count(true)
 	f.log.Info("login", "subject", p.Subject)
-	redirect(w, st.ReturnTo)
+	return true
 }
 
 // Logout ends the session of the request's session cookie, if it has one,

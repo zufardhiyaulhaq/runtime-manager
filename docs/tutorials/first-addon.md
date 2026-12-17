@@ -144,4 +144,4 @@ curl -X DELETE $RM/v1/clusters/c1/instances/podinfo \
 
 The answer is `202` with the Operation of the uninstall. When it is `SUCCEEDED`, the objects of the addon are gone from the cluster. The instance stays in the list with the state `DISABLED`.
 
-The same steps work in the web UI when [browser login](../setup/login.md) is on. See [UI](../concepts/ui.md).
+The same steps work in the web UI after you [log in](../setup/login.md). See [UI](../concepts/ui.md).

@@ -51,7 +51,7 @@ The `db` store is always on. Its key is `db_key_env`.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `auth` | object | | Login and roles. |
-| `auth.static_tokens` | list | none | Bearer tokens for scripts and services. |
+| `auth.static_tokens` | list | none | Tokens for scripts and services, and for the [login page](../setup/login.md#log-in-with-a-token) of the UI. |
 | `auth.static_tokens[].name` | string | none | Name of the token. It shows in the audit log. |
 | `auth.static_tokens[].token_env` | string | none | Env var that holds the token. It must be set. |
 | `auth.static_tokens[].groups` | list of strings | none | The groups this token has. |
@@ -59,7 +59,7 @@ The `db` store is always on. Its key is `db_key_env`.
 | `auth.roles.admin` | list of strings | none | Groups that are `admin`. |
 | `auth.roles.operator` | list of strings | none | Groups that are `operator`. |
 | `auth.roles.viewer` | list of strings | none | Groups that are `viewer`. |
-| `auth.oidc` | object | off | Browser login with OpenID Connect. See [Login](../setup/login.md). |
+| `auth.oidc` | object | off | Browser login with OpenID Connect. See [Login](../setup/login.md#log-in-with-a-provider). |
 | `auth.oidc.issuer` | string | none | The issuer URL, exactly as the `iss` claim. |
 | `auth.oidc.client_id` | string | none | The OIDC client id. Required. |
 | `auth.oidc.client_secret_env` | string | empty | Env var that holds the client secret. Leave it out for a public client. |

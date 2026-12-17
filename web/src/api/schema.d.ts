@@ -708,6 +708,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/token-login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Starts a browser session with a static token of the config, so a person can use the UI with no identity provider. It sets the session cookie rm_session (__Host-rm_session when external_url is https), for session_max_age of auth.oidc, or 12 hours without it. The session has the subject and the groups that the token has in the config now, and it ends when the token is changed or removed there. 400 for a body that is not JSON, 401 for a wrong token, 403 when the Origin header is not external_url (or, without external_url, not the host of the request), 404 when auth.static_tokens is empty, 415 for another Content-Type. */
+        post: operations["authTokenLogin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/logout": {
         parameters: {
             query?: never;
@@ -2727,6 +2744,38 @@ export interface operations {
             401: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    authTokenLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    token: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Logged in */
+            204: {
+                headers: {
+                    /** @description The session cookie */
+                    "Set-Cookie"?: string;
+                    /** @description Always no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
             default: components["responses"]["Problem"];
         };
     };

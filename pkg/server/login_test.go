@@ -211,22 +211,69 @@ func TestChainOrder(t *testing.T) {
 	}
 }
 
-// TestLoginOffWithoutConfig: with no auth.oidc the /auth routes are 404,
-// /v1/me works with a static token and the provider gauge is 0.
-func TestLoginOffWithoutConfig(t *testing.T) {
+// TestTokenLoginWithoutOIDC: with static tokens and no auth.oidc a browser
+// logs in with a token and no external_url. The provider routes are 404.
+func TestTokenLoginWithoutOIDC(t *testing.T) {
 	r := start(t)
 	for _, p := range []string{"/auth/login", "/auth/callback?code=x&state=y"} {
 		if code, body := r.get(t, p); code != 404 {
 			t.Errorf("GET %s = %d %s, want 404", p, code, body)
 		}
 	}
-	if resp := r.call(t, "POST", "/auth/logout", nil); resp.StatusCode != 404 {
-		t.Errorf("POST /auth/logout with a token = %d, want 404", resp.StatusCode)
+	resp, err := http.Post(r.url+"/auth/token-login", "application/json", strings.NewReader(`{"token":"admin-token"}`))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if s := r.subject(t, "Authorization", "Bearer admin-token"); s != "token:admin" {
-		t.Errorf("/v1/me with a static token: subject = %q", s)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent || len(resp.Cookies()) != 1 {
+		t.Fatalf("token login = %d with cookies %v", resp.StatusCode, resp.Cookies())
+	}
+	ck := resp.Cookies()[0]
+	if s := r.subject(t, "Cookie", ck.Name+"="+ck.Value); s != "token:admin" {
+		t.Errorf("session subject = %q", s)
+	}
+	if v := r.metric(t, `runtime_manager_logins_total{result="ok"}`); v != "1" {
+		t.Errorf(`logins_total{result="ok"} = %q, want 1`, v)
 	}
 	if v := r.metric(t, "runtime_manager_oidc_ready"); v != "0" {
 		t.Errorf("oidc_ready = %q, want 0", v)
+	}
+}
+
+// TestTokenLoginWithOIDC: both logins work on one server.
+func TestTokenLoginWithOIDC(t *testing.T) {
+	r := loginServer(t, fakeidp.New(t, "rm"), "")
+	browserLogin(t, r)
+	resp, err := http.Post(r.url+"/auth/token-login", "application/json", strings.NewReader(`{"token":"admin-token"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Errorf("token login = %d", resp.StatusCode)
+	}
+}
+
+// TestLoginOffWithoutConfig: with no auth.oidc and no static token every
+// /auth route is 404 or 401.
+func TestLoginOffWithoutConfig(t *testing.T) {
+	st := dbEnv(t)
+	apiL, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := startConfig(t, apiL, st, "{}\n")
+	for _, p := range []string{"/auth/login", "/auth/callback?code=x&state=y"} {
+		if code, body := r.get(t, p); code != 404 {
+			t.Errorf("GET %s = %d %s, want 404", p, code, body)
+		}
+	}
+	resp, err := http.Post(r.url+"/auth/token-login", "application/json", strings.NewReader(`{"token":""}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("token login = %d, want 404", resp.StatusCode)
 	}
 }

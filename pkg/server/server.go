@@ -36,6 +36,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/ui"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/inline"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/statictoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/clientcert"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/exec"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/providedtoken"
@@ -177,9 +178,9 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	promReg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	m := metrics.New(promReg)
 
-	// lp is nil when auth.oidc is not set: no login, no oidc, no sessions.
+	// lp is nil with no auth.oidc and no static token: no login, no sessions.
 	lp := buildLogin(&cfg, st, m, log, o.oidcRetry)
-	authn := authChain(o.authn, staticTokens(&cfg), lp)
+	authn := authChain(o.authn, statictoken.New(staticTokens(&cfg)), lp)
 	authz := o.authz
 	if authz == nil {
 		authz = roles.New(cfg.Auth.Roles.Admin, cfg.Auth.Roles.Operator, cfg.Auth.Roles.Viewer)
@@ -222,7 +223,8 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	uiMux := http.NewServeMux()
 	uiMux.Handle("/v1/", apiH)
 	uiMux.Handle("/auth/", apiH)
-	uiMux.Handle("/", ui.Handler(ui.Config{Login: lp != nil, Version: o.version}))
+	uiMux.Handle("/", ui.Handler(ui.Config{
+		Login: lp != nil && lp.provider != nil, TokenLogin: lp != nil && len(lp.flow.Tokens) > 0, Version: o.version}))
 	opsH := api.NewOpsHandler(st, promReg)
 
 	apiL, opsL := o.apiL, o.opsL
@@ -258,7 +260,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		Catalog: cats, CatalogIntervals: catIntervals}
 	if lp != nil {
 		// The leader counts and purges the sessions only when login is on.
-		rdeps.Sessions, rdeps.SessionIdle = st, cfg.Auth.OIDC.SessionIdleTimeout
+		rdeps.Sessions, rdeps.SessionIdle = st, lp.flow.Idle
 	}
 	mgr := reconcile.New(rdeps)
 	// The reconciler has its own context: it stops before the running calls end.
@@ -266,7 +268,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	defer mcancel()
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
-	if lp != nil {
+	if lp != nil && lp.provider != nil {
 		// Discovery runs on every replica, not only the leader, until it
 		// works. rctx lives as long as the server: go-oidc fetches signing
 		// keys with it later.

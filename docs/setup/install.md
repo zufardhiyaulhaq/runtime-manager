@@ -106,7 +106,7 @@ config:
 
 If you turn on `config.credential_stores.k8s_secret`, list only namespaces that hold kubeconfig Secrets, such as `runtime-manager-kubeconfigs`. Never list the release namespace `runtime-manager`: the pod would then read `runtime-manager-env`, with the database key and the admin token.
 
-For browser login, add `config.external_url` and `config.auth.oidc`. See [Login](login.md). To get traces, set the `OTEL_*` env vars with `extraEnv`. See the [OpenTelemetry section](../reference/configuration.md#opentelemetry).
+This is enough to log in to the UI with the admin token. For login with a provider (SSO), add `config.external_url` and `config.auth.oidc`. See [Login](login.md). To get traces, set the `OTEL_*` env vars with `extraEnv`. See the [OpenTelemetry section](../reference/configuration.md#opentelemetry).
 
 Roles are global in this release: `viewer`, `operator` and `admin`, from groups. There is no scope per team or per cluster. It is planned for a later release.
 
@@ -155,7 +155,12 @@ The service tests the token with a call to ArgoCD before it stores it. The token
 
 ## 6. Log in and look around
 
-- **With static tokens only,** use the API. The page at `http://localhost:8080` says that browser login is not configured.
+- **With static tokens only,** open `http://localhost:8080` and paste the admin token. This command prints it:
+
+  ```console
+  kubectl -n runtime-manager get secret runtime-manager-env -o jsonpath='{.data.RM_ADMIN_TOKEN}' | base64 -d; echo
+  ```
+
 - **With `config.auth.oidc`,** open the address in `config.external_url`. The browser goes to your provider at once: there is no login button. Another address does not work, because the provider sends the browser back to `external_url`.
 
 Check that the service is ready. Run the first command in a terminal of its own:

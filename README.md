@@ -65,7 +65,7 @@ Managed Kubernetes services give you an add-on list: pick an addon, pick a versi
 
 **Operations and integration**
 
-- 🖥️ **[Web UI](docs/concepts/ui.md):** clusters, addons, operations and the catalog, with [OIDC login](docs/setup/login.md).
+- 🖥️ **[Web UI](docs/concepts/ui.md):** clusters, addons, operations and the catalog. [Log in](docs/setup/login.md) with a token or with OIDC.
 - 🔌 **[HTTP API](api/openapi.yaml):** every action, described in OpenAPI.
 - 📣 **[Events](docs/concepts/events.md):** signed webhooks for installs, health changes, onboarding and more.
 - 📊 **Metrics:** Prometheus metrics on `/metrics`, with `/healthz` and `/readyz`.

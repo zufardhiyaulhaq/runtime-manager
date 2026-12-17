@@ -93,6 +93,8 @@ var routes = []route{
 	// caller needs the CSRF header.
 	{"GET", "/auth/login", "authLogin", ActionAnonymous},
 	{"GET", "/auth/callback", "authCallback", ActionAnonymous},
+	// The token login checks the Origin and the token itself.
+	{"POST", "/auth/token-login", "authTokenLogin", ActionAnonymous},
 	{"POST", "/auth/logout", "authLogout", ActionSelf},
 }
 

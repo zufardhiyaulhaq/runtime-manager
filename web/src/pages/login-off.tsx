@@ -8,8 +8,7 @@ export default function LoginOff() {
         <Boxes aria-hidden="true" className="text-muted-foreground mx-auto mb-3 size-8" />
         <h1 className="text-xl font-semibold">Browser login is not configured on this server</h1>
         <p className="text-muted-foreground mt-2 text-sm">
-          Ask the person who runs this server to set up OIDC login. You can still use the API with a
-          token.
+          Ask the person who runs this server to add a static token or OIDC login to its config.
         </p>
       </div>
     </div>
