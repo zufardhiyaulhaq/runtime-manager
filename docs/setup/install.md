@@ -1,6 +1,6 @@
 # Install
 
-This guide installs runtime-manager in a Kubernetes cluster with the Helm chart. The commands use release `0.1.0`. For another one, see the [releases page](https://github.com/zufardhiyaulhaq/runtime-manager/releases) and change the version. The image tag is `vX.Y.Z`, and the chart version is `X.Y.Z`.
+This guide installs runtime-manager in a Kubernetes cluster with the Helm chart. The commands use release `0.2.0`. For another one, see the [releases page](https://github.com/zufardhiyaulhaq/runtime-manager/releases) and change the version. The image tag is `vX.Y.Z`, and the chart version is `X.Y.Z`.
 
 To run a build of your own, follow the same steps, but [install from a clone](#install-from-a-clone) in step 4.
 
@@ -116,7 +116,7 @@ Roles are global in this release: `viewer`, `operator` and `admin`, from groups.
 helm repo add runtime-manager https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases
 helm repo update
 helm install runtime-manager runtime-manager/runtime-manager \
-  --version 0.1.0 -n runtime-manager -f values.yaml
+  --version 0.2.0 -n runtime-manager -f values.yaml
 ```
 
 Wait for the pods:
@@ -177,8 +177,8 @@ Next, try the [first addon tutorial](../tutorials/first-addon.md).
 Every release image is signed by the release workflow with cosign (keyless). Check the signature before you install. The command works with a tag and with the digest of the index:
 
 ```console
-cosign verify ghcr.io/zufardhiyaulhaq/runtime-manager:v0.1.0 \
-  --certificate-identity https://github.com/zufardhiyaulhaq/runtime-manager/.github/workflows/release.yml@refs/tags/v0.1.0 \
+cosign verify ghcr.io/zufardhiyaulhaq/runtime-manager:v0.2.0 \
+  --certificate-identity https://github.com/zufardhiyaulhaq/runtime-manager/.github/workflows/release.yml@refs/tags/v0.2.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -188,7 +188,7 @@ The repo has a script that checks the signature, the SBOM and the provenance of 
 
 ```console
 make tools-cosign
-scripts/verify-image.sh ghcr.io/zufardhiyaulhaq/runtime-manager:v0.1.0
+scripts/verify-image.sh ghcr.io/zufardhiyaulhaq/runtime-manager:v0.2.0
 ```
 
 The image runs as user 65532 (distroless, non-root). It serves the API and the UI on port 8080, and `/healthz`, `/readyz` and `/metrics` on port 9090.
