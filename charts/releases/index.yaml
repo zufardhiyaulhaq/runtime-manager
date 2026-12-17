@@ -2,6 +2,20 @@ apiVersion: v1
 entries:
   runtime-manager:
   - apiVersion: v2
+    appVersion: v0.2.0
+    created: "2026-12-17T17:29:41.279269+07:00"
+    description: runtime-manager onboards Kubernetes clusters to ArgoCD and manages
+      their addons
+    digest: b7fdafe286ba739ac6dc6012780fcc616d36ff8ba246c7be629ede1cfe51f259
+    home: https://github.com/zufardhiyaulhaq/runtime-manager
+    name: runtime-manager
+    sources:
+    - https://github.com/zufardhiyaulhaq/runtime-manager
+    type: application
+    urls:
+    - https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases/runtime-manager-0.2.0.tgz
+    version: 0.2.0
+  - apiVersion: v2
     appVersion: v0.1.0
     created: "2026-12-16T11:37:36.500224+07:00"
     description: runtime-manager onboards Kubernetes clusters to ArgoCD and manages
@@ -28,4 +42,4 @@ entries:
     urls:
     - https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases/system-namespaces-0.1.0.tgz
     version: 0.1.0
-generated: "2026-12-16T11:37:36.499698+07:00"
+generated: "2026-12-17T17:29:41.27862+07:00"

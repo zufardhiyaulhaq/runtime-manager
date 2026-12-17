@@ -42,9 +42,9 @@ After a migration, `helm rollback` alone is not enough. The older version starts
 
 5. Check that the pods run the older image and are Ready.
 
-## Unreleased
+## 0.2.0
 
-No migration. The config needs no change.
+No migration, so `helm rollback` to 0.1.0 is enough. The config needs no change.
 
 New:
 
@@ -271,6 +271,6 @@ Once chart `X.Y.Z` is in the Helm index on GitHub Pages, it never changes. If a 
 
 Do not re-tag with the image still in GHCR: the signature of the first push would stay with the old digest.
 
-A new GHCR package is private. The owner must make it public once, in the package settings, before anyone can pull it.
+The GHCR package `runtime-manager` is public. A new image version of it is public too.
 
 `make tools-cosign` installs cosign into `bin/tools`. It downloads Go 1.27 to build cosign.
