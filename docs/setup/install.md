@@ -133,27 +133,7 @@ kubectl -n runtime-manager port-forward svc/runtime-manager 8080:8080
 
 For real use, turn on the Ingress in the values (`ingress.enabled`, `ingress.hosts`) and set `config.external_url` to its address.
 
-## 5. Add your ArgoCD instance
-
-Use the admin token from the Secret:
-
-```console
-TOKEN="$(kubectl -n runtime-manager get secret runtime-manager-env -o jsonpath='{.data.RM_ADMIN_TOKEN}' | base64 -d)"
-
-curl -X POST http://localhost:8080/v1/argocd-instances \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name": "main", "url": "https://argocd.example.com"}'
-
-curl -X PUT http://localhost:8080/v1/argocd-instances/main/credentials \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"token": "ARGOCD_API_TOKEN"}'
-```
-
-[ArgoCD permissions](argocd.md) says how to make the token. When this ArgoCD does not run in the namespace `argocd`, add `"namespace"` to the first call.
-
-The service tests the token with a call to ArgoCD before it stores it. The token is never returned. A later change of the `url` removes it: see [Move an ArgoCD to a new URL](argocd.md#move-an-argocd-to-a-new-url).
-
-## 6. Log in and look around
+## 5. Log in
 
 - **With static tokens only,** open `http://localhost:8080` and paste the admin token. This command prints it:
 
@@ -169,6 +149,35 @@ Check that the service is ready. Run the first command in a terminal of its own:
 kubectl -n runtime-manager port-forward deploy/runtime-manager 9090:9090
 curl http://localhost:9090/readyz
 ```
+
+## 6. Add your ArgoCD instance
+
+First make an API token for ArgoCD: [ArgoCD permissions](argocd.md) says how. Then, in the UI, go to **Admin > ArgoCD** and click **Create instance**:
+
+| Field | What to put in it |
+|---|---|
+| Name | Your own name for this ArgoCD, for example `main`. |
+| URL | The ArgoCD API server. Inside the same cluster it is the Service, for example `http://argocd-server.argocd.svc`. |
+| Namespace | Where ArgoCD keeps its Applications: mostly the namespace that ArgoCD runs in. Empty means `argocd`. |
+| ArgoCD token | The token. You can leave it empty and click **Set token** on the instance later. |
+
+The service tests the token with a call to ArgoCD before it stores it. The token is never returned. When ArgoCD refuses it, the instance is still created, and the dialog asks for another token. A later change of the `url` removes the token: see [Move an ArgoCD to a new URL](argocd.md#move-an-argocd-to-a-new-url).
+
+The same with the API:
+
+```console
+TOKEN="$(kubectl -n runtime-manager get secret runtime-manager-env -o jsonpath='{.data.RM_ADMIN_TOKEN}' | base64 -d)"
+
+curl -X POST http://localhost:8080/v1/argocd-instances \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name": "main", "url": "https://argocd.example.com"}'
+
+curl -X PUT http://localhost:8080/v1/argocd-instances/main/credentials \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"token": "ARGOCD_API_TOKEN"}'
+```
+
+When this ArgoCD does not run in the namespace `argocd`, add `"namespace"` to the first call.
 
 Next, try the [first addon tutorial](../tutorials/first-addon.md).
 

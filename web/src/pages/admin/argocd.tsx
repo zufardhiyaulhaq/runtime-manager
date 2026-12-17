@@ -38,14 +38,21 @@ function Field({
   onChange,
   error,
   placeholder,
+  hint,
+  type,
+  disabled,
 }: {
   label: string
   value: string
   onChange: (v: string) => void
   error?: string
   placeholder?: string
+  hint?: string
+  type?: 'password'
+  disabled?: boolean
 }) {
   const id = useId()
+  const hintId = useId()
   return (
     <div className="flex flex-col gap-1.5">
       <label htmlFor={id} className="text-sm font-medium">
@@ -53,31 +60,130 @@ function Field({
       </label>
       <Input
         id={id}
+        type={type}
         value={value}
         placeholder={placeholder}
+        disabled={disabled}
         autoComplete="off"
+        spellCheck={type === 'password' ? false : undefined}
         aria-invalid={error ? true : undefined}
+        aria-describedby={hint ? hintId : undefined}
         onChange={(e) => onChange(e.target.value)}
       />
+      {hint && (
+        <p id={hintId} className="text-muted-foreground text-xs">
+          {hint}
+        </p>
+      )}
       {error && <p className="text-destructive text-sm">{error}</p>}
     </div>
   )
 }
 
-// The form takes no token. The token goes in through the API only.
+const TOKEN_HINT =
+  'runtime-manager tests it with ArgoCD before it stores it. It is never shown again.'
+
+// putToken stores the ArgoCD token of an instance. The server tests it first.
+async function putToken(name: string, token: string) {
+  await api.PUT('/v1/argocd-instances/{i}/credentials', {
+    params: { path: { i: name } },
+    body: { token },
+  })
+}
+
+// CreateDialog creates the instance, then stores its token when one is given.
+// When ArgoCD refuses the token, the instance stays: the dialog keeps it and
+// only asks for another token.
 function CreateDialog({ onClose }: { onClose: () => void }) {
   const client = useQueryClient()
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
   const [ns, setNs] = useState('')
+  const [token, setToken] = useState('')
+  const [created, setCreated] = useState(false)
   const nameBad = name !== '' && !NAME_PATTERN.test(name)
   const urlBad = url !== '' && !isHttpUrl(url)
   const mutation = useMutation({
     mutationFn: async () => {
-      await api.POST('/v1/argocd-instances', {
-        body: { name, url, ...(ns.trim() !== '' ? { namespace: ns.trim() } : {}) } as Instance,
-      })
+      if (!created) {
+        await api.POST('/v1/argocd-instances', {
+          body: { name, url, ...(ns.trim() !== '' ? { namespace: ns.trim() } : {}) } as Instance,
+        })
+        setCreated(true)
+        await client.invalidateQueries({ queryKey: ['list'] })
+      }
+      if (token.trim() !== '') await putToken(name, token.trim())
     },
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ['list'] })
+      onClose()
+    },
+  })
+  const ready = created ? token.trim() !== '' : name !== '' && !nameBad && url !== '' && !urlBad
+  return (
+    <ConfirmDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="Create ArgoCD instance"
+      description="The ArgoCD that runtime-manager sends its Applications to."
+      confirmLabel={created ? 'Save token' : 'Create'}
+      pending={!ready || mutation.isPending}
+      onConfirm={() => mutation.mutate()}
+    >
+      <div className="flex flex-col gap-3">
+        <Field
+          label="Name"
+          value={name}
+          onChange={setName}
+          disabled={created}
+          error={nameBad ? 'Use lower-case letters, digits and -.' : undefined}
+        />
+        <Field
+          label="URL"
+          value={url}
+          onChange={setUrl}
+          disabled={created}
+          placeholder="https://argocd.example.com"
+          hint="The ArgoCD API server, for example http://argocd-server.argocd.svc inside the cluster."
+          error={urlBad ? 'Enter a full http or https URL.' : undefined}
+        />
+        <Field
+          label="Namespace"
+          value={ns}
+          onChange={setNs}
+          disabled={created}
+          placeholder="argocd"
+          hint="Where ArgoCD keeps its Applications: mostly the namespace that ArgoCD runs in. Empty means argocd."
+        />
+        <Field
+          label="ArgoCD token"
+          type="password"
+          value={token}
+          onChange={setToken}
+          hint={`The API token of an ArgoCD account. ${TOKEN_HINT} Leave it empty to set it later.`}
+        />
+      </div>
+      {created && mutation.error !== null && (
+        <p className="text-sm">The instance {name} is created, but its token is not stored.</p>
+      )}
+      {mutation.error && <MutationError error={mutation.error} />}
+    </ConfirmDialog>
+  )
+}
+
+function TokenDialog({
+  name,
+  change,
+  onClose,
+}: {
+  name: string
+  change: boolean
+  onClose: () => void
+}) {
+  const client = useQueryClient()
+  const [token, setToken] = useState('')
+  const mutation = useMutation({
+    mutationFn: () => putToken(name, token.trim()),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: ['list'] })
       onClose()
@@ -87,28 +193,23 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
     <ConfirmDialog
       open
       onOpenChange={(o) => !o && onClose()}
-      title="Create ArgoCD instance"
-      description="Set the ArgoCD token through the API after you create it."
-      confirmLabel="Create"
-      pending={name === '' || nameBad || url === '' || urlBad || mutation.isPending}
+      title={`${change ? 'Change' : 'Set'} the token of ${name}`}
+      description={
+        change
+          ? 'The new token replaces the stored one. When ArgoCD refuses it, the stored one stays.'
+          : 'Nothing runs on the clusters of this instance until it has a token.'
+      }
+      confirmLabel="Save token"
+      pending={token.trim() === '' || mutation.isPending}
       onConfirm={() => mutation.mutate()}
     >
-      <div className="flex flex-col gap-3">
-        <Field
-          label="Name"
-          value={name}
-          onChange={setName}
-          error={nameBad ? 'Use lower-case letters, digits and -.' : undefined}
-        />
-        <Field
-          label="URL"
-          value={url}
-          onChange={setUrl}
-          placeholder="https://argocd.example.com"
-          error={urlBad ? 'Enter a full http or https URL.' : undefined}
-        />
-        <Field label="Namespace" value={ns} onChange={setNs} placeholder="argocd" />
-      </div>
+      <Field
+        label="ArgoCD token"
+        type="password"
+        value={token}
+        onChange={setToken}
+        hint={TOKEN_HINT}
+      />
       {mutation.error && <MutationError error={mutation.error} />}
     </ConfirmDialog>
   )
@@ -147,6 +248,7 @@ export default function ArgoCD() {
   const isAdmin = can(me, 'admin')
   const [creating, setCreating] = useState(false)
   const [reset, setReset] = useState<string | null>(null)
+  const [tokenFor, setTokenFor] = useState<Instance | null>(null)
   const list = useCursorList<Instance>('/v1/argocd-instances', { limit: 50 })
 
   const columns: Column<Instance>[] = [
@@ -204,6 +306,14 @@ export default function ArgoCD() {
       header: 'Actions',
       cell: (i) => (
         <span className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={`${i.has_credentials ? 'Change' : 'Set'} token for ${i.name}`}
+            onClick={() => setTokenFor(i)}
+          >
+            {i.has_credentials ? 'Change token' : 'Set token'}
+          </Button>
           <Button asChild variant="outline" size="sm">
             <Link
               to={`/admin/adopt?instance=${encodeURIComponent(i.name ?? '')}`}
@@ -236,8 +346,7 @@ export default function ArgoCD() {
         actions={isAdmin && <Button onClick={() => setCreating(true)}>Create instance</Button>}
       />
       <p className="text-muted-foreground mb-4 text-sm">
-        Set the ArgoCD token through the API. A change of the URL removes the token, so set it again
-        after that.
+        A change of the URL removes the token, so set it again after that.
       </p>
       {list.error ? (
         <Problem error={list.error} onRetry={list.refetch} />
@@ -257,6 +366,13 @@ export default function ArgoCD() {
       )}
       {creating && <CreateDialog onClose={() => setCreating(false)} />}
       {reset !== null && <ResetDialog name={reset} onClose={() => setReset(null)} />}
+      {tokenFor !== null && (
+        <TokenDialog
+          name={tokenFor.name ?? ''}
+          change={tokenFor.has_credentials === true}
+          onClose={() => setTokenFor(null)}
+        />
+      )}
     </>
   )
 }

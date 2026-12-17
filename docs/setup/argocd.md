@@ -45,7 +45,7 @@ To correct it, send `PATCH /v1/argocd-instances/<i>` with the new `url`, and set
 
 ## Set or change the token
 
-`PUT /v1/argocd-instances/<i>/credentials` stores the token of an instance. runtime-manager first tests it with a call to ArgoCD. When the instance has clusters that are `READY` or `OFFBOARDING`, it also looks for their records in ArgoCD. An onboarding that is not finished does not count, also not while it is removed. The token must see at least one of them, with the same name and server. This proves that the url is the one of the right ArgoCD. In another ArgoCD every addon looks uninstalled.
+In the UI, click **Set token** (or **Change token**) on the instance in **Admin > ArgoCD**. With the API, `PUT /v1/argocd-instances/<i>/credentials` does the same. Both store the token of an instance. runtime-manager first tests it with a call to ArgoCD. When the instance has clusters that are `READY` or `OFFBOARDING`, it also looks for their records in ArgoCD. An onboarding that is not finished does not count, also not while it is removed. The token must see at least one of them, with the same name and server. This proves that the url is the one of the right ArgoCD. In another ArgoCD every addon looks uninstalled.
 
 When no record matches, the call answers `409` and nothing is stored. A token that was stored before stays. The answer says which clusters it looked for. Check these points in this order:
 

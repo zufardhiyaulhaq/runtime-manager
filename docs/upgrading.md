@@ -42,6 +42,14 @@ After a migration, `helm rollback` alone is not enough. The older version starts
 
 5. Check that the pods run the older image and are Ready.
 
+## Unreleased
+
+No migration and no API change. The config needs no change.
+
+New:
+
+- **Set the ArgoCD token in the UI.** The dialog that creates an ArgoCD instance has a token field, and each instance has a **Set token** or **Change token** button. Before, the token went in only through the API. See [Install](setup/install.md#6-add-your-argocd-instance).
+
 ## 0.2.0
 
 No migration, so `helm rollback` to 0.1.0 is enough. The config needs no change.

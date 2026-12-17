@@ -10,7 +10,7 @@ The service has a web UI at `/` when it is built with it (`make build`; a plain 
 | Cluster (`/clusters/<c>`) | Tabs: Instances, Namespaces (read only), Capabilities, Operations, Activity, Orphans. Operators install and uninstall here. When an [automatic install](clusters.md#automatic-installs) failed, the page shows the addon and the reason, and operators get a link to its install page. Admins rotate the token and offboard. An adopted cluster has the `adopted` badge. Its page has no Rotate token, endpoint or login action, and the delete button is named **Release**. While an onboarding or an adopt is not finished, the page says so, and the delete button works. |
 | Install (`/clusters/<c>/install`, `/clusters/<c>/instances/<n>`) | A form made from the version's values schema. Preview shows the merged values, the ArgoCD Application and the Secrets it needs. The same page upgrades an instance and changes its values. See [the install page](#the-install-page). |
 | Operations (`/operations`, `/operations/<id>`) | The operations, with filters. One operation shows its state, gate and message. A waiting one can be cancelled. |
-| Admin: Catalog, ArgoCD, Sources (`/admin/...`) | Admins change the addons that came from the API (addons of a catalog source are read only), add an ArgoCD instance, reset its delete breaker, and see the catalog sources and inventories. The dialogs to add and edit an overlay say that it [changes running addons](addon-catalog.md#values). The delete of an overlay needs its typed name, and the server refuses it while the overlay is in use. |
+| Admin: Catalog, ArgoCD, Sources (`/admin/...`) | Admins change the addons that came from the API (addons of a catalog source are read only), add an ArgoCD instance with its token, set or change the token of an instance, reset its delete breaker, and see the catalog sources and inventories. The dialogs to add and edit an overlay say that it [changes running addons](addon-catalog.md#values). The delete of an overlay needs its typed name, and the server refuses it while the overlay is in use. |
 
 When the state of an instance is **Unknown**, its health shows as **Unknown** too. The API still has the last health that ArgoCD gave, and that can be old.
 
@@ -46,5 +46,5 @@ Login: log in with a static token from the config, or with a provider when `auth
 
 **Sign out** ends the session of runtime-manager, not the one at your provider. The browser then goes to the login again. With a provider that still knows you, you are logged in again at once.
 
-These stay API only: login material pasted in the browser (the UI sends refs only), onboarding with `client-cert` or `exec` auth, ArgoCD credentials, a change of the url of an ArgoCD instance, its delete and its drain, endpoint change, `argocd-auth` changes, import and adopt of addon instances, and namespace edits.
+These stay API only: login material for a cluster pasted in the browser (the UI sends refs only), onboarding with `client-cert` or `exec` auth, a change of the url of an ArgoCD instance, its delete and its drain, endpoint change, `argocd-auth` changes, import and adopt of addon instances, and namespace edits.
 
