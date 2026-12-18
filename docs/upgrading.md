@@ -42,9 +42,9 @@ After a migration, `helm rollback` alone is not enough. The older version starts
 
 5. Check that the pods run the older image and are Ready.
 
-## Unreleased
+## 0.3.0
 
-No migration and no API change. The config needs no change.
+No migration and no API change, so `helm rollback` to 0.2.0 is enough. The config needs no change.
 
 New:
 

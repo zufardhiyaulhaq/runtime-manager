@@ -32,7 +32,7 @@ Then upgrade the release and create the Secret in the `runtime-manager-kubeconfi
 
 ```console
 helm upgrade runtime-manager runtime-manager/runtime-manager \
-  --version 0.2.0 -n runtime-manager -f values.yaml
+  --version 0.3.0 -n runtime-manager -f values.yaml
 
 kubectl -n runtime-manager-kubeconfigs create secret generic c1-kubeconfig \
   --from-file=kubeconfig=/path/to/c1-admin.kubeconfig
