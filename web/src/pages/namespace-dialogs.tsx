@@ -187,7 +187,13 @@ export function NamespaceDialog({
       {edit && q.error && <Problem error={q.error} />}
       {edit && !q.data && !q.error && <Skeleton aria-busy="true" className="h-24" />}
       {(!edit || q.data) && (
-        <div className="flex flex-col gap-4">
+        // While Reload reads the row again, the fields still show the old row.
+        // Typing then would build the body from it and save it with the new
+        // ETag, so the fields are locked until the new row is in.
+        <fieldset
+          disabled={edit && q.isFetching}
+          className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0"
+        >
           {!edit && (
             <div className="flex flex-col gap-1.5">
               <label htmlFor={nameId} className="text-sm font-medium">
@@ -241,7 +247,7 @@ export function NamespaceDialog({
               other&apos;s labels.
             </p>
           )}
-        </div>
+        </fieldset>
       )}
       {edit && q.data && !etag && <p role="alert">{RELOAD}</p>}
       {mutation.error && <WriteError error={mutation.error} onReload={reload} />}

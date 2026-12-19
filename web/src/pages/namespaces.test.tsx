@@ -242,6 +242,53 @@ describe('NamespacesTab', () => {
     expect(seen.sent.map((x) => x.ifMatch)).toEqual(['"4"', '"5"'])
   })
 
+  it('locks the fields while Reload reads, so the save starts from the new row', async () => {
+    const seen = mock([row('team-a', true, { team: 'a' })])
+    let puts = 0
+    onPut(seen, () =>
+      ++puts === 1
+        ? HttpResponse.json({ detail: 'stale' }, { status: 412 })
+        : HttpResponse.json({ cluster: 'c1', name: 'team-a' }),
+    )
+    show(true)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Edit team-a' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit team-a' })
+    await user.type(await within(dialog).findByLabelText('Label value 1'), 'x')
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(await within(dialog).findByText(/someone else changed/i)).toBeInTheDocument()
+
+    let answer = () => {}
+    const gate = new Promise<void>((resolve) => (answer = resolve))
+    server.use(
+      http.get('/v1/clusters/c1/namespaces/:ns', async () => {
+        seen.gets++
+        await gate
+        return HttpResponse.json(
+          { cluster: 'c1', ...row('team-a', true, { team: 'b' }) },
+          { headers: { ETag: '"5"' } },
+        )
+      }),
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(seen.gets).toBe(2))
+    // Typing now would build the body from the old row.
+    expect(within(dialog).getByLabelText('Label value 1')).toBeDisabled()
+    expect(within(dialog).getByLabelText('Label key 1')).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'Add label' })).toBeDisabled()
+
+    answer()
+    const value = within(dialog).getByLabelText('Label value 1')
+    await waitFor(() => expect(value).toBeEnabled())
+    expect(value).toHaveValue('b')
+    await user.type(value, 'y')
+    const save = within(dialog).getByRole('button', { name: 'Save' })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(seen.sent[1]).toMatchObject({ ifMatch: '"5"', body: { labels: { team: 'by' } } })
+  })
+
   it('keeps Stop managing off while Reload reads, then sends the new ETag', async () => {
     const seen = mock([row('team-a')])
     let deletes = 0
