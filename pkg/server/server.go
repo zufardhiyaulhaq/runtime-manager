@@ -191,7 +191,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	newArgo := func(i adapter.ArgoCDInstance) *argocd.Client {
 		return argocd.New(i, hc).WithTargetTimeout(argocd.TargetTimeout)
 	}
-	inst := &instances.Service{Store: st, Drivers: drivers, Authorizer: authz,
+	inst := &instances.Service{Store: st, Drivers: drivers, Authorizer: authz, NamespaceChart: cfg.NamespaceChart(),
 		AppNamespace: func(ctx context.Context, name string) (string, error) {
 			i, err := st.GetArgoCDInstance(ctx, name)
 			return i.Namespace, err
@@ -217,7 +217,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		flow = lp.flow
 	}
 	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Authenticators: authn, Authorizer: authz, ExternalURL: cfg.ExternalURL,
-		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Adopt: &adopt.Service{Store: st, Registry: reg, NewArgoCD: newArgo}, Onboard: ob, Instances: inst, ClusterOps: cops,
+		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Adopt: &adopt.Service{Store: st, Registry: reg, NewArgoCD: newArgo, Instances: inst}, Onboard: ob, Instances: inst, ClusterOps: cops,
 			Namespaces: nss, Approval: appr, Inventory: invs, Catalog: cats, Login: flow}})
 	// /v1/ and /auth/ go to the API; every other path is the UI.
 	uiMux := http.NewServeMux()

@@ -70,8 +70,8 @@ type Service struct {
 	Registry  adapter.ArgoCDRegistry
 	Login     clusterlogin.Deps
 	NewArgoCD func(adapter.ArgoCDInstance) *argocd.Client
-	// Instances installs the addons whose install_selector matches. Nil
-	// turns that off.
+	// Instances gives the repos the cluster's AppProject accepts, and
+	// installs the addons whose install_selector matches. It must be set.
 	Instances *instances.Service
 	// KubeVersion reads "major.minor" from a cluster with an admin
 	// kubeconfig. Nil means KubeVersionFromKubeconfig.
@@ -369,7 +369,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request,
 		}
 		return row, false, recordErr(err)
 	}
-	repos, err := s.Store.CatalogRepoURLs(ctx)
+	repos, err := s.Instances.ProjectRepos(ctx)
 	if err != nil {
 		return row, false, err
 	}
@@ -410,10 +410,8 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request,
 		if ready, err = tx.SetClusterState(req.Name, store.ClusterReady); err != nil {
 			return err
 		}
-		if s.Instances != nil {
-			if ready, err = tx.StartAutoInstalls(req.Name); err != nil {
-				return err
-			}
+		if ready, err = tx.StartAutoInstalls(req.Name); err != nil {
+			return err
 		}
 		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "onboard", ObjectKind: "cluster", ObjectKey: req.Name, After: ready})
 	})

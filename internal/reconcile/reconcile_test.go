@@ -70,7 +70,7 @@ func newEnvIn(t *testing.T, st *store.Store, cfg config.Reconcile) *env {
 	storetest.Exec(t, st, `INSERT INTO argocd_instances (name, url, token_ref) VALUES ('a1', $1, $2)`, argo.URL(), registry.TokenRef("a1"))
 	storetest.Exec(t, st, `INSERT INTO clusters (name, argocd_instance, auth_strategy, state, labels) VALUES ('c1', 'a1', 'serviceaccount-token', 'READY', '{"env":"prod"}')`)
 	drivers := map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}
-	svc := &instances.Service{Store: st, Drivers: drivers, Authorizer: roles.New([]string{"admins"}, nil, nil)}
+	svc := &instances.Service{Store: st, Drivers: drivers, Authorizer: roles.New([]string{"admins"}, nil, nil), NamespaceChart: testChart}
 	if cfg.Interval == 0 {
 		cfg.Interval = 100 * time.Millisecond
 	}

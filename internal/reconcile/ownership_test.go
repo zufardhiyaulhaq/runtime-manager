@@ -97,7 +97,6 @@ func TestForeignProjectStopsItsCluster(t *testing.T) {
 				e.addon("a", "cascade")
 				e.addon("gone", "cascade")
 				e.addon("imp", "cascade")
-				e.addon("system-namespaces", "orphan")
 				e.nsRow("team-a")
 				op := e.put("a", nil)
 				e.put("gone", nil)
@@ -256,7 +255,6 @@ func TestForeignApplicationNotOverwritten(t *testing.T) {
 // The namespaces Application follows the same rule, and the cluster shows it.
 func TestForeignNamespacesApplicationNotOverwritten(t *testing.T) {
 	e := newEnv(t, config.Reconcile{})
-	e.addon("system-namespaces", "orphan")
 	e.nsRow("team-a")
 	want := teamApp("c1-namespaces")
 	e.argo.PutApp(want)
@@ -375,7 +373,6 @@ func TestEveryApplicationHasOurLabel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e, m, _, _, _, _, _ := adoptEnv(t)
 			e.svc.Drivers["argocd-helm"] = drv
-			e.addon("system-namespaces", "orphan")
 			e.nsRow("team-a")
 			e.put("a", nil)
 			e.pass(m)

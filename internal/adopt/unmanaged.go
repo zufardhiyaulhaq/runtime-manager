@@ -12,6 +12,7 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
@@ -48,6 +49,8 @@ type Service struct {
 	Store     *store.Store
 	Registry  adapter.ArgoCDRegistry
 	NewArgoCD func(adapter.ArgoCDInstance) *argocd.Client
+	// Instances gives the repos the AppProject of an adopted cluster accepts.
+	Instances *instances.Service
 }
 
 // Record is one ArgoCD record found by name.

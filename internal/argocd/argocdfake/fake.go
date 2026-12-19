@@ -314,6 +314,13 @@ func (s *Server) RejectApp(name string, code int) {
 	s.reject[name] = code
 }
 
+// AcceptApp undoes RejectApp.
+func (s *Server) AcceptApp(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.reject, name)
+}
+
 // SetStatus sets an application's status. The conditions SetConditions set
 // stay.
 func (s *Server) SetStatus(app string, st api.ApplicationStatus) {

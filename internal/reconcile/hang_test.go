@@ -230,7 +230,6 @@ func TestLateServerErrorEndsTheCalls(t *testing.T) {
 // keep the others of the cluster, or its namespaces, from their turn.
 func TestHangingApplicationDoesNotStarveItsCluster(t *testing.T) {
 	e, _ := hangEnv(t)
-	e.addon("system-namespaces", "orphan")
 	e.nsRow("team-a")
 	for _, n := range []string{"b", "z"} {
 		e.addon(n, "cascade")

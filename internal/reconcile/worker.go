@@ -60,7 +60,7 @@ func (m *Manager) pass(ctx context.Context, name string) (err error) {
 	if err != nil {
 		return err
 	}
-	repos, err := m.d.Store.CatalogRepoURLs(ctx)
+	repos, err := m.d.Instances.ProjectRepos(ctx)
 	if err != nil {
 		return err
 	}

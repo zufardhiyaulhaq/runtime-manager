@@ -10,10 +10,12 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/nschart"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/values"
@@ -70,6 +72,30 @@ type Service struct {
 	AppNamespace func(ctx context.Context, argocdInstance string) (string, error)
 	// Approval decides which writes wait for approval. nil: no write waits.
 	Approval *approval.Service
+	// NamespaceChart is the chart of the <cluster>-namespaces Application.
+	// The zero value means nschart.Default().
+	NamespaceChart nschart.Chart
+}
+
+// namespaceChart returns the chart the namespaces Application uses.
+func (s *Service) namespaceChart() nschart.Chart {
+	if s.NamespaceChart.RepoURL == "" {
+		return nschart.Default()
+	}
+	return s.NamespaceChart
+}
+
+// ProjectRepos returns the repos every AppProject must accept: the chart repos
+// of the catalog and the namespace chart repo. The list is sorted and has each
+// repo once, so the AppProject compares equal from one pass to the next.
+func (s *Service) ProjectRepos(ctx context.Context) ([]string, error) {
+	repos, err := s.Store.CatalogRepoURLs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	repos = append(slices.Clone(repos), s.namespaceChart().RepoURL)
+	slices.Sort(repos)
+	return slices.Compact(repos), nil
 }
 
 // PutOptions changes how Put treats a write.
@@ -116,12 +142,14 @@ func (pl *plan) kind() string {
 	return approval.KindInstall
 }
 
-// The managed namespaces are one Application, <cluster>-namespaces, from this
-// catalog addon (default version). The instance name is reserved for it.
+// The managed namespaces are one Application, <cluster>-namespaces, from the
+// built-in chart (Service.NamespaceChart). The instance name is reserved for it.
 const (
 	NamespacesInstance        = "namespaces"
-	NamespacesAddon           = "system-namespaces"
+	NamespacesAddon           = nschart.AddonName
 	namespacesTargetNamespace = "default"
+	// namespacesDriver is the driver that builds the namespaces Application.
+	namespacesDriver = "argocd-helm"
 )
 
 // check runs every write rule but the ones that opts skips, and builds the
@@ -926,17 +954,15 @@ func (s *Service) retryUninstall(ctx context.Context, p adapter.Principal, cur s
 }
 
 // NamespacesApp builds the <cluster>-namespaces Application from the cluster's
-// namespace rows: the default version of the system-namespaces addon, with the
-// desired rows as chart values, sorted by name. It reuses Desired, then sets
-// the namespace list after the values are built: labels and annotations are
-// the user's text and must not pass through the template renderer.
+// namespace rows: the built-in chart (Service.NamespaceChart), with the desired
+// rows as chart values, sorted by name. It reads nothing from the catalog. It
+// sets the namespace list after the driver ran: labels and annotations are the
+// user's text and must not pass through the template renderer.
 func (s *Service) NamespacesApp(ctx context.Context, cl store.Cluster, rows []store.Namespace, appNS string) (argocd.Application, error) {
-	ver, err := s.Store.GetDefaultVersion(ctx, NamespacesAddon)
-	if errors.Is(err, store.ErrNotFound) {
-		return argocd.Application{}, fmt.Errorf("add addon %s to the catalog, with a default version", NamespacesAddon)
-	}
-	if err != nil {
-		return argocd.Application{}, err
+	chart := s.namespaceChart()
+	ver := store.AddonVersion{
+		Addon: NamespacesAddon, Version: chart.TargetRevision,
+		Artifact: store.Artifact{RepoURL: chart.RepoURL, Chart: chart.Chart, TargetRevision: chart.TargetRevision},
 	}
 	list := []any{}
 	for _, n := range rows { // rows come sorted by name
@@ -945,15 +971,22 @@ func (s *Service) NamespacesApp(ctx context.Context, cl store.Cluster, rows []st
 		}
 		list = append(list, map[string]any{"name": n.Name, "labels": stringMap(n.Labels), "annotations": stringMap(n.Annotations)})
 	}
-	app, _, _, err := s.Desired(ctx, cl, store.Instance{
-		Cluster: cl.Name, Instance: NamespacesInstance, Addon: NamespacesAddon, Namespace: namespacesTargetNamespace,
-		Version: ver.Version, Values: map[string]any{}, Generation: 1,
-	}, appNS)
+	drv, ok := s.Drivers[namespacesDriver]
+	if !ok {
+		return argocd.Application{}, fmt.Errorf("the namespaces Application needs the %s driver, and it is not loaded", namespacesDriver)
+	}
+	app, err := drv.Application(DriverInput(cl, NamespacesInstance, namespacesTargetNamespace, appNS, "", ver, map[string]any{}, 1))
 	if err != nil {
 		return argocd.Application{}, err
 	}
+	// As in Desired: the label is how the reconciler knows its own
+	// Applications, so it must not depend on the driver.
+	labels := map[string]string{}
+	maps.Copy(labels, app.Metadata.Labels)
+	labels[argocdhelm.LabelManagedBy] = "runtime-manager"
+	app.Metadata.Labels = labels
 	if app.Spec.Source.Helm == nil {
-		return argocd.Application{}, fmt.Errorf("addon %s: the driver set no Helm values", NamespacesAddon)
+		return argocd.Application{}, fmt.Errorf("chart %s: the driver set no Helm values", chart.Chart)
 	}
 	vals := map[string]any{}
 	for k, v := range app.Spec.Source.Helm.ValuesObject {

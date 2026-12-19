@@ -281,7 +281,7 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 	// As in onboarding: the caller going away must not stop it halfway.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onboard.DetachTimeout)
 	defer cancel()
-	repos, err := s.Store.CatalogRepoURLs(ctx)
+	repos, err := s.Instances.ProjectRepos(ctx)
 	if err != nil {
 		return out, err
 	}
