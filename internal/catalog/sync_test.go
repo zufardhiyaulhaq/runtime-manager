@@ -879,3 +879,19 @@ func TestRenamedSourceTakesOver(t *testing.T) {
 		t.Errorf("db = %+v; an API addon is not taken over", a)
 	}
 }
+
+// A catalog entry with the reserved name of the built-in namespaces chart is
+// skipped, and the source errors say why.
+func TestSyncSkipsReservedNamespacesAddon(t *testing.T) {
+	e := newSyncEnv(t)
+	e.src.set("r1", merge(folder("web", "", map[string]string{"1.0.0": "default"}), folder("system-namespaces", "", map[string]string{"0.1.0": "default"})))
+	e.sync()
+	e.addon("web")
+	if _, err := e.st.GetAddon(bg, "system-namespaces"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("system-namespaces: %v, want not found", err)
+	}
+	st := e.status()
+	if len(st.Errors) != 1 || !strings.Contains(st.Errors["system-namespaces"], "system-namespaces is built in; set namespaces.chart in the config to change its chart") {
+		t.Errorf("errors = %v", st.Errors)
+	}
+}

@@ -262,7 +262,6 @@ func TestGatedEndpointLockBusyRetries(t *testing.T) {
 
 func TestGatedNamespaceDelete(t *testing.T) {
 	h := gatedCluster(t)
-	h.nsAddon()
 	put := putNS(h, "team-a", map[string]any{})
 	if put.Code != 201 {
 		t.Fatalf("put: %d %s", put.Code, put.Body)
@@ -415,7 +414,6 @@ func TestApprovedOffboardEndsEndpointChange(t *testing.T) {
 
 func TestOffboardEndsClusterChanges(t *testing.T) {
 	h := gatedClusterWith(t, map[string]string{"env": "prod", "approval": "partial"})
-	h.nsAddon()
 	if r := putNS(h, "team-a", map[string]any{}); r.Code != 201 {
 		t.Fatalf("put: %d %s", r.Code, r.Body)
 	}

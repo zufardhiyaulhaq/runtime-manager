@@ -615,3 +615,17 @@ func TestListClustersOriginQuery(t *testing.T) {
 		t.Errorf("origin=other: %d, want 400", r.Code)
 	}
 }
+
+// With an empty catalog the project still accepts the namespace chart repo.
+func TestAdoptProjectHasNamespaceChartRepo(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod", "provider": "bare-metal"}))
+	if r := h.adopt("c1", map[string]any{"argocd_instance": "a1"}); r.Code != 201 {
+		t.Fatalf("adopt: %d %s", r.Code, r.Body)
+	}
+	p, ok := h.argo.Projects()["addons-c1"]
+	if !ok || !reflect.DeepEqual(p.Spec.SourceRepos, []string{"https://charts.example.com"}) {
+		t.Errorf("project = %+v, want the namespace chart repo", p)
+	}
+}

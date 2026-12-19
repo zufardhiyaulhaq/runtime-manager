@@ -363,7 +363,6 @@ func TestFailedClusterDoesNotWakeTheWorker(t *testing.T) {
 			e := newEnv(t, config.Reconcile{Interval: time.Minute, OperationTimeout: time.Hour})
 			e.cluster("c2")
 			e.addon("a", "cascade")
-			e.addon("system-namespaces", "orphan")
 			e.put("a", nil)
 			e.nsRow("team-a")
 			advance := e.clock()

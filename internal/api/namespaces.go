@@ -11,7 +11,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
@@ -73,6 +72,41 @@ func (s *Server) clusterReadyTx(w http.ResponseWriter, r *http.Request, tx *stor
 	return true, nil
 }
 
+// protectedNamespaces are names a new namespace may not take. ArgoCD
+// tracking on them can harm the cluster. The namespace of the cluster's
+// ArgoCD instance is protected too, see namespaceAllowed.
+var protectedNamespaces = map[string]bool{"kube-system": true, "kube-public": true, "kube-node-lease": true, "default": true}
+
+// namespaceAllowed checks that a new namespace does not take a protected
+// name. It writes the problem and returns false when the cluster is missing
+// or the name is protected. A row that exists already is not checked, so a
+// managed namespace with such a name stays editable.
+func (s *Server) namespaceAllowed(w http.ResponseWriter, r *http.Request, cluster, name string) bool {
+	c, err := s.d.Store.GetCluster(r.Context(), cluster)
+	if errors.Is(err, store.ErrNotFound) {
+		WriteProblem(w, http.StatusNotFound, "", "cluster "+cluster+" does not exist")
+		return false
+	}
+	if err != nil {
+		s.storeErr(w, r, err)
+		return false
+	}
+	if protectedNamespaces[name] {
+		WriteProblem(w, http.StatusUnprocessableEntity, "", "namespace "+name+" is protected; pick another name. ArgoCD tracking on kube-system, kube-public, kube-node-lease, default or the ArgoCD namespace can harm the cluster")
+		return false
+	}
+	argo, err := s.d.Store.GetArgoCDInstance(r.Context(), c.ArgoCDInstance)
+	if err != nil {
+		s.storeErr(w, r, err)
+		return false
+	}
+	if name == argo.Namespace {
+		WriteProblem(w, http.StatusUnprocessableEntity, "", "namespace "+name+" is protected; pick another name. ArgoCD instance "+argo.Name+" runs in it")
+		return false
+	}
+	return true
+}
+
 func (s *Server) putNamespace(w http.ResponseWriter, r *http.Request) {
 	cluster, name := r.PathValue("c"), r.PathValue("ns")
 	var req namespaceReq
@@ -108,20 +142,15 @@ func (s *Server) putNamespace(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, r, err)
 		return
 	}
-	// The catalog check comes first so the caller learns what to add.
-	if _, err := s.d.Store.GetDefaultVersion(r.Context(), instances.NamespacesAddon); errors.Is(err, store.ErrNotFound) {
-		WriteProblem(w, http.StatusUnprocessableEntity, "", "add addon "+instances.NamespacesAddon+" to the catalog, with a default version")
-		return
-	} else if err != nil {
-		s.storeErr(w, r, err)
-		return
-	}
 	switch {
 	case exists && !present:
 		WriteProblem(w, http.StatusPreconditionRequired, "", "namespace "+name+" exists; send If-Match with its ETag")
 		return
 	case exists && rv != cur.RV, !exists && present:
 		s.storeErr(w, r, store.ErrConflict)
+		return
+	}
+	if !exists && !s.namespaceAllowed(w, r, cluster, name) {
 		return
 	}
 	next := store.Namespace{Cluster: cluster, Name: name, Labels: req.Labels, Annotations: req.Annotations, Desired: true}

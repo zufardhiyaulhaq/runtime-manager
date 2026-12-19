@@ -144,6 +144,7 @@ func TestParseErrorsAreLocal(t *testing.T) {
 		"alias bomb":         {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\n", "addons/bad/overlays/o.yaml": aliasBomb}, "YAML anchors and aliases are not allowed"},
 		"anchor only":        {map[string]string{"addons/bad/addon.yaml": "target_namespace: &ns bad\n"}, "YAML anchors and aliases are not allowed"},
 		"no version in name": {map[string]string{"addons/bad/addon.yaml": "target_namespace: bad\n", "addons/bad/versions/.yaml": okVersion}, "unknown file"},
+		"reserved name":      {map[string]string{"addons/system-namespaces/addon.yaml": "target_namespace: default\n"}, "system-namespaces is built in; set namespaces.chart in the config to change its chart"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := goodWeb()

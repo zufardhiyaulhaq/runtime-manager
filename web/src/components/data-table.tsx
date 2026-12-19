@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import {
   Table,
   TableBody,
@@ -23,12 +23,15 @@ export function DataTable<T>({
   columns,
   rows,
   rowKey,
+  rowProps,
   empty,
 }: {
   label: string
   columns: Column<T>[]
   rows: T[]
   rowKey: (row: T) => string
+  // rowProps gives extra props to the row of an item, such as a class.
+  rowProps?: (row: T) => ComponentProps<'tr'>
   empty?: ReactNode
 }) {
   if (rows.length === 0 && empty) return <>{empty}</>
@@ -45,7 +48,7 @@ export function DataTable<T>({
       </TableHeader>
       <TableBody>
         {rows.map((r) => (
-          <TableRow key={rowKey(r)}>
+          <TableRow key={rowKey(r)} {...rowProps?.(r)}>
             {columns.map((c) => (
               <TableCell key={c.id} className={cn(c.className)}>
                 {c.cell(r)}

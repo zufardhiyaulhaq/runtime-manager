@@ -158,3 +158,16 @@ func TestOnboardNeverStoresKubeconfig(t *testing.T) {
 		}
 	}
 }
+
+// With an empty catalog the project still accepts the namespace chart repo.
+func TestOnboardProjectHasNamespaceChartRepo(t *testing.T) {
+	h := newHarness(t)
+	h.seedArgoCD("a1")
+	if r := h.do("POST", "/v1/clusters", onboardBody("c1", "a1")); r.Code != 201 {
+		t.Fatalf("onboard: %d %s", r.Code, r.Body)
+	}
+	p, ok := h.argo.Projects()["addons-c1"]
+	if !ok || len(p.Spec.SourceRepos) != 1 || p.Spec.SourceRepos[0] != "https://charts.example.com" {
+		t.Errorf("project = %+v, want the namespace chart repo", p)
+	}
+}

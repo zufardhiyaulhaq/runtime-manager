@@ -39,6 +39,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/inventory"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/nschart"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/reconcile"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/registry"
@@ -264,7 +265,8 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 	}
 	cops := &clusterops.Service{Store: st, Registry: reg, Login: ob.Login, NewArgoCD: newArgo}
 	authz := roles.New([]string{"admins"}, []string{"ops"}, []string{"view"})
-	inst := &instances.Service{Store: st, Drivers: map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}, Authorizer: authz}
+	inst := &instances.Service{Store: st, Drivers: map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}, Authorizer: authz,
+		NamespaceChart: nschart.Chart{RepoURL: "https://charts.example.com", Chart: "system-namespaces", TargetRevision: "0.1.0"}}
 	ob.Instances = inst
 	nss := &namespaces.Service{Store: st}
 	logs := &syncBuffer{}
@@ -294,7 +296,7 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 			{Name: "viewer", Token: "viewer-token", Groups: []string{"view"}},
 		})},
 		Authorizer: authz,
-		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Adopt: &adoptpkg.Service{Store: st, Registry: reg, NewArgoCD: newArgo}, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss, Approval: appr,
+		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Adopt: &adoptpkg.Service{Store: st, Registry: reg, NewArgoCD: newArgo, Instances: inst}, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss, Approval: appr,
 			Inventory: invSvc, Catalog: catSync},
 	}
 	for _, opt := range opts {

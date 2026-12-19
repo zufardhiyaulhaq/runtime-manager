@@ -105,6 +105,7 @@ export interface paths {
         };
         get: operations["listAddons"];
         put?: never;
+        /** @description Creates an addon owned by the API. The name system-namespaces is reserved for the built-in namespaces chart: the API answers 422 for it. */
         post: operations["createAddon"];
         delete?: never;
         options?: never;
@@ -127,6 +128,7 @@ export interface paths {
         delete: operations["deleteAddon"];
         options?: never;
         head?: never;
+        /** @description Changes an addon owned by the API. The API answers 422 for the reserved name system-namespaces. An old addon with this name can be deleted, but not changed. */
         patch: operations["updateAddon"];
         trace?: never;
     };
@@ -350,10 +352,13 @@ export interface paths {
         get: operations["getNamespace"];
         /**
          * @description Declares a namespace on a READY cluster. The name must be a DNS label. The cluster gets it from the
-         *     system-namespaces addon (its default version must be in the catalog). The chart adds the annotation
-         *     argocd.argoproj.io/sync-options=Prune=false,Delete=false to every namespace; a given annotation of that
-         *     key does not change it. A new namespace needs no If-Match; an existing one needs it.
-         *     Label keys, label values and annotation keys must be valid Kubernetes syntax, or the call is 422.
+         *     built-in system-namespaces chart (namespaces.chart in the config changes its repo); no catalog addon is
+         *     needed. The chart adds the annotation argocd.argoproj.io/sync-options=Prune=false,Delete=false to every
+         *     namespace; a given annotation of that key does not change it. A new namespace needs no If-Match; an
+         *     existing one needs it. Label keys, label values and annotation keys must be valid Kubernetes syntax, or
+         *     the call is 422. A new namespace named kube-system, kube-public, kube-node-lease, default or the
+         *     namespace of the cluster's ArgoCD instance is 422; an existing row with such a name can still change.
+         *     A namespace that already exists on the cluster is taken over by the namespaces Application.
          */
         put: operations["putNamespace"];
         post?: never;

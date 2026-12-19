@@ -1,4 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
+import { Plus } from 'lucide-react'
+import { useState, type ComponentProps } from 'react'
 import { Link } from 'react-router'
 import { api } from '@/api/client'
 import { useCursorList } from '@/api/cursor-list'
@@ -13,6 +15,8 @@ import { healthOf, StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { cn } from '@/lib/utils'
+import { NamespaceDialog, StopManagingDialog } from './namespace-dialogs'
 
 type Instance = components['schemas']['Instance']
 type Namespace = components['schemas']['Namespace']
@@ -30,6 +34,8 @@ function CursorTable<T>({
   label,
   columns,
   rowKey,
+  rowProps,
+  sort,
   emptyTitle,
 }: {
   path: string
@@ -37,6 +43,9 @@ function CursorTable<T>({
   label: string
   columns: Column<T>[]
   rowKey: (row: T) => string
+  rowProps?: (row: T) => ComponentProps<'tr'>
+  // sort orders the rows that are loaded so far.
+  sort?: (rows: T[]) => T[]
   emptyTitle: string
 }) {
   const list = useCursorList<T>(path, { ...params, limit: 50 })
@@ -47,8 +56,9 @@ function CursorTable<T>({
       <DataTable
         label={label}
         columns={columns}
-        rows={list.rows}
+        rows={sort ? sort(list.rows) : list.rows}
         rowKey={rowKey}
+        rowProps={rowProps}
         empty={<EmptyState title={emptyTitle} />}
       />
       <LoadMore hasMore={list.hasMore} loading={list.isLoadingMore} onClick={list.loadMore} />
@@ -121,33 +131,119 @@ export function InstancesTab({
 
 const pairs = (m?: Record<string, string>) => Object.entries(m ?? {}).map(([k, v]) => `${k}=${v}`)
 
-export function NamespacesTab({ cluster }: { cluster: string }) {
+function Pairs({ map }: { map?: Record<string, string> }) {
+  return (
+    <ul className="flex flex-wrap gap-1">
+      {pairs(map).map((p) => (
+        <li key={p} className="bg-muted rounded px-1.5 py-0.5 font-mono text-xs">
+          {p}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+// managedFirst puts the managed namespaces first, then sorts by name.
+const managedFirst = (rows: Namespace[]) =>
+  [...rows].sort(
+    (a, b) =>
+      Number(a.desired === false) - Number(b.desired === false) ||
+      (a.name ?? '').localeCompare(b.name ?? ''),
+  )
+
+type NamespaceAction =
+  { kind: 'create' } | { kind: 'edit'; row: Namespace } | { kind: 'stop'; name: string }
+
+export function NamespacesTab({ cluster, canWrite }: { cluster: string; canWrite: boolean }) {
+  const [action, setAction] = useState<NamespaceAction | null>(null)
+  const close = () => setAction(null)
   const columns: Column<Namespace>[] = [
     { id: 'name', header: 'Name', cell: (n) => <span className="font-mono">{n.name}</span> },
+    { id: 'labels', header: 'Labels', cell: (n) => <Pairs map={n.labels} /> },
+    { id: 'annotations', header: 'Annotations', cell: (n) => <Pairs map={n.annotations} /> },
     {
-      id: 'labels',
-      header: 'Labels',
-      cell: (n) => (
-        <ul className="flex flex-wrap gap-1">
-          {pairs(n.labels).map((p) => (
-            <li key={p} className="bg-muted rounded px-1.5 py-0.5 font-mono text-xs">
-              {p}
-            </li>
-          ))}
-        </ul>
-      ),
+      id: 'state',
+      header: 'State',
+      cell: (n) => (n.desired === false ? 'Not managed' : 'Managed'),
     },
-    { id: 'desired', header: 'Desired', cell: (n) => (n.desired === false ? 'No' : 'Yes') },
   ]
+  if (canWrite) {
+    columns.push({
+      id: 'actions',
+      header: 'Actions',
+      cell: (n) => {
+        const name = n.name ?? ''
+        if (n.desired === false) {
+          return (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={`Manage again ${name}`}
+              onClick={() => setAction({ kind: 'edit', row: n })}
+            >
+              Manage again
+            </Button>
+          )
+        }
+        return (
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={`Edit ${name}`}
+              onClick={() => setAction({ kind: 'edit', row: n })}
+            >
+              Edit
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={`Stop managing ${name}`}
+              onClick={() => setAction({ kind: 'stop', name })}
+            >
+              Stop managing
+            </Button>
+          </div>
+        )
+      },
+    })
+  }
   return (
-    <CursorTable<Namespace>
-      path="/v1/clusters/{c}/namespaces"
-      params={{ c: cluster }}
-      label="Namespaces"
-      columns={columns}
-      rowKey={(n) => n.name ?? ''}
-      emptyTitle="No namespaces"
-    />
+    <div className="flex flex-col gap-3">
+      <div className="flex items-start justify-between gap-4">
+        <p className="text-muted-foreground text-sm">
+          runtime-manager makes a managed namespace on the cluster and sets its labels and
+          annotations. runtime-manager never deletes a namespace.
+        </p>
+        {canWrite && (
+          <Button size="sm" onClick={() => setAction({ kind: 'create' })}>
+            <Plus aria-hidden="true" /> Create namespace
+          </Button>
+        )}
+      </div>
+      <CursorTable<Namespace>
+        path="/v1/clusters/{c}/namespaces"
+        params={{ c: cluster }}
+        label="Namespaces"
+        columns={columns}
+        rowKey={(n) => n.name ?? ''}
+        rowProps={(n) => ({
+          'data-managed': String(n.desired !== false),
+          className: cn(n.desired === false && 'text-muted-foreground'),
+        })}
+        sort={managedFirst}
+        emptyTitle="No namespaces"
+      />
+      {canWrite && action?.kind === 'create' && (
+        <NamespaceDialog cluster={cluster} onClose={close} />
+      )}
+      {canWrite && action?.kind === 'edit' && (
+        <NamespaceDialog cluster={cluster} existing={action.row} onClose={close} />
+      )}
+      {canWrite && action?.kind === 'stop' && (
+        <StopManagingDialog cluster={cluster} name={action.name} onClose={close} />
+      )}
+    </div>
   )
 }
 

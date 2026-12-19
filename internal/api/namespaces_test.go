@@ -7,18 +7,8 @@ import (
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 )
-
-func (h *harness) nsAddon() {
-	h.t.Helper()
-	if r := h.do("POST", "/v1/addons", map[string]any{"name": "system-namespaces", "target_namespace": "default"}); r.Code != 201 {
-		h.t.Fatalf("addon: %d %s", r.Code, r.Body)
-	}
-	art := map[string]any{"repo_url": "https://charts.example.com", "chart": "system-namespaces", "target_revision": "0.1.0"}
-	if r := h.do("POST", "/v1/addons/system-namespaces/versions", map[string]any{"version": "0.1.0", "artifact": art, "status": "default"}); r.Code != 201 {
-		h.t.Fatalf("version: %d %s", r.Code, r.Body)
-	}
-}
 
 func putNS(h *harness, name string, body map[string]any, hdr ...string) resp {
 	h.t.Helper()
@@ -28,7 +18,6 @@ func putNS(h *harness, name string, body map[string]any, hdr ...string) resp {
 func TestNamespacePutCreateUpdate(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
-	h.nsAddon()
 	r := putNS(h, "team-a", map[string]any{"labels": map[string]any{"team": "a"}})
 	if r.Code != 201 {
 		t.Fatalf("create: %d %s", r.Code, r.Body)
@@ -74,7 +63,6 @@ func TestNamespacePutCreateUpdate(t *testing.T) {
 func TestNamespaceNameMustBeDNSLabel(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
-	h.nsAddon()
 	for _, name := range []string{"Team", "a_b", "-a", "a-", "dot.ted", "x1234567890123456789012345678901234567890123456789012345678901234"} {
 		if r := putNS(h, name, map[string]any{}); r.Code != 422 {
 			t.Errorf("name %q: %d %s", name, r.Code, r.Body)
@@ -85,7 +73,6 @@ func TestNamespaceNameMustBeDNSLabel(t *testing.T) {
 func TestNamespaceDeleteKeepsRow(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
-	h.nsAddon()
 	r := putNS(h, "team-a", map[string]any{})
 	if d := h.as("ops-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil); d.Code != 428 {
 		t.Errorf("delete without If-Match: %d", d.Code)
@@ -107,19 +94,59 @@ func TestNamespaceDeleteKeepsRow(t *testing.T) {
 	}
 }
 
-func TestNamespaceNeedsCatalogAddon(t *testing.T) {
+// The server builds the namespaces Application from its built-in chart, so
+// no catalog addon is needed.
+func TestNamespacePutNoCatalogAddon(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
-	r := putNS(h, "team-a", map[string]any{})
-	if r.Code != 422 || !strings.Contains(r.Body.String(), "add addon system-namespaces to the catalog") {
-		t.Errorf("no addon: %d %s", r.Code, r.Body)
+	if r := putNS(h, "team-a", map[string]any{}); r.Code != 201 {
+		t.Errorf("put with no catalog addon: %d %s", r.Code, r.Body)
+	}
+}
+
+// A new namespace may not take a name that the cluster or its ArgoCD uses.
+func TestNamespacePutProtectedNames(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	// The ArgoCD namespace comes from the cluster's ArgoCD instance, not
+	// from a fixed list.
+	storetest.Exec(t, h.store, `UPDATE argocd_instances SET namespace = 'gitops' WHERE name = 'a1'`)
+	for _, name := range []string{"kube-system", "kube-public", "kube-node-lease", "default", "gitops"} {
+		r := putNS(h, name, map[string]any{})
+		if r.Code != 422 || !strings.Contains(r.Body.String(), name) {
+			t.Errorf("%s: %d %s, want 422 that names it", name, r.Code, r.Body)
+		}
+		if g := h.do("GET", "/v1/clusters/c1/namespaces/"+name, nil); g.Code != 404 {
+			t.Errorf("%s: a refused PUT left a row: %d", name, g.Code)
+		}
+	}
+	if r := putNS(h, "argocd", map[string]any{}); r.Code != 201 {
+		t.Errorf("argocd is not this cluster's ArgoCD namespace: %d %s", r.Code, r.Body)
+	}
+	if r := h.as("ops-token", "PUT", "/v1/clusters/zz/namespaces/default", map[string]any{}); r.Code != 404 || !strings.Contains(r.Body.String(), "cluster zz does not exist") {
+		t.Errorf("protected name on a missing cluster: %d %s", r.Code, r.Body)
+	}
+}
+
+// A protected name that is already managed stays editable; only a new one is
+// refused.
+func TestNamespacePutProtectedExistingRowEditable(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	storetest.Exec(t, h.store, `INSERT INTO namespaces (cluster, name, desired) VALUES ('c1', 'default', true)`)
+	cur := h.do("GET", "/v1/clusters/c1/namespaces/default", nil)
+	if cur.Code != 200 {
+		t.Fatalf("get: %d %s", cur.Code, cur.Body)
+	}
+	r := putNS(h, "default", map[string]any{"labels": map[string]any{"team": "a"}}, "If-Match", etag(cur))
+	if r.Code != 200 || r.json(t)["labels"].(map[string]any)["team"] != "a" {
+		t.Errorf("edit an existing protected row: %d %s", r.Code, r.Body)
 	}
 }
 
 func TestNamespaceWriteNeedsReadyCluster(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
-	h.nsAddon()
 	r := putNS(h, "team-a", map[string]any{})
 	if _, err := h.store.Pool().Exec(context.Background(), `UPDATE clusters SET state = 'OFFBOARDING' WHERE name = 'c1'`); err != nil {
 		t.Fatal(err)
@@ -138,7 +165,6 @@ func TestNamespaceWriteNeedsReadyCluster(t *testing.T) {
 func TestNamespacesApplication(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
-	h.nsAddon()
 	putNS(h, "team-b", map[string]any{"labels": map[string]any{"x": "1"}})
 	ra := putNS(h, "team-a", map[string]any{"annotations": map[string]any{"note": "n"}})
 	h.startReconciler(config.Reconcile{})
@@ -192,7 +218,6 @@ func TestReservedInstanceName422(t *testing.T) {
 func TestNamespaceReservedAnnotations422(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
-	h.nsAddon()
 	for _, key := range []string{"argocd.argoproj.io/hook", "argocd.argoproj.io/hook-delete-policy", "helm.sh/hook", "helm.sh/resource-policy"} {
 		r := putNS(h, "team-a", map[string]any{"annotations": map[string]any{"ok": "1", key: "x"}})
 		if r.Code != 422 || !strings.Contains(r.Body.String(), key) || !strings.Contains(r.Body.String(), "reserved") {
@@ -212,7 +237,6 @@ func TestNamespaceReservedAnnotations422(t *testing.T) {
 func TestNamespaceLabelSyntax422(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
-	h.nsAddon()
 	bad := []map[string]any{
 		{"labels": map[string]any{"bad key!": "x"}},
 		{"labels": map[string]any{"team": "has space"}},

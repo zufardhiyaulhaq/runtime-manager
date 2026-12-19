@@ -219,7 +219,7 @@ export default function Cluster() {
           <InstancesTab cluster={c} canWrite={canWrite} onUninstall={setUninstall} />
         </TabsContent>
         <TabsContent value="namespaces">
-          <NamespacesTab cluster={c} />
+          <NamespacesTab cluster={c} canWrite={canWrite} />
         </TabsContent>
         <TabsContent value="capabilities">
           <CapabilitiesTab cluster={c} />
