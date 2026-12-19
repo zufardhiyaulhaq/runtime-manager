@@ -46,6 +46,12 @@ After a migration, `helm rollback` alone is not enough. The older version starts
 
 No migration, so `helm rollback` to 0.3.0 works. The config needs no change, unless you used a private Helm repository for the namespaces chart.
 
+0.3.0 still needs the catalog addon `system-namespaces` for namespaces. If you may roll back, keep that addon until you are sure that you stay on this version. This version refuses a new addon with that name, so you cannot add it again before the rollback. If you deleted it already, add it again right after `helm rollback`. Until then, 0.3.0 cannot update the namespaces Application, and namespace calls answer `422`. The namespaces stay on the cluster.
+
+New:
+
+- **Manage namespaces in the UI.** The Namespaces tab of a cluster is not read only any more. Operators create a namespace, edit its labels and annotations, stop managing it, and manage it again. See [Namespaces](concepts/namespaces.md#in-the-ui).
+
 Changed:
 
 - **The namespaces chart is built in.** The server makes the Application `<cluster>-namespaces` from the chart `system-namespaces` of this release. By default ArgoCD reads it from the public Helm repository of runtime-manager. The new config block `namespaces.chart` sets another repository. See [Configuration](reference/configuration.md#namespaces).
@@ -53,10 +59,10 @@ Changed:
 - **The old catalog addon `system-namespaces` is not used any more.** The server does not delete it, and logs one warning at start while it exists. Its catalog overlays, its default values and its ArgoCD options (sync options, sync wave) no longer apply to the namespaces Application.
 - **A new namespace cannot take a protected name:** `kube-system`, `kube-public`, `kube-node-lease`, `default` or the namespace of the cluster's ArgoCD. A namespace with such a name that is managed already stays. See [Namespaces](concepts/namespaces.md#protected-names).
 
-Before the upgrade:
+Steps:
 
-1. If the old addon `system-namespaces` reads the chart from a private Helm repository, set `config.namespaces.chart.repo_url` to that repository. The server does not copy it from the addon. Without it, the namespaces Application of every cluster moves to the public repository.
-2. After the upgrade, delete the addon `system-namespaces` from the catalog: with the API, or remove its folder or entry from your git or HTTP catalog.
+1. Before the upgrade: if the old addon `system-namespaces` reads the chart from a private Helm repository, set `config.namespaces.chart.repo_url` to that repository. The server does not copy it from the addon. Without it, the namespaces Application of every cluster moves to the public repository.
+2. After the upgrade, when you are sure that you do not roll back: delete the addon `system-namespaces` from the catalog, with the API, or remove its folder or entry from your git or HTTP catalog. You can delete it, but you cannot change it: a `PATCH` of it answers `422`.
 
 ## 0.3.0
 

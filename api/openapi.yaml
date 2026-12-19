@@ -138,6 +138,9 @@ paths:
     patch:
       operationId: updateAddon
       tags: [catalog]
+      description: >-
+        Changes an addon owned by the API. The reserved name system-namespaces is 422 too: an old addon of
+        this name can be deleted, but not changed.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
       responses:

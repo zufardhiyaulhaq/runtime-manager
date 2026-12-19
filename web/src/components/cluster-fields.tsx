@@ -1,10 +1,8 @@
-import { Plus, X } from 'lucide-react'
 import { useId, type ReactNode } from 'react'
-import { Button } from '@/components/ui/button'
+import { KeyValueRows, toMap, type KeyValue } from '@/components/key-value-rows'
 import { Input } from '@/components/ui/input'
 
-type Label = { key: string; value: string }
-export type ClusterMeta = { env: string; provider: string; labels: Label[] }
+export type ClusterMeta = { env: string; provider: string; labels: KeyValue[] }
 
 export const EMPTY_META: ClusterMeta = { env: '', provider: '', labels: [] }
 
@@ -14,9 +12,7 @@ export const text = (v: string) => (v.trim() === '' ? undefined : v.trim())
 // metaRequest is the part of a request that the fields fill. A field that is
 // empty is left out.
 export function metaRequest(m: ClusterMeta) {
-  const labels = Object.fromEntries(
-    m.labels.filter((l) => l.key.trim() !== '').map((l) => [l.key.trim(), l.value.trim()]),
-  )
+  const labels = toMap(m.labels)
   return {
     ...(text(m.env) ? { env: text(m.env) } : {}),
     ...(text(m.provider) ? { provider: text(m.provider) } : {}),
@@ -54,10 +50,6 @@ export function ClusterFields({
   value: ClusterMeta
   onChange: (v: ClusterMeta) => void
 }) {
-  const { labels } = value
-  const setLabels = (next: Label[]) => onChange({ ...value, labels: next })
-  const setLabel = (i: number, patch: Partial<Label>) =>
-    setLabels(labels.map((l, n) => (n === i ? { ...l, ...patch } : l)))
   return (
     <>
       <div className="grid gap-4 sm:grid-cols-2">
@@ -80,45 +72,12 @@ export function ClusterFields({
           )}
         </Field>
       </div>
-      <fieldset className="flex flex-col gap-2">
-        <legend className="text-sm font-medium">Labels</legend>
-        {labels.map((l, i) => (
-          <div key={i} className="flex items-center gap-2">
-            <Input
-              aria-label={`Label key ${i + 1}`}
-              placeholder="key"
-              value={l.key}
-              onChange={(e) => setLabel(i, { key: e.target.value })}
-              className="font-mono"
-            />
-            <Input
-              aria-label={`Label value ${i + 1}`}
-              placeholder="value"
-              value={l.value}
-              onChange={(e) => setLabel(i, { value: e.target.value })}
-              className="font-mono"
-            />
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={`Remove label ${i + 1}`}
-              onClick={() => setLabels(labels.filter((_, n) => n !== i))}
-            >
-              <X aria-hidden="true" />
-            </Button>
-          </div>
-        ))}
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="self-start"
-          onClick={() => setLabels([...labels, { key: '', value: '' }])}
-        >
-          <Plus aria-hidden="true" /> Add label
-        </Button>
-      </fieldset>
+      <KeyValueRows
+        label="Labels"
+        rows={value.labels}
+        onChange={(labels) => onChange({ ...value, labels })}
+        addLabel="Add label"
+      />
     </>
   )
 }

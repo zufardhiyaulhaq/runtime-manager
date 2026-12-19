@@ -128,6 +128,7 @@ export interface paths {
         delete: operations["deleteAddon"];
         options?: never;
         head?: never;
+        /** @description Changes an addon owned by the API. The reserved name system-namespaces is 422 too: an old addon of this name can be deleted, but not changed. */
         patch: operations["updateAddon"];
         trace?: never;
     };
