@@ -814,8 +814,11 @@ access_providers:
 - {name: %s, type: http, url: %q, token_env: E2E_ACCESS_TOKEN}
 catalog_sources:
 - {name: %s, type: git, url: %q, branch: main, interval: 1h}
+namespaces:
+  chart: {repo_url: %q}
 `, apiAddr, pollInterval, gateName, urls.gate, gateName, env["E2E_ARGOCD_KUBECONFIG"], secretNS,
-		env["E2E_DEX_ISSUER"], env["E2E_DEX_CLIENT_ID"], sinkName, urls.hook, invName, urls.inventory, accessName, urls.access, gitSource, urls.catalog)
+		env["E2E_DEX_ISSUER"], env["E2E_DEX_CLIENT_ID"], sinkName, urls.hook, invName, urls.inventory, accessName, urls.access, gitSource, urls.catalog,
+		env["E2E_CHARTS_URL"])
 	if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1258,16 +1261,14 @@ type m1Flows struct {
 
 func (f *m1Flows) use(t *testing.T) { f.c.t, f.ad.t = t, t }
 
-// flowOnboard adds ArgoCD a1, the system-namespaces and podinfo addons, and
-// onboards every target; each auto-installs podinfo.
+// flowOnboard adds ArgoCD a1 and the podinfo addon, and onboards every
+// target; each auto-installs podinfo. The namespaces need no addon: the
+// server reads the built-in chart from E2E_CHARTS_URL (namespaces.chart).
 func flowOnboard(t *testing.T, f *m1Flows) {
 	f.use(t)
 	c, env := f.c, f.env
 	c.must(201, "POST", "/v1/argocd-instances", map[string]any{"name": "a1", "url": f.argoURL})
 	c.must(204, "PUT", "/v1/argocd-instances/a1/credentials", map[string]any{"token": env["E2E_ARGOCD_TOKEN"]})
-	c.must(201, "POST", "/v1/addons", map[string]any{"name": "system-namespaces", "category": "system", "target_namespace": "default"})
-	c.must(201, "POST", "/v1/addons/system-namespaces/versions", map[string]any{"version": "0.1.0", "status": "default",
-		"artifact": map[string]any{"repo_url": env["E2E_CHARTS_URL"], "chart": "system-namespaces", "target_revision": "0.1.0"}})
 	c.must(201, "POST", "/v1/addons", map[string]any{"name": "podinfo", "category": "demo", "target_namespace": "podinfo", "install_selector": "env=test"})
 	c.must(201, "POST", "/v1/addons/podinfo/versions", map[string]any{"version": env["E2E_CHART_OLD"], "artifact": podinfoArtifact(env, env["E2E_CHART_OLD"]), "status": "default", "values_schema": podinfoSchema})
 	c.must(201, "POST", "/v1/addons/podinfo/versions", map[string]any{"version": env["E2E_CHART_NEW"], "artifact": podinfoArtifact(env, env["E2E_CHART_NEW"]), "values_schema": podinfoSchema})
@@ -2645,7 +2646,7 @@ func TestE2E(t *testing.T) {
 		if !ad.hasProject("addons-" + name) {
 			t.Fatalf("no AppProject addons-%s", name)
 		}
-		// The system-namespaces addon is small: it pulls no image.
+		// The built-in system-namespaces chart is small: it pulls no image.
 		c.must(201, "PUT", path+"/namespaces/"+ns, map[string]any{"labels": map[string]string{"team": "e2e"}})
 		waitFor(t, 3*time.Minute, "namespace "+ns+" on the ArgoCD cluster", func() bool {
 			n, err := kArgo.CoreV1().Namespaces().Get(bg, ns, metav1.GetOptions{})

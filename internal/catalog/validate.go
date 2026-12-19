@@ -9,6 +9,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/nschart"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/values"
@@ -74,10 +75,15 @@ func checkName(what, name string) error {
 	return nil
 }
 
-// CheckAddon checks an addon's name, namespace, selector and type.
+// CheckAddon checks an addon's name, namespace, selector and type. The name
+// of the built-in namespaces chart is reserved: the server builds that
+// Application itself.
 func CheckAddon(a store.Addon) error {
 	if err := checkName("addon name", a.Name); err != nil {
 		return err
+	}
+	if a.Name == nschart.AddonName {
+		return invalid("addon name is reserved", "%s is built in; set namespaces.chart in the config to change its chart", nschart.AddonName)
 	}
 	if !validate.DNSLabel(a.TargetNamespace) {
 		return invalid("target_namespace must be a DNS label", "target_namespace must be a DNS label")

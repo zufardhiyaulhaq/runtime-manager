@@ -598,7 +598,8 @@ func CheckProject(ctx context.Context, ac *argocd.Client, cluster string) (exist
 }
 
 // Project is the AppProject of a cluster: this cluster is the only
-// destination and the catalog repos are the only sources.
+// destination, and the catalog repos plus the namespace chart repo are the
+// only sources.
 func Project(cluster string, repos []string) api.AppProject {
 	if repos == nil {
 		repos = []string{}

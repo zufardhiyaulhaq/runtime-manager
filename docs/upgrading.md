@@ -42,6 +42,22 @@ After a migration, `helm rollback` alone is not enough. The older version starts
 
 5. Check that the pods run the older image and are Ready.
 
+## Unreleased
+
+No migration, so `helm rollback` to 0.3.0 works. The config needs no change, unless you used a private Helm repository for the namespaces chart.
+
+Changed:
+
+- **The namespaces chart is built in.** The server makes the Application `<cluster>-namespaces` from the chart `system-namespaces` of this release. By default ArgoCD reads it from the public Helm repository of runtime-manager. The new config block `namespaces.chart` sets another repository. See [Configuration](reference/configuration.md#namespaces).
+- **The addon name `system-namespaces` is reserved.** The API refuses an addon with this name with `422`. A git or HTTP catalog skips such an entry and lists the reason in the `errors` of the source.
+- **The old catalog addon `system-namespaces` is not used any more.** The server does not delete it, and logs one warning at start while it exists. Its catalog overlays, its default values and its ArgoCD options (sync options, sync wave) no longer apply to the namespaces Application.
+- **A new namespace cannot take a protected name:** `kube-system`, `kube-public`, `kube-node-lease`, `default` or the namespace of the cluster's ArgoCD. A namespace with such a name that is managed already stays. See [Namespaces](concepts/namespaces.md#protected-names).
+
+Before the upgrade:
+
+1. If the old addon `system-namespaces` reads the chart from a private Helm repository, set `config.namespaces.chart.repo_url` to that repository. The server does not copy it from the addon. Without it, the namespaces Application of every cluster moves to the public repository.
+2. After the upgrade, delete the addon `system-namespaces` from the catalog: with the API, or remove its folder or entry from your git or HTTP catalog.
+
 ## 0.3.0
 
 No migration and no API change, so `helm rollback` to 0.2.0 is enough. The config needs no change.

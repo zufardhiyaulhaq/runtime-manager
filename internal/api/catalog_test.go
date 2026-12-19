@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 )
 
 func TestCatalogCRUDAndETag(t *testing.T) {
@@ -190,5 +191,24 @@ func TestOverlayOfARunningAddon(t *testing.T) {
 	}
 	if n := opsCount(h); n != ops {
 		t.Errorf("%d Operations, want %d: an overlay makes none", n, ops)
+	}
+}
+
+// The server builds the namespaces Application from its own chart, so the
+// addon name of that chart is reserved.
+func TestCreateAddonReservedName(t *testing.T) {
+	h := newHarness(t)
+	r := h.do("POST", "/v1/addons", map[string]any{"name": "system-namespaces", "target_namespace": "default"})
+	if r.Code != 422 || !strings.Contains(r.Body.String(), "system-namespaces is built in; set namespaces.chart in the config to change its chart") {
+		t.Errorf("reserved name: %d %s", r.Code, r.Body)
+	}
+	if g := h.do("GET", "/v1/addons/system-namespaces", nil); g.Code != 404 {
+		t.Errorf("a refused POST left an addon: %d", g.Code)
+	}
+	// An old addon of this name, from before the upgrade, can still be
+	// deleted, as the upgrade note says.
+	storetest.Exec(t, h.store, `INSERT INTO addons (name, target_namespace) VALUES ('system-namespaces', 'default')`)
+	if d := h.do("DELETE", "/v1/addons/system-namespaces", nil, "If-Match", `"1"`); d.Code != 204 {
+		t.Errorf("delete the old addon: %d %s", d.Code, d.Body)
 	}
 }

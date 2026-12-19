@@ -11,36 +11,28 @@ DELETE /v1/clusters/<c>/namespaces/<ns>
 
 `PUT` and `DELETE` need the operator role. The cluster must be `READY`.
 
-## Before the first namespace
+## The chart
 
-An admin adds the addon `system-namespaces` to the catalog once, with a default version. Without it, every `PUT` of a namespace answers `422`: `add addon system-namespaces to the catalog, with a default version`.
+runtime-manager has the chart `system-namespaces` built in. You add nothing to the catalog. By default ArgoCD reads the chart from the public Helm repository of runtime-manager, `https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases`.
 
-**1. Put the chart in a Helm repository that your ArgoCD can reach.** The chart is in this repository, in [charts/system-namespaces](../../charts/system-namespaces). Its version is `0.1.0`. It is also in the public Helm repository of runtime-manager, `https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases`. If your ArgoCD can reach that URL, use it as `repo_url` in step 2, and skip the rest of this step. If not, these commands make the files of a Helm repository from a clone:
+If your ArgoCD cannot reach that URL, put the chart in a Helm repository that it can reach, and set `namespaces.chart` in the config. The chart is in this repository, in [charts/system-namespaces](../../charts/system-namespaces). These commands make the files of a Helm repository from a clone:
 
 ```console
 helm package charts/system-namespaces -d charts-repo
 helm repo index charts-repo --url https://charts.example.com
 ```
 
-Serve the folder `charts-repo` at that URL with any web server. If you have a Helm repository already, add the `.tgz` to it.
+Serve the folder `charts-repo` at that URL with any web server, or add the `.tgz` to a Helm repository that you have. Then set the URL in the config:
 
-**2. Add the addon and its version.** Use the URL of the Helm repository in `repo_url`. `RM` and `TOKEN` are the address of runtime-manager and the admin token, as in [Your first addon](../tutorials/first-addon.md).
-
-```console
-curl -X POST $RM/v1/addons -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
-  "name": "system-namespaces",
-  "category": "system",
-  "target_namespace": "default"
-}'
-
-curl -X POST $RM/v1/addons/system-namespaces/versions -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
-  "version": "0.1.0",
-  "artifact": {"repo_url": "https://charts.example.com", "chart": "system-namespaces", "target_revision": "0.1.0"},
-  "status": "default"
-}'
+```yaml
+namespaces:
+  chart:
+    repo_url: https://charts.example.com
 ```
 
-You do not install this addon on a cluster. runtime-manager uses it by itself for each cluster that has a namespace here. With a [git catalog](git-catalog.md), add the same 2 objects as files. With an [HTTP catalog](http-catalog.md), send them in the answer.
+`chart` and `target_revision` default to the built-in values. See [Configuration](../reference/configuration.md#namespaces) for every key.
+
+The name `system-namespaces` is reserved. A catalog addon with this name is refused: the API answers `422`, and a [git catalog](git-catalog.md) or [HTTP catalog](http-catalog.md) skips the entry and lists the reason in the `errors` of the source.
 
 ## Add, change and remove a namespace
 
@@ -53,9 +45,22 @@ The answer is the namespace (`201`), not an Operation. ArgoCD normally makes it 
 
 To change or remove a namespace, send its `ETag` in `If-Match`. A `PUT` replaces all labels and annotations. Annotation keys that start with `argocd.argoproj.io/` or `helm.sh/` are refused with `422`, because they can make ArgoCD or Helm delete the namespace.
 
+## Protected names
+
+A `PUT` that makes a new namespace answers `422` for these names:
+
+- `kube-system`, `kube-public`, `kube-node-lease` and `default`
+- the namespace of the ArgoCD instance of the cluster, for example `argocd`
+
+ArgoCD tracking on these namespaces can harm the cluster or ArgoCD itself. A namespace with one of these names that runtime-manager manages already stays as it is, and you can still change it.
+
+## A namespace that exists already
+
+You can add a namespace that exists on the cluster already. The Application `<cluster>-namespaces` then takes it over and sets its labels and annotations. runtime-manager reaches a cluster only through ArgoCD, so it cannot check this first. If another ArgoCD Application has the same namespace in its manifests, the 2 Applications both claim it and can change each other's labels.
+
 ## How it works
 
-All the namespaces of a cluster go into one ArgoCD Application, `<cluster>-namespaces`, made from the default version of the `system-namespaces` addon.
+All the namespaces of a cluster go into one ArgoCD Application, `<cluster>-namespaces`, made from the built-in `system-namespaces` chart, or from `namespaces.chart` when it is set. When the chart reference changes, the Application of each cluster is written again. The namespaces stay.
 
 ## Safe by default
 

@@ -344,7 +344,7 @@ func TestAdoptClusterBadRequest(t *testing.T) {
 func TestAdoptClusterDuplicateName(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
-	h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod", "provider": "bare-metal"}))
+	h.argo.PutCluster(owned("c1", ownerServer, nil))
 	h.argo.PutCluster(owned("c1", "https://10.0.0.12:6443", nil))
 	wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1", "env": "prod"}), 409, "2 records named c1")
 	h.nothingStored("c1")
@@ -354,7 +354,7 @@ func TestAdoptClusterServerTaken(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
 	h.putRow("other", "a1", ownerServer, store.ClusterReady)
-	h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod", "provider": "bare-metal"}))
+	h.argo.PutCluster(owned("c1", ownerServer, nil))
 	wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1", "env": "prod"}), 409, "other", ownerServer)
 	h.nothingStored("c1")
 }

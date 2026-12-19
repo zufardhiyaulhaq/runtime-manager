@@ -138,6 +138,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
+	catalog.WarnUnusedNamespacesAddon(ctx, st, log)
 
 	dbc, err := db.New(st.Pool(), cfg.Credentials.DBKey)
 	if err != nil {
