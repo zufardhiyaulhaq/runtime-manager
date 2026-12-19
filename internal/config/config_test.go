@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/nschart"
 )
 
 func writeFile(t *testing.T, body string) string {
@@ -635,6 +637,60 @@ func TestConfigClusterConcurrency(t *testing.T) {
 		_, err := Load(writeFile(t, "reconcile: {cluster_concurrency: "+v+"}\n"))
 		if err == nil || !strings.Contains(err.Error(), "reconcile.cluster_concurrency must be at least 1") {
 			t.Errorf("%s: err = %v", v, err)
+		}
+	}
+}
+
+func TestNamespacesChartDefault(t *testing.T) {
+	baseEnv(t)
+	c, err := Load(writeFile(t, "{}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.NamespaceChart(); got != nschart.Default() {
+		t.Errorf("NamespaceChart() = %+v, want %+v", got, nschart.Default())
+	}
+}
+
+func TestNamespacesChartOverride(t *testing.T) {
+	baseEnv(t)
+	c, err := Load(writeFile(t, "namespaces:\n  chart:\n    repo_url: https://charts.example.com\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := nschart.Chart{RepoURL: "https://charts.example.com", Chart: "system-namespaces", TargetRevision: "0.1.0"}
+	if got := c.NamespaceChart(); got != want {
+		t.Errorf("NamespaceChart() = %+v, want %+v", got, want)
+	}
+	c, err = Load(writeFile(t, "namespaces:\n  chart:\n    repo_url: http://charts.example.com/r\n    chart: ns\n    target_revision: 0.2.0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = nschart.Chart{RepoURL: "http://charts.example.com/r", Chart: "ns", TargetRevision: "0.2.0"}
+	if got := c.NamespaceChart(); got != want {
+		t.Errorf("NamespaceChart() = %+v, want %+v", got, want)
+	}
+}
+
+func TestNamespacesChartNoRepo(t *testing.T) {
+	baseEnv(t)
+	for _, body := range []string{
+		"namespaces:\n  chart:\n    chart: x\n",
+		"namespaces:\n  chart:\n    target_revision: 0.2.0\n",
+	} {
+		_, err := Load(writeFile(t, body))
+		if err == nil || !strings.Contains(err.Error(), "namespaces.chart.repo_url") {
+			t.Errorf("%q: err = %v, want one that names namespaces.chart.repo_url", body, err)
+		}
+	}
+}
+
+func TestNamespacesChartBadScheme(t *testing.T) {
+	baseEnv(t)
+	for _, u := range []string{"ftp://charts.example.com", "charts.example.com", "oci://charts.example.com", "https://"} {
+		_, err := Load(writeFile(t, "namespaces:\n  chart:\n    repo_url: "+u+"\n"))
+		if err == nil || !strings.Contains(err.Error(), "http or https") {
+			t.Errorf("%q: err = %v, want one that says http or https", u, err)
 		}
 	}
 }

@@ -148,6 +148,18 @@ See [Git catalog](../concepts/git-catalog.md) and [HTTP catalog](../concepts/htt
 | `catalog_sources[].token_env` | string | empty | Env var with a token. For `git`: sent as the basic-auth password, only for `https` URLs. For `http`: sent as `Authorization: Bearer <token>`. |
 | `catalog_sources[].interval` | duration | `5m` | How often the leader reads the source again. |
 
+## Namespaces
+
+The server keeps the namespaces of each cluster with one Application of the built-in chart `system-namespaces`. By default the chart comes from the public Helm repo of runtime-manager. Set `namespaces.chart` only for an install that cannot reach that repo. A wrong repo breaks the namespaces Application of every cluster.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `namespaces` | object | empty | Settings for the namespaces of each cluster. |
+| `namespaces.chart` | object | empty | Changes the built-in chart. Empty means the public chart. |
+| `namespaces.chart.repo_url` | string | `https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases` | The Helm repo of the chart: an `http` or `https` URL. Required when `namespaces.chart` is set. |
+| `namespaces.chart.chart` | string | `system-namespaces` | The chart name in that repo. |
+| `namespaces.chart.target_revision` | string | the chart version of this release | The chart version. |
+
 ## Environment variables
 
 | Variable | Meaning |

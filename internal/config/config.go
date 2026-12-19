@@ -15,6 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/nschart"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	catgit "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/catalog/git"
 	cathttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/catalog/http"
@@ -39,6 +40,34 @@ type Config struct {
 	Inventories      []Inventory      `yaml:"inventories"`
 	AccessProviders  []AccessProvider `yaml:"access_providers"`
 	CatalogSources   []CatalogSource  `yaml:"catalog_sources"`
+	// Namespaces changes the built-in chart of the namespaces Application.
+	// Leave it out to use the public chart.
+	Namespaces Namespaces `yaml:"namespaces"`
+}
+
+// Namespaces configures how the server keeps the namespaces of a cluster.
+type Namespaces struct {
+	Chart NamespacesChart `yaml:"chart"`
+}
+
+// NamespacesChart replaces the built-in system-namespaces chart, for an
+// install that cannot reach the public repo. When the block is set, repo_url
+// is required. Chart and target_revision default to the built-in values.
+type NamespacesChart struct {
+	RepoURL        string `yaml:"repo_url"`
+	Chart          string `yaml:"chart"`
+	TargetRevision string `yaml:"target_revision"`
+}
+
+// NamespaceChart returns the chart of the namespaces Application: the
+// built-in one when namespaces.chart.repo_url is empty, else the block from
+// the config with its defaults filled by Load.
+func (c Config) NamespaceChart() nschart.Chart {
+	n := c.Namespaces.Chart
+	if n.RepoURL == "" {
+		return nschart.Default()
+	}
+	return nschart.Chart{RepoURL: n.RepoURL, Chart: n.Chart, TargetRevision: n.TargetRevision}
 }
 
 // Reconcile tunes the reconciler.
@@ -293,6 +322,9 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 	if err := c.resolveCatalogSources(); err != nil {
+		return Config{}, err
+	}
+	if err := c.Namespaces.Chart.resolve(); err != nil {
 		return Config{}, err
 	}
 	if k := c.CredentialStores.K8sSecret; k != nil && len(k.Namespaces) == 0 {
@@ -584,6 +616,28 @@ func (c *Config) resolveCatalogSources() error {
 				return fmt.Errorf("config: catalog source %q: %w", v.Name, err)
 			}
 		}
+	}
+	return nil
+}
+
+// resolve checks the namespaces.chart block and fills its defaults. An empty
+// block means the built-in chart.
+func (n *NamespacesChart) resolve() error {
+	if *n == (NamespacesChart{}) {
+		return nil
+	}
+	if n.RepoURL == "" {
+		return errors.New("config: namespaces.chart.repo_url is required when namespaces.chart is set")
+	}
+	u, err := url.Parse(n.RepoURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("config: namespaces.chart.repo_url must be an http or https URL with a host")
+	}
+	if n.Chart == "" {
+		n.Chart = nschart.AddonName
+	}
+	if n.TargetRevision == "" {
+		n.TargetRevision = nschart.Version
 	}
 	return nil
 }
