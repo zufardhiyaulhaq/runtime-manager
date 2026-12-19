@@ -42,7 +42,7 @@ After a migration, `helm rollback` alone is not enough. The older version starts
 
 5. Check that the pods run the older image and are Ready.
 
-## Unreleased
+## 0.4.0
 
 No migration, so `helm rollback` to 0.3.0 works. The config needs no change, unless you used a private Helm repository for the namespaces chart.
 
