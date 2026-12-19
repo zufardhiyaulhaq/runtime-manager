@@ -105,7 +105,7 @@ export interface paths {
         };
         get: operations["listAddons"];
         put?: never;
-        /** @description Creates an addon owned by the API. The name system-namespaces is reserved for the built-in namespaces chart, and the call is 422. */
+        /** @description Creates an addon owned by the API. The name system-namespaces is reserved for the built-in namespaces chart: the API answers 422 for it. */
         post: operations["createAddon"];
         delete?: never;
         options?: never;
@@ -128,7 +128,7 @@ export interface paths {
         delete: operations["deleteAddon"];
         options?: never;
         head?: never;
-        /** @description Changes an addon owned by the API. The reserved name system-namespaces is 422 too: an old addon of this name can be deleted, but not changed. */
+        /** @description Changes an addon owned by the API. The API answers 422 for the reserved name system-namespaces. An old addon with this name can be deleted, but not changed. */
         patch: operations["updateAddon"];
         trace?: never;
     };

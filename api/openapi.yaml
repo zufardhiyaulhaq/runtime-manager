@@ -122,7 +122,7 @@ paths:
       tags: [catalog]
       description: >-
         Creates an addon owned by the API. The name system-namespaces is reserved for the built-in namespaces
-        chart, and the call is 422.
+        chart: the API answers 422 for it.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Addon'}}}}
       responses:
         "201": {$ref: '#/components/responses/Addon'}
@@ -139,8 +139,8 @@ paths:
       operationId: updateAddon
       tags: [catalog]
       description: >-
-        Changes an addon owned by the API. The reserved name system-namespaces is 422 too: an old addon of
-        this name can be deleted, but not changed.
+        Changes an addon owned by the API. The API answers 422 for the reserved name system-namespaces. An
+        old addon with this name can be deleted, but not changed.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
       responses:

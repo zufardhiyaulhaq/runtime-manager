@@ -46,7 +46,7 @@ After a migration, `helm rollback` alone is not enough. The older version starts
 
 No migration, so `helm rollback` to 0.3.0 works. The config needs no change, unless you used a private Helm repository for the namespaces chart.
 
-0.3.0 still needs the catalog addon `system-namespaces` for namespaces. If you may roll back, keep that addon until you are sure that you stay on this version. This version refuses a new addon with that name, so you cannot add it again before the rollback. If you deleted it already, add it again right after `helm rollback`. Until then, 0.3.0 cannot update the namespaces Application, and namespace calls answer `422`. The namespaces stay on the cluster.
+0.3.0 still needs the catalog addon `system-namespaces` for namespaces. If you may roll back, keep that addon until you are sure that you stay on this version. This version refuses a new addon with that name, so you cannot add it again before the rollback. If you deleted it already, add it again, with its default version, right after `helm rollback`. Until then, 0.3.0 cannot update the namespaces Application, and a namespace `PUT` answers `422`. A `GET` of a namespace and the list of namespaces still work. The namespaces stay on the cluster.
 
 New:
 
@@ -62,7 +62,7 @@ Changed:
 Steps:
 
 1. Before the upgrade: if the old addon `system-namespaces` reads the chart from a private Helm repository, set `config.namespaces.chart.repo_url` to that repository. The server does not copy it from the addon. Without it, the namespaces Application of every cluster moves to the public repository.
-2. After the upgrade, when you are sure that you do not roll back: delete the addon `system-namespaces` from the catalog, with the API, or remove its folder or entry from your git or HTTP catalog. You can delete it, but you cannot change it: a `PATCH` of it answers `422`.
+2. After the upgrade, when you are sure that you do not roll back: delete the addon `system-namespaces` with the API. With a git or HTTP catalog, remove its folder or entry first. The sync keeps the addon row and marks its versions `missing`, so the warning at start stays. When its versions show `missing`, delete the addon with the API. You can delete it, but you cannot change it: a `PATCH` of it answers `422`.
 
 ## 0.3.0
 

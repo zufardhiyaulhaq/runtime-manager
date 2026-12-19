@@ -13,7 +13,7 @@ DELETE /v1/clusters/<c>/namespaces/<ns>
 
 ## The chart
 
-runtime-manager has the chart `system-namespaces` built in. You add nothing to the catalog. By default ArgoCD reads the chart from the public Helm repository of runtime-manager, `https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases`.
+runtime-manager has the chart `system-namespaces` built in. You add nothing to the catalog. By default ArgoCD reads the chart from the public Helm repository of runtime-manager, `https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases`. That URL redirects to `zufardhiyaulhaq.com`, so a firewall must allow both hosts.
 
 If your ArgoCD cannot reach that URL, put the chart in a Helm repository that it can reach, and set `namespaces.chart` in the config. The chart is in this repository, in [charts/system-namespaces](../../charts/system-namespaces). These commands make the files of a Helm repository from a clone:
 

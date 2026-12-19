@@ -156,7 +156,7 @@ The server keeps the namespaces of each cluster with one Application of the buil
 |---|---|---|---|
 | `namespaces` | object | empty | Settings for the namespaces of each cluster. |
 | `namespaces.chart` | object | empty | Changes the built-in chart. Empty means the public chart. |
-| `namespaces.chart.repo_url` | string | `https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases` | The Helm repo of the chart: an `http` or `https` URL. Required when `namespaces.chart` is set. |
+| `namespaces.chart.repo_url` | string | `https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases` | The Helm repo of the chart: an `http` or `https` URL. No user, password, query or fragment. Required when `namespaces.chart` is set. |
 | `namespaces.chart.chart` | string | `system-namespaces` | The chart name in that repo. |
 | `namespaces.chart.target_revision` | string | the chart version of this release | The chart version. |
 

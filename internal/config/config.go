@@ -633,6 +633,12 @@ func (n *NamespacesChart) resolve() error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return errors.New("config: namespaces.chart.repo_url must be an http or https URL with a host")
 	}
+	if u.User != nil {
+		return errors.New("config: namespaces.chart.repo_url must not hold a user or password")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return errors.New("config: namespaces.chart.repo_url must not hold a query or a fragment")
+	}
 	if n.Chart == "" {
 		n.Chart = nschart.AddonName
 	}

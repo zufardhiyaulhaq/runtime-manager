@@ -200,6 +200,97 @@ describe('NamespacesTab', () => {
     expect(within(dialog).queryByText(/someone else changed/i)).not.toBeInTheDocument()
   })
 
+  it('keeps Save off while Reload reads, then saves with the new ETag', async () => {
+    const seen = mock([row('team-a', true, { team: 'a' })])
+    let puts = 0
+    onPut(seen, () =>
+      ++puts === 1
+        ? HttpResponse.json({ detail: 'stale' }, { status: 412 })
+        : HttpResponse.json({ cluster: 'c1', name: 'team-a' }),
+    )
+    show(true)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Edit team-a' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit team-a' })
+    await user.type(await within(dialog).findByLabelText('Label value 1'), 'x')
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(await within(dialog).findByText(/someone else changed/i)).toBeInTheDocument()
+
+    // The next GET waits until the test lets it answer, with a new ETag.
+    let answer = () => {}
+    const gate = new Promise<void>((resolve) => (answer = resolve))
+    server.use(
+      http.get('/v1/clusters/c1/namespaces/:ns', async () => {
+        seen.gets++
+        await gate
+        return HttpResponse.json(
+          { cluster: 'c1', ...row('team-a', true, { team: 'b' }) },
+          { headers: { ETag: '"5"' } },
+        )
+      }),
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(seen.gets).toBe(2))
+    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled()
+
+    answer()
+    await waitFor(() => expect(within(dialog).getByLabelText('Label value 1')).toHaveValue('b'))
+    const save = within(dialog).getByRole('button', { name: 'Save' })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(seen.sent.map((x) => x.ifMatch)).toEqual(['"4"', '"5"'])
+  })
+
+  it('keeps Stop managing off while Reload reads, then sends the new ETag', async () => {
+    const seen = mock([row('team-a')])
+    let deletes = 0
+    onDelete(seen, () =>
+      ++deletes === 1
+        ? HttpResponse.json({ detail: 'stale' }, { status: 412 })
+        : new HttpResponse(null, { status: 204 }),
+    )
+    show(true)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Stop managing team-a' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Stop managing team-a' })
+    const confirm = within(dialog).getByRole('button', { name: 'Stop managing' })
+    await waitFor(() => expect(confirm).toBeEnabled())
+    await user.click(confirm)
+    expect(await within(dialog).findByText(/someone else changed/i)).toBeInTheDocument()
+
+    let answer = () => {}
+    const gate = new Promise<void>((resolve) => (answer = resolve))
+    server.use(
+      http.get('/v1/clusters/c1/namespaces/:ns', async () => {
+        seen.gets++
+        await gate
+        return HttpResponse.json({ cluster: 'c1', ...row('team-a') }, { headers: { ETag: '"5"' } })
+      }),
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(seen.gets).toBe(2))
+    expect(within(dialog).getByRole('button', { name: 'Stop managing' })).toBeDisabled()
+
+    answer()
+    const again = within(dialog).getByRole('button', { name: 'Stop managing' })
+    await waitFor(() => expect(again).toBeEnabled())
+    await user.click(again)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(seen.sent.map((x) => x.ifMatch)).toEqual(['"4"', '"5"'])
+  })
+
+  it('ties the name hint to the name input', async () => {
+    mock([])
+    show(true)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Create namespace' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Create namespace' })
+    expect(within(dialog).getByLabelText('Name')).toHaveAccessibleDescription(
+      /lower-case letters, digits and -/,
+    )
+  })
+
   it('stops managing with If-Match and closes on 204', async () => {
     const seen = mock([row('team-a')])
     onDelete(seen, () => new HttpResponse(null, { status: 204 }))

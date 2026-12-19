@@ -95,6 +95,7 @@ export function NamespaceDialog({
   const reloadList = useReloadList(cluster)
   const q = useNamespace(cluster, nameOf, edit)
   const nameId = useId()
+  const hintId = useId()
 
   // form is null until the user types. Until then the dialog shows the
   // values that the server gave.
@@ -151,7 +152,11 @@ export function NamespaceDialog({
 
   const nameBad = !edit && name !== '' && (!NAME_PATTERN.test(name) || name.length > 63)
   const duplicate = hasDuplicate(shown.labels) || hasDuplicate(shown.annotations)
-  const ready = edit ? q.data !== undefined && etag !== undefined : name !== '' && !nameBad
+  // While Reload reads the row again, q.data still holds the old ETag. Wait
+  // for the new one, so a write never sends a stale ETag.
+  const ready = edit
+    ? q.data !== undefined && etag !== undefined && !q.isFetching
+    : name !== '' && !nameBad
 
   let title = 'Create namespace'
   let confirm = 'Create'
@@ -194,9 +199,13 @@ export function NamespaceDialog({
                 autoComplete="off"
                 className="font-mono"
                 aria-invalid={nameBad ? true : undefined}
+                aria-describedby={hintId}
                 onChange={(e) => change({ name: e.target.value })}
               />
-              <p className={cn('text-xs', nameBad ? 'text-destructive' : 'text-muted-foreground')}>
+              <p
+                id={hintId}
+                className={cn('text-xs', nameBad ? 'text-destructive' : 'text-muted-foreground')}
+              >
                 {NAME_HINT}
               </p>
             </div>
@@ -311,7 +320,7 @@ export function StopManagingDialog({
       }
       confirmLabel="Stop managing"
       destructive
-      pending={!etag || mutation.isPending}
+      pending={!etag || q.isFetching || mutation.isPending}
       onConfirm={() => mutation.mutate()}
     >
       {q.error && <Problem error={q.error} />}

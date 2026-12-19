@@ -694,3 +694,19 @@ func TestNamespacesChartBadScheme(t *testing.T) {
 		}
 	}
 }
+
+func TestNamespacesChartRepoURLParts(t *testing.T) {
+	baseEnv(t)
+	for _, tc := range []struct{ url, want string }{
+		{"https://u:p@charts.example.com", "user or password"},
+		{"https://u@charts.example.com", "user or password"},
+		{"https://charts.example.com?x=1", "query or a fragment"},
+		{"https://charts.example.com?", "query or a fragment"},
+		{"https://charts.example.com#top", "query or a fragment"},
+	} {
+		_, err := Load(writeFile(t, "namespaces:\n  chart:\n    repo_url: \""+tc.url+"\"\n"))
+		if err == nil || !strings.Contains(err.Error(), "namespaces.chart.repo_url") || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: err = %v, want one that names namespaces.chart.repo_url and says %q", tc.url, err, tc.want)
+		}
+	}
+}

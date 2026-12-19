@@ -104,7 +104,7 @@ config:
 - `config.listen` does not end in `:8080`, or `config.ops_listen` does not end in `:9090`.
 - `serviceAccount.create` is false, `serviceAccount.name` is empty, and `config.credential_stores.k8s_secret` reads this cluster.
 
-Your ArgoCD must reach `https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases` to make the namespaces that runtime-manager manages. If it has no internet access, put the `system-namespaces` chart in a Helm repository that it can reach, and set `config.namespaces.chart`. See [Namespaces](../concepts/namespaces.md#the-chart).
+Your ArgoCD must reach `https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases` to make the namespaces that runtime-manager manages. That URL redirects to `zufardhiyaulhaq.com`, so a firewall must allow both hosts. If it has no internet access, put the `system-namespaces` chart in a Helm repository that it can reach, and set `config.namespaces.chart`. See [Namespaces](../concepts/namespaces.md#the-chart).
 
 If you turn on `config.credential_stores.k8s_secret`, list only namespaces that hold kubeconfig Secrets, such as `runtime-manager-kubeconfigs`. Never list the release namespace `runtime-manager`: the pod would then read `runtime-manager-env`, with the database key and the admin token.
 
