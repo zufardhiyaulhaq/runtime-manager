@@ -9,14 +9,14 @@ import { EMPTY_KUBECONFIG, KubeconfigField, pickedContext } from '@/components/k
 import { PemField } from '@/components/pem-field'
 import { BOTH, TextField } from '@/components/text-field'
 import { fromBase64, toBase64 } from '@/lib/kubeconfig'
-import { MutationError, opHref, type Dialog } from './cluster-actions'
+import { MutationError, opHref, partlySaved, type Dialog } from './cluster-actions'
 
 // Both dialogs keep a login in their state only. The parent mounts them when
 // they open, so a close forgets it. Their mutations take no variables:
 // TanStack Query keeps those in its cache.
 
 type Cluster = components['schemas']['Cluster']
-type Props = Dialog & { cluster: Cluster; etag: string }
+type Props = Dialog & { cluster: Cluster; etag: string; onPartlySaved: () => Promise<void> }
 
 // The generated type of login material is an empty object.
 type Material = Record<string, never>
@@ -56,7 +56,7 @@ const certMaterial = (cert: string, key: string) =>
 
 // AddressDialog changes how ArgoCD reaches the cluster. The server builds the
 // login again for the new address, so some logins must be given again.
-export function AddressDialog({ cluster, etag, open, onOpenChange }: Props) {
+export function AddressDialog({ cluster, etag, open, onOpenChange, onPartlySaved }: Props) {
   const navigate = useNavigate()
   const name = cluster.name ?? ''
   const strategy = cluster.auth_strategy
@@ -120,6 +120,7 @@ export function AddressDialog({ cluster, etag, open, onOpenChange }: Props) {
       return data?.operation.id ?? ''
     },
     onSuccess: (id) => void navigate(opHref(id)),
+    onError: (e) => (partlySaved(e) ? onPartlySaved() : undefined),
   })
   const refused = mutation.error instanceof ApiError && mutation.error.status === 422
 
@@ -204,6 +205,7 @@ export function LoginDialog({
   etag,
   open,
   onOpenChange,
+  onPartlySaved,
   onChanged,
 }: Props & { onChanged: () => void }) {
   const navigate = useNavigate()
@@ -249,6 +251,7 @@ export function LoginDialog({
       onOpenChange(false)
       onChanged()
     },
+    onError: (e) => (partlySaved(e) ? onPartlySaved() : undefined),
   })
 
   return (

@@ -33,7 +33,7 @@ When the state of an instance is **Unknown**, its health shows as **Unknown** to
 Go to **Clusters** and press **Onboard cluster**. Paste the kubeconfig of the cluster or choose the file, give a name, and pick the ArgoCD instance. The server and the CA come from the kubeconfig.
 
 - When the file has many contexts, choose one. Only that context leaves the browser.
-- A kubeconfig that runs a command (`exec`) or points to files on your computer cannot be used. The form says why. See [what a kubeconfig may hold](access-providers.md#what-a-kubeconfig-may-hold).
+- A kubeconfig that runs a command (`exec`) or points to files on your computer cannot log in. The form says why. See [what a kubeconfig may hold](access-providers.md#what-a-kubeconfig-may-hold). When only its login is the problem, open **Advanced**, choose **Login: Token** and give a token. The form then takes only the server and the CA from the kubeconfig.
 - A server such as `127.0.0.1` gives a warning, because the pods of runtime-manager and ArgoCD cannot reach it. Change `server` in the text that you pasted.
 - When only ArgoCD needs another address, open **Advanced** and change **Server for ArgoCD**.
 - **Advanced** also has the login with a token, the CA, a proxy, the names of the ServiceAccount, and refs in place of pasted text.

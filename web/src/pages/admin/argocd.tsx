@@ -242,7 +242,9 @@ function EditDialog({ name, onClose }: { name: string; onClose: () => void }) {
   const url = edits.url ?? now?.url ?? ''
   const ns = edits.ns ?? now?.namespace ?? ''
   const draining = edits.draining ?? now?.status === 'draining'
-  const newUrl = now !== undefined && url.trim() !== now.url
+  // The server keeps the token when only a / at the end differs.
+  const bare = (u: string) => u.trim().replace(/\/+$/, '')
+  const newUrl = now !== undefined && bare(url) !== bare(now.url ?? '')
   const urlBad = url !== '' && !isHttpUrl(url)
   const patch = {
     ...(newUrl ? { url: url.trim() } : {}),

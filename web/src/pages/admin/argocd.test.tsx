@@ -384,6 +384,15 @@ describe('Edit and delete an ArgoCD instance', () => {
     ])
   })
 
+  it('does not count a / at the end as a new URL', async () => {
+    show(['admin'])
+    record()
+    const { user, dialog } = await open('Edit main')
+    await user.type(await dialog.findByLabelText('URL'), '/')
+    expect(dialog.queryByLabelText('ArgoCD token')).not.toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+
   it('shows why the namespace cannot change', async () => {
     show(['admin'])
     record([problem(409, '2 clusters use this instance')])

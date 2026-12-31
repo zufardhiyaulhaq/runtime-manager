@@ -1,4 +1,4 @@
-import { act, screen, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -131,6 +131,38 @@ describe('Sync now', () => {
     await t.user.click(await screen.findByRole('button', { name: 'Sync now git-main' }))
     await screen.findByText('Sync asked')
     await pass(61_000)
+    expect(screen.queryByText('Sync asked')).not.toBeInTheDocument()
+  })
+
+  it('reads fast until the last of 2 sources is done', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let reads = 0
+    const fresh = '2026-12-02T10:00:00Z'
+    show([inventory], [source], ['admin'])
+    server.use(
+      http.get('/v1/catalog-sources', () => {
+        reads++
+        // git-main is done at read 3, git-two at read 4.
+        return HttpResponse.json({
+          items: [
+            { ...source, last_attempt_at: reads > 2 ? fresh : source.last_attempt_at },
+            {
+              ...source,
+              name: 'git-two',
+              last_attempt_at: reads > 3 ? fresh : source.last_attempt_at,
+            },
+          ],
+        })
+      }),
+      http.post(/:sync$/, () => new HttpResponse(null, { status: 202 })),
+    )
+    const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) })
+    await user.click(await screen.findByRole('button', { name: 'Sync now git-main' }))
+    await user.click(screen.getByRole('button', { name: 'Sync now git-two' }))
+    await waitFor(() => expect(screen.getAllByText('Sync asked')).toHaveLength(2))
+    while (reads < 3) await pass(1_000)
+    await waitFor(() => expect(screen.getAllByText('Sync asked')).toHaveLength(1))
+    await pass(5_500)
     expect(screen.queryByText('Sync asked')).not.toBeInTheDocument()
   })
 

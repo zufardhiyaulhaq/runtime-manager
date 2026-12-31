@@ -88,6 +88,11 @@ export default function Cluster() {
   const onboarding = cluster.state === 'ONBOARDING'
   const notInstalled = cluster.auto_install_errors ?? []
   const labels = Object.entries(cluster.labels ?? {}).map(([k, v]) => `${k}=${v}`)
+  // Only for a change that this page made itself.
+  const pinAgain = async () => {
+    const { data } = await q.refetch()
+    if (data?.etag) setPinned(data.etag)
+  }
 
   return (
     <>
@@ -272,6 +277,7 @@ export default function Cluster() {
               etag={pinned}
               open
               onOpenChange={(o) => !o && setLogin(null)}
+              onPartlySaved={pinAgain}
               onRotated={() => setDone('Token rotated.')}
             />
           )}
@@ -281,6 +287,7 @@ export default function Cluster() {
               etag={pinned}
               open
               onOpenChange={(o) => !o && setLogin(null)}
+              onPartlySaved={pinAgain}
             />
           )}
           {login === 'login' && (
@@ -289,6 +296,7 @@ export default function Cluster() {
               etag={pinned}
               open
               onOpenChange={(o) => !o && setLogin(null)}
+              onPartlySaved={pinAgain}
               onChanged={() => setDone('Login changed.')}
             />
           )}

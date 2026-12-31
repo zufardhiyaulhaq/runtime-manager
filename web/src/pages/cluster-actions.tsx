@@ -19,6 +19,10 @@ export function MutationError({ error }: { error: unknown }) {
   return <Problem error={error} />
 }
 
+// partlySaved: after a 502 the server may have saved a part of the change. The
+// row then has a new version, so a second try must use that one.
+export const partlySaved = (error: unknown) => error instanceof ApiError && error.status === 502
+
 export const RELOAD = 'Reload the page to continue.'
 
 export const opHref = (id: string) => `/operations/${encodeURIComponent(id)}`
@@ -188,7 +192,8 @@ export function OffboardDialog({
       {madeAccount && (
         <p className="text-sm">
           If this cluster was onboarded with a pasted kubeconfig, runtime-manager cannot log in to
-          it any more. Then its ServiceAccount stays on the cluster and the token keeps working.{' '}
+          it any more. Then its ServiceAccount stays on the cluster and the token keeps working,
+          with cluster-admin, unless you chose another role.{' '}
           <a href={CLEANUP} target="_blank" rel="noreferrer" className="font-medium underline">
             How to remove them
           </a>
@@ -208,7 +213,13 @@ export function RotateDialog({
   open,
   onOpenChange,
   onRotated,
-}: Dialog & { cluster: string; etag: string; onRotated: () => void }) {
+  onPartlySaved,
+}: Dialog & {
+  cluster: string
+  etag: string
+  onRotated: () => void
+  onPartlySaved: () => Promise<void>
+}) {
   const navigate = useNavigate()
   const client = useQueryClient()
   const [kubeconfig, setKubeconfig] = useState(EMPTY_KUBECONFIG)
@@ -235,6 +246,7 @@ export function RotateDialog({
       onOpenChange(false)
       onRotated()
     },
+    onError: (e) => (partlySaved(e) ? onPartlySaved() : undefined),
   })
   return (
     <ConfirmDialog

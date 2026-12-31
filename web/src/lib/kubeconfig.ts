@@ -10,9 +10,14 @@ export type KubeContext = {
   caPem: string
   serverName: string
   proxyUrl: string
+  // Why the cluster cannot be used.
   errors: string[]
+  // Why the user cannot log in. They do not matter when only the server and
+  // the CA are used.
+  loginErrors: string[]
   warnings: string[]
-  // Base64 of a kubeconfig that holds only this context. Empty with errors.
+  // Base64 of a kubeconfig that holds only this context. Empty with an error
+  // of either kind.
   payload: string
 }
 
@@ -81,18 +86,24 @@ function readContext(file: Dict, entry: Dict): KubeContext {
   const cluster = isDict(clusterEntry?.cluster) ? clusterEntry.cluster : {}
   const user = isDict(userEntry?.user) ? userEntry.user : {}
   const server = str(cluster.server)
+  const caData = str(cluster['certificate-authority-data'])
+  const caPem = fromBase64(caData)
   const errors: string[] = []
+  const loginErrors: string[] = []
   const warnings: string[] = []
 
   if (!clusterEntry) errors.push('The cluster of this context is not in the kubeconfig.')
-  if (!userEntry) errors.push('The user of this context is not in the kubeconfig.')
+  if (!userEntry) loginErrors.push('The user of this context is not in the kubeconfig.')
   for (const [field, hint] of USER_FIELDS) {
-    if (user[field]) errors.push(`user.${field} is not allowed: ${hint}`)
+    if (user[field]) loginErrors.push(`user.${field} is not allowed: ${hint}`)
   }
   if (cluster[CA_FILE]) {
     errors.push(
       `cluster.${CA_FILE} is not allowed: put the content in cluster.certificate-authority-data`,
     )
+  }
+  if (caData !== '' && caPem === '') {
+    errors.push('cluster.certificate-authority-data is not base64.')
   }
   if (clusterEntry && !isHttps(server)) errors.push('cluster.server must start with https://.')
 
@@ -102,8 +113,10 @@ function readContext(file: Dict, entry: Dict): KubeContext {
         'ArgoCD and runtime-manager cannot reach this address from their pods. Change server in the kubeconfig.',
       )
     }
-    if (!cluster['certificate-authority-data']) {
-      warnings.push('It has no CA. ArgoCD then needs a certificate from a public CA.')
+    if (cluster['insecure-skip-tls-verify'] === true) {
+      warnings.push(
+        'It turns off the check of the certificate (insecure-skip-tls-verify). ArgoCD still checks it.',
+      )
     }
   }
 
@@ -111,13 +124,14 @@ function readContext(file: Dict, entry: Dict): KubeContext {
     name,
     server,
     user: str(ctx.user),
-    caPem: fromBase64(str(cluster['certificate-authority-data'])),
+    caPem,
     serverName: str(cluster['tls-server-name']),
     proxyUrl: str(cluster['proxy-url']),
     errors,
+    loginErrors,
     warnings,
     payload:
-      errors.length > 0
+      errors.length + loginErrors.length > 0
         ? ''
         : toBase64(
             // JSON is YAML too, so the server reads it as a kubeconfig.
@@ -138,8 +152,9 @@ function readContext(file: Dict, entry: Dict): KubeContext {
 export function readKubeconfig(text: string): Kubeconfig {
   let file: unknown
   try {
-    // parseDocument keeps its errors in a list and logs nothing.
-    const doc = parseDocument(text)
+    // parseDocument keeps its errors in a list. With this level it does not
+    // log warnings, which can hold text of the input.
+    const doc = parseDocument(text, { logLevel: 'error' })
     file = doc.errors.length === 0 ? doc.toJS() : undefined
   } catch {
     file = undefined

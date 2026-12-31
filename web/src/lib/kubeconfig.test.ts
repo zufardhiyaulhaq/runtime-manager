@@ -1,5 +1,5 @@
 import { parse } from 'yaml'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fromBase64, readKubeconfig, toBase64 } from './kubeconfig'
 
 const PEM = '-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----\n'
@@ -67,10 +67,10 @@ describe('readKubeconfig', () => {
     k.contexts.push({ name: 'two', context: { cluster: 'gone', user: 'u-one' } })
     k.contexts.push({ name: 'three', context: { cluster: 'c-one', user: 'gone' } })
     const out = readKubeconfig(JSON.stringify(k))
-    expect(out.contexts.map((c) => c.errors)).toEqual([
-      [],
-      ['The cluster of this context is not in the kubeconfig.'],
-      ['The user of this context is not in the kubeconfig.'],
+    expect(out.contexts.map((c) => [c.errors, c.loginErrors])).toEqual([
+      [[], []],
+      [['The cluster of this context is not in the kubeconfig.'], []],
+      [[], ['The user of this context is not in the kubeconfig.']],
     ])
     expect(out.contexts[1]!.payload).toBe('')
   })
@@ -88,7 +88,10 @@ describe('readKubeconfig', () => {
     ['client-key', '/k', 'user.client-key is not allowed: put the content in user.client-key-data'],
   ])('refuses user.%s', (field, value, message) => {
     const c = only(config({}, { [field]: value }))
-    expect(c.errors).toEqual([message])
+    expect(c.errors).toEqual([])
+    expect(c.loginErrors).toEqual([message])
+    expect(c.server).toBe('https://10.0.0.5:6443')
+    expect(c.caPem).toBe(PEM)
     expect(c.payload).toBe('')
   })
 
@@ -117,15 +120,20 @@ describe('readKubeconfig', () => {
   })
 
   it.each([
-    ['no CA', { 'certificate-authority-data': undefined }],
-    [
-      'insecure-skip-tls-verify',
-      { 'certificate-authority-data': undefined, 'insecure-skip-tls-verify': true },
-    ],
-  ])('warns about %s', (_n, cluster) => {
-    const c = only(config(cluster))
+    ['with a CA', {}],
+    ['without a CA', { 'certificate-authority-data': undefined }],
+  ])('warns about insecure-skip-tls-verify %s', (_n, cluster) => {
+    const c = only(config({ ...cluster, 'insecure-skip-tls-verify': true }))
     expect(c.errors).toEqual([])
-    expect(c.warnings[0]).toMatch(/certificate from a public CA/)
+    expect(c.warnings).toEqual([
+      'It turns off the check of the certificate (insecure-skip-tls-verify). ArgoCD still checks it.',
+    ])
+  })
+
+  it('refuses a CA that is not base64', () => {
+    const c = only(config({ 'certificate-authority-data': '-----BEGIN' }))
+    expect(c.errors).toEqual(['cluster.certificate-authority-data is not base64.'])
+    expect(c.payload).toBe('')
   })
 
   it('makes a payload with the chosen context only', () => {
@@ -159,5 +167,22 @@ describe('base64', () => {
   })
   it('gives an empty text for bad base64', () => {
     expect(fromBase64('***')).toBe('')
+  })
+})
+
+describe('the console', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('gets no text of the kubeconfig', () => {
+    const calls: unknown[][] = []
+    for (const m of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+      vi.spyOn(console, m).mockImplementation((...a: unknown[]) => void calls.push(a))
+    }
+    // The parser warns through this in Node, and through the console in a browser.
+    const { process } = globalThis as unknown as { process: { emitWarning: () => void } }
+    vi.spyOn(process, 'emitWarning').mockImplementation((...a: unknown[]) => void calls.push(a))
+    readKubeconfig('users:\n- name: a\n  user:\n    token: {{ MARK-TOKEN }}\n')
+    readKubeconfig('users: [MARK-TOKEN')
+    expect(calls).toEqual([])
   })
 })

@@ -487,6 +487,28 @@ describe('Onboard from a kubeconfig', () => {
     })
   })
 
+  it('takes the server and CA of a kubeconfig with exec for the Token login', async () => {
+    const t = await start()
+    await t.paste(kubeconfig().replace('"token":"MARK-TOKEN"', '"exec":{"command":"x"}'))
+    await t.user.type(t.dialog.getByLabelText('Name'), 'k')
+    expect(t.dialog.getByRole('alert')).toHaveTextContent('user.exec is not allowed')
+    expect(t.dialog.getByRole('button', { name: 'Onboard' })).toBeDisabled()
+    expect(t.dialog.getByText(/Login: Token/)).toBeInTheDocument()
+    await t.advanced()
+    await t.user.selectOptions(t.dialog.getByLabelText('Login'), 'provided-token')
+    expect(t.dialog.queryByRole('alert')).not.toBeInTheDocument()
+    await t.user.type(t.dialog.getByLabelText('Token'), 'PASTED')
+    await t.onboard()
+    await screen.findByText('detail page')
+    expect(t.bodies[0]).toEqual({
+      name: 'k',
+      inventory: 'builtin',
+      argocd_instance: 'main',
+      auth: { strategy: 'provided-token', material: { token: 'PASTED' } },
+      argocd_endpoint: { server: 'https://k.example.com:6443', ca_data: btoa('PEM-A') },
+    })
+  })
+
   it('refuses pasted text and a ref for the same thing', async () => {
     const t = await start()
     await t.paste(kubeconfig())

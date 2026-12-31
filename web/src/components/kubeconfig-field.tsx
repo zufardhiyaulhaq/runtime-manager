@@ -18,11 +18,15 @@ function pick(v: KubeconfigValue) {
   return { error, contexts, context }
 }
 
-// pickedContext is the context to send. It is null when there is no text, or
-// when the text or the context cannot be used.
-export function pickedContext(v: KubeconfigValue): KubeContext | null {
+const contextErrors = (c: KubeContext | null, loginUsed: boolean) =>
+  c ? [...c.errors, ...(loginUsed ? c.loginErrors : [])] : []
+
+// pickedContext is the context to use. It is null when there is no text, or
+// when the text or the context cannot be used. loginUsed is false when only the
+// server and the CA are read from it: its login can then be anything.
+export function pickedContext(v: KubeconfigValue, loginUsed = true): KubeContext | null {
   const { context } = pick(v)
-  return context && context.errors.length === 0 ? context : null
+  return context && contextErrors(context, loginUsed).length === 0 ? context : null
 }
 
 // KubeconfigField takes a pasted kubeconfig or a file, and shows what it
@@ -31,17 +35,28 @@ export function KubeconfigField({
   value,
   onChange,
   hint,
+  loginUsed = true,
   disabled,
 }: {
   value: KubeconfigValue
   onChange: (v: KubeconfigValue) => void
   hint?: ReactNode
+  // See pickedContext.
+  loginUsed?: boolean
   disabled?: boolean
 }) {
   const id = useId()
   const [fileError, setFileError] = useState('')
   const { error, contexts, context } = pick(value)
-  const errors = [fileError, error, ...(context?.errors ?? [])].filter((e) => e !== '')
+  const bad = contextErrors(context, loginUsed)
+  const errors = [fileError, error, ...bad].filter((e) => e !== '')
+  // A ServiceAccount login gets the CA from the cluster itself.
+  const warnings = [
+    ...(context?.warnings ?? []),
+    ...(!loginUsed && context?.caPem === ''
+      ? ['It has no CA. ArgoCD then needs a certificate from a public CA.']
+      : []),
+  ]
 
   function setText(text: string) {
     setFileError('')
@@ -101,20 +116,20 @@ export function KubeconfigField({
       <div id={`${id}-info`} className="flex flex-col gap-1.5">
         {hint && <p className="text-muted-foreground text-xs">{hint}</p>}
         {errors.length > 0 && (
-          <ul role="alert" className="text-destructive text-sm">
+          <div role="alert" className="text-destructive text-sm">
             {errors.map((e) => (
-              <li key={e}>{e}</li>
+              <p key={e}>{e}</p>
             ))}
-          </ul>
+          </div>
         )}
-        {context && context.errors.length === 0 && (
+        {context && bad.length === 0 && (
           <div role="status" className="text-sm">
             <p>
               Found: server <span className="font-mono">{context.server}</span>,{' '}
               {context.caPem ? 'CA included' : 'no CA'}, user{' '}
               <span className="font-mono">{context.user}</span>
             </p>
-            {context.warnings.map((w) => (
+            {warnings.map((w) => (
               <p key={w} className="text-amber-800 dark:text-amber-300">
                 {w}
               </p>
@@ -139,7 +154,9 @@ export function KubeconfigField({
               </option>
             ))}
           </NativeSelect>
-          <p className="text-muted-foreground text-xs">Only this context leaves your browser.</p>
+          {loginUsed && (
+            <p className="text-muted-foreground text-xs">Only this context leaves your browser.</p>
+          )}
         </div>
       )}
     </div>

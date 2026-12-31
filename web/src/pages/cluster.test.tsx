@@ -995,6 +995,7 @@ describe('What an offboard leaves on the cluster', () => {
     show(['admin'], { cluster: withLogin('serviceaccount-token') })
     const t = await openDialog('Offboard')
     expect(t.dialog.getByText(/its token keep working|token keeps working/)).toBeInTheDocument()
+    expect(t.dialog.getByText(/cluster-admin, unless you chose another role/)).toBeInTheDocument()
     expect(t.dialog.getByRole('link', { name: /remove them/ })).toHaveAttribute(
       'href',
       'https://github.com/zufardhiyaulhaq/runtime-manager/blob/main/docs/concepts/clusters.md#the-serviceaccount-on-the-cluster',
@@ -1008,5 +1009,63 @@ describe('What an offboard leaves on the cluster', () => {
     show(['admin'], { cluster: { ...withLogin(strategy), origin } })
     const t = await openDialog(button)
     expect(t.dialog.queryByRole('link', { name: /remove them/ })).not.toBeInTheDocument()
+  })
+})
+
+// A 502 can come after the server saved a part of the change. The row then has
+// a new version, and it was this call that made it.
+describe('A second try after a 502', () => {
+  it.each(['Rotate token', 'Change address'])('%s uses the new version', async (button) => {
+    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    let etag = '"7"'
+    let calls = 0
+    const sent = record(() => {
+      calls++
+      if (calls === 1) {
+        etag = '"8"'
+        return HttpResponse.json(
+          { title: 'x', status: 502, detail: 'old tokens were not deleted' },
+          { status: 502 },
+        )
+      }
+      return HttpResponse.json(
+        button === 'Rotate token' ? cluster : { cluster, operation: { id: 'op-2' } },
+      )
+    })
+    server.use(
+      http.get('/v1/clusters/c1', () =>
+        HttpResponse.json(withLogin('serviceaccount-token'), { headers: { ETag: etag } }),
+      ),
+    )
+    const t = await openDialog(button)
+    await t.paste('Kubeconfig', KUBECONFIG)
+    const confirm = button === 'Rotate token' ? 'Rotate' : button
+    await t.click(confirm)
+    expect(await t.dialog.findByText('old tokens were not deleted')).toBeInTheDocument()
+    expect(t.dialog.getByLabelText('Kubeconfig')).toHaveValue(KUBECONFIG)
+    await waitFor(() => expect(t.dialog.getByRole('button', { name: confirm })).toBeEnabled())
+    await t.click(confirm)
+    await screen.findByText(button === 'Rotate token' ? 'Token rotated.' : 'operation page')
+    expect(sent.map((s) => s.ifMatch)).toEqual(['"7"', '"8"'])
+  })
+
+  it('keeps the version after any other error', async () => {
+    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    let etag = '"7"'
+    const sent = record(() => {
+      etag = '"9"'
+      return HttpResponse.json({ title: 'x', status: 422, detail: 'refused' }, { status: 422 })
+    })
+    server.use(
+      http.get('/v1/clusters/c1', () =>
+        HttpResponse.json(withLogin('serviceaccount-token'), { headers: { ETag: etag } }),
+      ),
+    )
+    const t = await openDialog('Rotate token')
+    await t.click('Rotate')
+    await t.dialog.findByText('refused')
+    await t.click('Rotate')
+    await waitFor(() => expect(sent).toHaveLength(2))
+    expect(sent.map((s) => s.ifMatch)).toEqual(['"7"', '"7"'])
   })
 })

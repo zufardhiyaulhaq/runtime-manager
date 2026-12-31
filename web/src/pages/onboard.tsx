@@ -148,7 +148,10 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
   const chosen = inventory ?? names[0] ?? BUILTIN
   const nameBad = name !== '' && (name.length > 63 || !NAME_PATTERN.test(name))
 
-  const found = pickedContext(kubeconfig)
+  const usesSa = strategy === 'serviceaccount-token'
+  const found = pickedContext(kubeconfig, usesSa)
+  // Its server and CA are good, but its login is not.
+  const onlyLoginBad = !found && pickedContext(kubeconfig, false) !== null
   const endpoint: Endpoint = {
     server: edits.server ?? found?.server ?? '',
     // A CA ref takes the place of the CA of the kubeconfig.
@@ -156,7 +159,6 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
     serverName: edits.serverName ?? found?.serverName ?? '',
     proxyUrl: edits.proxyUrl ?? found?.proxyUrl ?? '',
   }
-  const usesSa = strategy === 'serviceaccount-token'
   const pasted = kubeconfig.text.trim() !== ''
   const bothKubeconfig = usesSa && pasted && !!text(refs.kubeconfig)
   const bothCa = chosen === BUILTIN && !!text(endpoint.ca) && !!text(refs.ca)
@@ -204,12 +206,18 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
       <KubeconfigField
         value={kubeconfig}
         onChange={setKubeconfig}
+        loginUsed={usesSa}
         hint={
           usesSa
             ? 'runtime-manager uses it for this request only and never stores it. The server and the CA come from it.'
             : 'Only the server and the CA are read from it. It is not sent.'
         }
       />
+      {onlyLoginBad && (
+        <p className="text-sm">
+          You can still use its server and CA with a token: open Advanced and choose Login: Token.
+        </p>
+      )}
       <Field
         label="Name"
         hint={

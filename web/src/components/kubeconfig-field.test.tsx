@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -25,7 +25,7 @@ const file = (current: string, ...names: string[]) =>
 
 let last: KubeconfigValue = EMPTY_KUBECONFIG
 
-function Harness() {
+function Harness({ loginUsed }: { loginUsed?: boolean }) {
   const [v, setV] = useState(EMPTY_KUBECONFIG)
   return (
     <KubeconfigField
@@ -35,13 +35,14 @@ function Harness() {
         setV(next)
       }}
       hint="A hint."
+      loginUsed={loginUsed}
     />
   )
 }
 
-async function paste(text: string) {
+async function paste(text: string, loginUsed?: boolean) {
   const u = userEvent.setup()
-  render(<Harness />)
+  render(<Harness loginUsed={loginUsed} />)
   await u.click(screen.getByLabelText('Kubeconfig'))
   await u.paste(text)
   return u
@@ -85,6 +86,42 @@ describe('KubeconfigField', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('This is not a kubeconfig.')
     expect(screen.getByLabelText('Kubeconfig')).toHaveAttribute('aria-invalid', 'true')
     expect(pickedContext(last)).toBeNull()
+  })
+
+  const noLogin = (ca?: string) =>
+    JSON.stringify({
+      contexts: [ctx('a')],
+      clusters: [
+        {
+          name: 'a',
+          cluster: { server: 'https://a.example.com', 'certificate-authority-data': ca },
+        },
+      ],
+      users: [{ name: 'a-admin', user: { exec: { command: 'x' } } }],
+    })
+
+  it('refuses a login that runs a command, but only when the login is used', async () => {
+    await paste(noLogin('YWJj'))
+    expect(screen.getByRole('alert')).toHaveTextContent('user.exec is not allowed')
+    expect(pickedContext(last)).toBeNull()
+  })
+
+  it('takes the server and the CA when the login is not used', async () => {
+    await paste(noLogin('YWJj'), false)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('https://a.example.com, CA included')
+    expect(pickedContext(last, false)).toMatchObject({ caPem: 'abc', payload: '' })
+  })
+
+  it('warns about a missing CA only when the login is not used', async () => {
+    const text = noLogin().replace('"exec":{"command":"x"}', '"token":"t"')
+    const u = await paste(text, false)
+    expect(screen.getByRole('status')).toHaveTextContent('needs a certificate from a public CA')
+    await u.clear(screen.getByLabelText('Kubeconfig'))
+    cleanup()
+    await paste(text)
+    expect(screen.getByRole('status')).toHaveTextContent('no CA')
+    expect(screen.getByRole('status')).not.toHaveTextContent('public CA')
   })
 
   it('reads a file', async () => {

@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { api } from '@/api/client'
 import { usePollInterval } from '@/api/polling'
 import type { components } from '@/api/schema'
@@ -157,7 +157,9 @@ function SyncButton({ source, onWait }: { source: Source; onWait: (on: boolean) 
 export default function Sources() {
   const { data: me } = useMe()
   const interval = usePollInterval()
-  const [syncing, setSyncing] = useState(false)
+  // How many sources wait for their sync.
+  const [syncing, setSyncing] = useState(0)
+  const onWait = useCallback((on: boolean) => setSyncing((n) => n + (on ? 1 : -1)), [])
   const fast = usePollInterval(SYNC_POLL_MS)
   const inventories = useQuery({
     queryKey: ['inventories'],
@@ -168,7 +170,7 @@ export default function Sources() {
   const sources = useQuery({
     queryKey: ['catalog-sources'],
     queryFn: async () => (await api.GET('/v1/catalog-sources')).data?.items ?? [],
-    refetchInterval: syncing ? fast : interval,
+    refetchInterval: syncing > 0 ? fast : interval,
     refetchIntervalInBackground: false,
   })
   return (
@@ -195,7 +197,7 @@ export default function Sources() {
                 {
                   id: 'actions',
                   header: 'Actions',
-                  cell: (s) => <SyncButton source={s} onWait={setSyncing} />,
+                  cell: (s) => <SyncButton source={s} onWait={onWait} />,
                 },
               ]
             : []
