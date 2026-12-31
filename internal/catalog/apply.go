@@ -60,7 +60,10 @@ func (e *ownedError) Error() string { return "owned by " + e.owner }
 // changed addons. An error that is not caused by one addon's rows (for
 // example the database is down) stops Apply and is returned; the addons
 // written before it are in the audit row too.
-func Apply(ctx context.Context, st *store.Store, source string, parsed map[string]AddonFiles, rev string, configured func(string) bool) (Result, error) {
+//
+// guard, when set, runs first in the transaction of each addon. Its error stops
+// Apply. A sync uses it to write nothing for a source that changed meanwhile.
+func Apply(ctx context.Context, st *store.Store, source string, parsed map[string]AddonFiles, rev string, configured func(string) bool, guard func(*store.Tx) error) (Result, error) {
 	res := Result{Errors: map[string]string{}, TakenOver: map[string]string{}}
 	names := make([]string, 0, len(parsed))
 	for n := range parsed {
@@ -81,6 +84,11 @@ func Apply(ctx context.Context, st *store.Store, source string, parsed map[strin
 	step := func(name string, fn func(tx *store.Tx) (bool, error)) error {
 		var changed bool
 		err := st.InTx(ctx, func(tx *store.Tx) (err error) {
+			if guard != nil {
+				if err := guard(tx); err != nil {
+					return err
+				}
+			}
 			changed, err = fn(tx)
 			return err
 		})

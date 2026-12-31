@@ -28,21 +28,29 @@ import (
 // configured any more is released (catalog.Released): the API may change
 // it, and the first write makes "api" its source in the same transaction.
 
-// configured reports whether the config has a catalog source of this name.
-func (s *Server) configured(name string) bool {
-	return s.d.Catalog != nil && s.d.Catalog.Has(name)
-}
-
-// writeOwned locks the addon in tx and refuses the write when a configured
-// catalog source owns it (*catalog.OwnedError). exclusive is true for a
-// write to the addon itself. It returns the addon as it was locked, also
-// with the error.
+// writeOwned locks the addon in tx and refuses the write when a catalog source
+// of the config or of the API owns it (*catalog.OwnedError). exclusive is true for
+// a write to the addon itself. It returns the addon as it was locked, also with
+// that error. When the sources cannot be read, nobody knows the owner, so the
+// write fails.
 func (s *Server) writeOwned(tx *store.Tx, addon string, exclusive bool) (store.Addon, error) {
 	a, err := tx.LockAddon(addon, exclusive)
 	if err != nil {
 		return a, err
 	}
-	return a, catalog.CheckOwner(a, s.configured)
+	known, err := s.knownSources(tx)
+	if err != nil {
+		return a, err
+	}
+	return a, catalog.CheckOwner(a, known)
+}
+
+// knownSources reads which catalog sources there are.
+func (s *Server) knownSources(tx *store.Tx) (func(string) bool, error) {
+	if s.d.Catalog == nil {
+		return func(string) bool { return false }, nil
+	}
+	return s.d.Catalog.Known(tx)
 }
 
 // claim makes the API the owner of a released addon, and of its overlays
@@ -50,7 +58,11 @@ func (s *Server) writeOwned(tx *store.Tx, addon string, exclusive bool) (store.A
 // the write: it gives the rows it changes a new rv, and the write's If-Match
 // must see the rv the client read.
 func (s *Server) claim(tx *store.Tx, a store.Addon) error {
-	if !catalog.Released(a, s.configured) {
+	known, err := s.knownSources(tx)
+	if err != nil {
+		return err
+	}
+	if !catalog.Released(a, known) {
 		return nil
 	}
 	return tx.SetAddonSource(a.Name, a.Source, "api")
