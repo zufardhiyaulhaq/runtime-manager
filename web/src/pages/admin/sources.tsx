@@ -20,14 +20,27 @@ type Source = components['schemas']['CatalogSourceStatus']
 type Status = Inventory | Source
 
 // The inventory and the catalog source answer with the same fields.
-function columns<T extends Status>(what: 'cluster' | 'addon'): Column<T>[] {
+function columns<T extends Status>(
+  what: 'cluster' | 'addon',
+  managed: Column<T>[] = [],
+): Column<T>[] {
   return [
     {
       id: 'name',
       header: 'Name',
-      cell: (s) => <span className="font-mono font-medium">{s.name}</span>,
+      // The URL is here and not in a column of its own, so the actions fit on
+      // the screen.
+      cell: (s) => (
+        <div className="flex max-w-56 min-w-32 flex-col gap-1 whitespace-normal">
+          <span className="font-mono font-medium break-words">{s.name}</span>
+          {'url' in s && (
+            <span className="text-muted-foreground font-mono text-xs break-all">{s.url}</span>
+          )}
+        </div>
+      ),
     },
     { id: 'type', header: 'Type', cell: (s) => s.type },
+    ...managed,
     {
       id: 'revision',
       header: 'Revision',
@@ -48,9 +61,13 @@ function columns<T extends Status>(what: 'cluster' | 'addon'): Column<T>[] {
       header: 'Error',
       cell: (s) =>
         'hidden' in s && s.hidden ? (
-          <span>Not used: the server config has a source with the same name.</span>
+          <span className="whitespace-normal">
+            Not used: the server config has a source with the same name.
+          </span>
         ) : s.error ? (
-          <span className="text-destructive">{s.error}</span>
+          <span className="text-destructive block max-w-72 min-w-32 break-words whitespace-normal">
+            {s.error}
+          </span>
         ) : (
           <span className="text-muted-foreground">{s.last_attempt_at ? 'OK' : 'Not read yet'}</span>
         ),
@@ -62,7 +79,7 @@ function columns<T extends Status>(what: 'cluster' | 'addon'): Column<T>[] {
         const rows = Object.entries(s.errors ?? {})
         if (rows.length === 0) return <span className="text-muted-foreground">none</span>
         return (
-          <ul className="flex flex-col gap-1">
+          <ul className="flex max-w-72 min-w-40 flex-col gap-1 break-words whitespace-normal">
             {rows.map(([k, v]) => (
               <li key={k} className="text-xs">
                 <span className="font-mono font-medium">{k}</span>{' '}
@@ -81,6 +98,7 @@ function Section<T extends Status>({
   what,
   query,
   emptyTitle,
+  managed = [],
   extra = [],
   rowKey = (s) => s.name,
   actions,
@@ -89,6 +107,7 @@ function Section<T extends Status>({
   what: 'cluster' | 'addon'
   query: { data?: T[]; error: unknown; refetch: () => unknown }
   emptyTitle: string
+  managed?: Column<T>[]
   extra?: Column<T>[]
   rowKey?: (s: T) => string
   actions?: ReactNode
@@ -107,7 +126,7 @@ function Section<T extends Status>({
         <Card className="py-0">
           <DataTable
             label={title}
-            columns={[...columns<T>(what), ...extra]}
+            columns={[...columns<T>(what, managed), ...extra]}
             rows={query.data}
             rowKey={rowKey}
             empty={<EmptyState title={emptyTitle} />}
@@ -118,12 +137,7 @@ function Section<T extends Status>({
   )
 }
 
-const PLACE: Column<Source>[] = [
-  {
-    id: 'url',
-    header: 'URL',
-    cell: (s) => <span className="font-mono text-xs break-all">{s.url}</span>,
-  },
+const MANAGED: Column<Source>[] = [
   {
     id: 'managed',
     header: 'Managed in',
@@ -220,6 +234,7 @@ export default function Sources() {
         what="addon"
         query={sources}
         emptyTitle="No catalog sources"
+        managed={MANAGED}
         // A source of the UI and one of the config can have the same name.
         rowKey={(s) => `${s.managed_in}/${s.name}`}
         actions={
@@ -232,7 +247,6 @@ export default function Sources() {
         extra={
           isAdmin
             ? [
-                ...PLACE,
                 {
                   id: 'actions',
                   header: 'Actions',
@@ -263,7 +277,7 @@ export default function Sources() {
                   ),
                 },
               ]
-            : PLACE
+            : []
         }
       />
       {adding && <SourceDialog onClose={() => setAdding(false)} />}
