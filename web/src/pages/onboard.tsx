@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { api } from '@/api/client'
 import type { components } from '@/api/schema'
@@ -14,6 +14,7 @@ import {
 import { EMPTY_KUBECONFIG, KubeconfigField, pickedContext } from '@/components/kubeconfig-field'
 import { NativeSelect } from '@/components/native-select'
 import { PemField } from '@/components/pem-field'
+import { BOTH, TextField } from '@/components/text-field'
 import { Problem } from '@/components/problem'
 import { Button } from '@/components/ui/button'
 import {
@@ -32,8 +33,6 @@ type Inventory = components['schemas']['InventoryStatus']
 
 const NAME_PATTERN = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/
 const BUILTIN = 'builtin'
-const BOTH = 'Use the pasted text or the ref, not both.'
-
 type Strategy = 'serviceaccount-token' | 'provided-token'
 
 const LOGINS: { value: Strategy; label: string }[] = [
@@ -118,40 +117,6 @@ function buildRequest(f: FormState): OnboardRequest {
     }
   }
   return req
-}
-
-function TextField({
-  label,
-  hint,
-  value,
-  onChange,
-  type,
-  mono,
-  placeholder,
-}: {
-  label: string
-  hint?: ReactNode
-  value: string
-  onChange: (v: string) => void
-  type?: 'password' | 'url'
-  mono?: boolean
-  placeholder?: string
-}) {
-  return (
-    <Field label={label} hint={hint}>
-      {(id) => (
-        <Input
-          id={id}
-          type={type}
-          value={value}
-          placeholder={placeholder}
-          onChange={(e) => onChange(e.target.value)}
-          autoComplete="off"
-          className={mono ? 'font-mono' : undefined}
-        />
-      )}
-    </Field>
-  )
 }
 
 function Form({ instances, onClose }: { instances: string[]; onClose: () => void }) {
