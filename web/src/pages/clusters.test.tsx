@@ -238,6 +238,7 @@ describe('Onboard dialog', () => {
     await user.type(within(dialog).getByLabelText('Name'), 'new-c')
     await user.selectOptions(within(dialog).getByLabelText('Inventory'), 'main')
     await user.selectOptions(within(dialog).getByLabelText('ArgoCD instance'), 'main')
+    await user.click(within(dialog).getByRole('button', { name: 'Advanced' }))
     await user.type(within(dialog).getByLabelText('Kubeconfig ref'), 'k8s-secret://ns/kube/config')
     await user.click(within(dialog).getByRole('button', { name: 'Onboard' }))
     expect(await screen.findByText('detail page')).toBeInTheDocument()
@@ -272,7 +273,8 @@ describe('Onboard dialog', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Add label' }))
     await user.type(within(dialog).getByLabelText('Label key 1'), 'tier')
     await user.type(within(dialog).getByLabelText('Label value 1'), 'one')
-    await user.type(within(dialog).getByLabelText('API server URL'), 'https://k.example.com')
+    await user.click(within(dialog).getByRole('button', { name: 'Advanced' }))
+    await user.type(within(dialog).getByLabelText('Server for ArgoCD'), 'https://k.example.com')
     await user.type(within(dialog).getByLabelText('Kubeconfig ref'), 'k8s-secret://ns/kube/config')
     await user.click(within(dialog).getByRole('button', { name: 'Onboard' }))
     await screen.findByText('detail page')
@@ -287,30 +289,6 @@ describe('Onboard dialog', () => {
       auth: { strategy: 'serviceaccount-token' },
       access: { kubeconfig_ref: 'k8s-secret://ns/kube/config' },
     })
-  })
-
-  it('offers only ref fields and the provided-token strategy', async () => {
-    show(['admin'])
-    const user = userEvent.setup()
-    const dialog = await openForm(user)
-    expect(within(dialog).queryByRole('textbox', { name: /kubeconfig$/i })).not.toBeInTheDocument()
-    expect(dialog.querySelector('textarea')).toBeNull()
-    expect(dialog.querySelector('input[type="password"]')).toBeNull()
-    expect(
-      within(dialog).getByText(
-        'Pasting a kubeconfig, token or key is only possible through the API. The UI takes credential refs only.',
-      ),
-    ).toBeInTheDocument()
-    const strategy = within(dialog).getByLabelText('Auth strategy')
-    expect(
-      within(strategy)
-        .getAllByRole('option')
-        .map((o) => o.textContent),
-    ).toEqual(['serviceaccount-token', 'provided-token'])
-    await user.selectOptions(strategy, 'provided-token')
-    expect(within(dialog).getByLabelText('Token ref')).toBeInTheDocument()
-    expect(within(dialog).queryByLabelText('Kubeconfig ref')).not.toBeInTheDocument()
-    expect(dialog.querySelector('textarea')).toBeNull()
   })
 
   it('sends token_ref for provided-token', async () => {
@@ -330,7 +308,8 @@ describe('Onboard dialog', () => {
     await user.type(within(dialog).getByLabelText('Name'), 'p')
     await user.selectOptions(within(dialog).getByLabelText('Inventory'), 'main')
     await user.selectOptions(within(dialog).getByLabelText('ArgoCD instance'), 'main')
-    await user.selectOptions(within(dialog).getByLabelText('Auth strategy'), 'provided-token')
+    await user.click(within(dialog).getByRole('button', { name: 'Advanced' }))
+    await user.selectOptions(within(dialog).getByLabelText('Login'), 'provided-token')
     await user.type(within(dialog).getByLabelText('Token ref'), 'k8s-secret://ns/t/token')
     await user.click(within(dialog).getByRole('button', { name: 'Onboard' }))
     await screen.findByText('detail page')
@@ -363,9 +342,260 @@ describe('Onboard dialog', () => {
     ).not.toBeInTheDocument()
     await user.selectOptions(within(dialog).getByLabelText('Inventory'), 'main')
     await user.selectOptions(within(dialog).getByLabelText('ArgoCD instance'), 'main')
+    await user.click(within(dialog).getByRole('button', { name: 'Advanced' }))
     await user.type(within(dialog).getByLabelText('Kubeconfig ref'), 'k8s-secret://a/b/c')
     await user.click(within(dialog).getByRole('button', { name: 'Onboard' }))
     expect(await within(dialog).findByText('inventory does not know c')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByText('detail page')).not.toBeInTheDocument())
   })
+})
+
+// kubeconfig has 2 contexts, so a test can see that only one is sent.
+function kubeconfig(cluster: Record<string, unknown> = {}, server = 'https://k.example.com:6443') {
+  return JSON.stringify({
+    'current-context': 'a',
+    contexts: [
+      { name: 'a', context: { cluster: 'a', user: 'admin' } },
+      { name: 'b', context: { cluster: 'b', user: 'other' } },
+    ],
+    clusters: [
+      {
+        name: 'a',
+        cluster: { server, 'certificate-authority-data': btoa('PEM-A'), ...cluster },
+      },
+      { name: 'b', cluster: { server: 'https://b.example.com' } },
+    ],
+    users: [
+      { name: 'admin', user: { token: 'MARK-TOKEN' } },
+      { name: 'other', user: { token: 'OTHER-TOKEN' } },
+    ],
+  })
+}
+
+type Body = Record<string, unknown> & { access?: { kubeconfig?: string } }
+
+describe('Onboard from a kubeconfig', () => {
+  // start opens the form with no inventory configured, and keeps each body.
+  async function start(answers: (() => Response)[] = []) {
+    const { client } = show(['admin'], { inventories: [] })
+    const bodies: Body[] = []
+    server.use(
+      http.post('/v1/clusters', async ({ request }) => {
+        bodies.push((await request.json()) as Body)
+        const answer = answers[bodies.length - 1]
+        return answer
+          ? answer()
+          : HttpResponse.json({ name: 'k', state: 'READY', auto_installs: [] }, { status: 201 })
+      }),
+    )
+    const user = userEvent.setup()
+    const dialog = within(await openForm(user))
+    const paste = async (text: string) => {
+      await user.clear(dialog.getByLabelText('Kubeconfig'))
+      await user.click(dialog.getByLabelText('Kubeconfig'))
+      await user.paste(text)
+    }
+    const onboard = () => user.click(dialog.getByRole('button', { name: 'Onboard' }))
+    const advanced = () => user.click(dialog.getByRole('button', { name: 'Advanced' }))
+    return { user, dialog, bodies, client, paste, onboard, advanced }
+  }
+
+  it('needs only the kubeconfig and a name', async () => {
+    const t = await start()
+    expect(t.dialog.queryByLabelText('Inventory')).not.toBeInTheDocument()
+    expect(t.dialog.queryByLabelText('Kubeconfig ref')).not.toBeInTheDocument()
+    await t.paste(kubeconfig())
+    await t.user.type(t.dialog.getByLabelText('Name'), 'k')
+    await t.onboard()
+    await screen.findByText('detail page')
+    const sent = atob(t.bodies[0]!.access!.kubeconfig!)
+    expect(sent).toContain('MARK-TOKEN')
+    expect(sent).not.toContain('OTHER-TOKEN')
+    expect(t.bodies[0]).toEqual({
+      name: 'k',
+      inventory: 'builtin',
+      argocd_instance: 'main',
+      auth: { strategy: 'serviceaccount-token' },
+      access: { kubeconfig: t.bodies[0]!.access!.kubeconfig },
+      argocd_endpoint: { server: 'https://k.example.com:6443', ca_data: btoa('PEM-A') },
+    })
+  })
+
+  it('takes the server name and the proxy from the kubeconfig', async () => {
+    const t = await start()
+    await t.paste(kubeconfig({ 'tls-server-name': 'k8s.local', 'proxy-url': 'http://p:3128' }))
+    await t.user.type(t.dialog.getByLabelText('Name'), 'k')
+    await t.onboard()
+    await screen.findByText('detail page')
+    expect(t.bodies[0]!.argocd_endpoint).toEqual({
+      server: 'https://k.example.com:6443',
+      ca_data: btoa('PEM-A'),
+      server_name: 'k8s.local',
+      proxy_url: 'http://p:3128',
+    })
+  })
+
+  it('keeps a server that the user edited after another paste', async () => {
+    const t = await start()
+    await t.paste(kubeconfig())
+    await t.user.type(t.dialog.getByLabelText('Name'), 'k')
+    await t.advanced()
+    const box = t.dialog.getByLabelText('Server for ArgoCD')
+    expect(box).toHaveValue('https://k.example.com:6443')
+    await t.user.clear(box)
+    await t.user.type(box, 'https://inside.example.com')
+    await t.paste(kubeconfig({ 'certificate-authority-data': btoa('PEM-NEW') }, 'https://new:6443'))
+    await t.onboard()
+    await screen.findByText('detail page')
+    expect(t.bodies[0]!.argocd_endpoint).toEqual({
+      server: 'https://inside.example.com',
+      ca_data: btoa('PEM-NEW'),
+    })
+  })
+
+  it('uses a CA ref in place of the CA of the kubeconfig', async () => {
+    const t = await start()
+    await t.paste(kubeconfig())
+    await t.user.type(t.dialog.getByLabelText('Name'), 'k')
+    await t.advanced()
+    await t.user.type(t.dialog.getByLabelText('CA ref'), 'k8s-secret://ns/ca/ca.crt')
+    await t.onboard()
+    await screen.findByText('detail page')
+    expect(t.bodies[0]!.argocd_endpoint).toEqual({
+      server: 'https://k.example.com:6443',
+      ca_ref: 'k8s-secret://ns/ca/ca.crt',
+    })
+  })
+
+  it('sends a pasted token, and does not send the kubeconfig with it', async () => {
+    const t = await start()
+    await t.paste(kubeconfig())
+    await t.user.type(t.dialog.getByLabelText('Name'), 'k')
+    await t.advanced()
+    await t.user.selectOptions(t.dialog.getByLabelText('Login'), 'provided-token')
+    const token = t.dialog.getByLabelText('Token')
+    expect(token).toHaveAttribute('type', 'password')
+    await t.user.type(token, 'PASTED')
+    await t.onboard()
+    await screen.findByText('detail page')
+    expect(t.bodies[0]).toEqual({
+      name: 'k',
+      inventory: 'builtin',
+      argocd_instance: 'main',
+      auth: { strategy: 'provided-token', material: { token: 'PASTED' } },
+      argocd_endpoint: { server: 'https://k.example.com:6443', ca_data: btoa('PEM-A') },
+    })
+  })
+
+  it('refuses pasted text and a ref for the same thing', async () => {
+    const t = await start()
+    await t.paste(kubeconfig())
+    await t.advanced()
+    const both = 'Use the pasted text or the ref, not both.'
+    await t.user.type(t.dialog.getByLabelText('Kubeconfig ref'), 'k8s-secret://a/b/c')
+    expect(t.dialog.getByText(both)).toBeInTheDocument()
+    expect(t.dialog.getByRole('button', { name: 'Onboard' })).toBeDisabled()
+    await t.user.clear(t.dialog.getByLabelText('Kubeconfig ref'))
+    expect(t.dialog.queryByText(both)).not.toBeInTheDocument()
+
+    await t.user.type(t.dialog.getByLabelText('CA certificate (PEM)'), 'X')
+    await t.user.type(t.dialog.getByLabelText('CA ref'), 'k8s-secret://a/b/c')
+    expect(t.dialog.getByText(both)).toBeInTheDocument()
+    await t.user.clear(t.dialog.getByLabelText('CA ref'))
+
+    await t.user.selectOptions(t.dialog.getByLabelText('Login'), 'provided-token')
+    await t.user.type(t.dialog.getByLabelText('Token'), 'x')
+    await t.user.type(t.dialog.getByLabelText('Token ref'), 'k8s-secret://a/b/c')
+    expect(t.dialog.getByText(both)).toBeInTheDocument()
+    expect(t.dialog.getByRole('button', { name: 'Onboard' })).toBeDisabled()
+  })
+
+  it('does not send a kubeconfig that it cannot use', async () => {
+    const t = await start()
+    await t.paste(kubeconfig({}, 'http://k.example.com'))
+    expect(t.dialog.getByRole('alert')).toHaveTextContent('must start with https://')
+    expect(t.dialog.getByRole('button', { name: 'Onboard' })).toBeDisabled()
+  })
+
+  it('keeps the text after an error, so a second try works', async () => {
+    const refused = () =>
+      HttpResponse.json(
+        { title: 'x', status: 502, detail: 'cluster login: no route' },
+        { status: 502 },
+      )
+    const t = await start([refused])
+    await t.paste(kubeconfig())
+    await t.user.type(t.dialog.getByLabelText('Name'), 'k')
+    await t.onboard()
+    expect(await t.dialog.findByText('cluster login: no route')).toBeInTheDocument()
+    await t.onboard()
+    await screen.findByText('detail page')
+    expect(t.bodies[1]).toEqual(t.bodies[0])
+  })
+
+  it('leaves the login in no cache, storage or URL', async () => {
+    const refused = () =>
+      HttpResponse.json({ title: 'x', status: 422, detail: 'refused' }, { status: 422 })
+    const t = await start([refused])
+    const traces = () =>
+      JSON.stringify([
+        t.client
+          .getMutationCache()
+          .getAll()
+          .map((m) => m.state),
+        t.client
+          .getQueryCache()
+          .getAll()
+          .map((q) => [q.queryKey, q.state]),
+        { ...sessionStorage },
+        { ...localStorage },
+        window.location.href,
+      ])
+    const clean = () => {
+      expect(traces()).not.toContain('MARK-TOKEN')
+      expect(traces()).not.toContain(t.bodies[0]!.access!.kubeconfig)
+    }
+    await t.paste(kubeconfig())
+    await t.user.type(t.dialog.getByLabelText('Name'), 'k')
+    await t.onboard()
+    await t.dialog.findByText('refused')
+    clean()
+    await t.onboard()
+    await screen.findByText('detail page')
+    clean()
+  })
+
+  it('forgets the text when the dialog closes', async () => {
+    const t = await start()
+    await t.paste(kubeconfig())
+    await t.user.click(t.dialog.getByRole('button', { name: 'Cancel' }))
+    const again = within(await openForm(t.user))
+    expect(again.getByLabelText('Kubeconfig')).toHaveValue('')
+  })
+})
+
+it('onboards from an inventory with a pasted kubeconfig and no endpoint', async () => {
+  show(['admin'])
+  let body: Body | undefined
+  server.use(
+    http.post('/v1/clusters', async ({ request }) => {
+      body = (await request.json()) as Body
+      return HttpResponse.json({ name: 'k', state: 'READY', auto_installs: [] }, { status: 201 })
+    }),
+  )
+  const user = userEvent.setup()
+  const dialog = within(await openForm(user))
+  await user.click(dialog.getByLabelText('Kubeconfig'))
+  await user.paste(kubeconfig())
+  await user.type(dialog.getByLabelText('Name'), 'k')
+  await user.click(dialog.getByRole('button', { name: 'Onboard' }))
+  await screen.findByText('detail page')
+  expect(Object.keys(body!).sort()).toEqual([
+    'access',
+    'argocd_instance',
+    'auth',
+    'inventory',
+    'name',
+  ])
+  expect(atob(body!.access!.kubeconfig!)).toContain('MARK-TOKEN')
 })

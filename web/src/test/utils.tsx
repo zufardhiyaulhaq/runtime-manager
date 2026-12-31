@@ -16,12 +16,14 @@ export function useUser(roles: Role[], subject = 'user:a@example.com') {
   )
 }
 
-// renderWithProviders renders in a fresh query cache and a memory router.
+// renderWithProviders renders in a fresh query cache and a memory router. It
+// returns the client too, so a test can look into the caches.
 export function renderWithProviders(ui: ReactElement, route = '/') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[route]}>{ui}</MemoryRouter>
     </QueryClientProvider>,
   )
+  return { ...view, client }
 }
