@@ -1,12 +1,15 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 )
 
 var validVersion = map[string]any{
@@ -359,5 +362,48 @@ func TestDeleteRetiredGitAddon(t *testing.T) {
 		if r := h.do("GET", p, nil); r.Code != 404 {
 			t.Errorf("GET %s: %d, want deleted", p, r.Code)
 		}
+	}
+}
+
+// An addon of a source that an admin added through the API is owned by it, like
+// one of a source in the config. After the source is gone, the API may change it.
+func TestUISourceOwnsItsAddons(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	var src store.CatalogSource
+	if err := h.store.InTx(ctx, func(tx *store.Tx) (err error) {
+		if src, err = tx.CreateCatalogSource(store.CatalogSource{Name: "ui", Type: "http", URL: "https://c.example.com", IntervalSeconds: 300}); err != nil {
+			return err
+		}
+		_, err = tx.CreateAddon(store.Addon{Name: "web", TargetNamespace: "web", Source: "ui"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	patch := func() resp {
+		g := h.do("GET", "/v1/addons/web", nil)
+		return h.do("PATCH", "/v1/addons/web", map[string]any{"category": "x"}, "If-Match", etag(g))
+	}
+	if r := patch(); r.Code != 409 || !strings.Contains(r.Body.String(), "owned by catalog source ui") {
+		t.Errorf("write to an addon of a UI source = %d %s", r.Code, r.Body)
+	}
+	// Nobody knows the owner when the sources cannot be read: the write fails, and
+	// the addon keeps its owner.
+	storetest.Exec(t, h.store, `ALTER TABLE catalog_sources RENAME TO away`)
+	if r := patch(); r.Code != 500 {
+		t.Errorf("write while the sources cannot be read = %d %s, want 500", r.Code, r.Body)
+	}
+	if r := h.as("", "POST", "/v1/catalog-sources/ui:sync", nil); r.Code != 500 {
+		t.Errorf("sync while the sources cannot be read = %d, want 500", r.Code)
+	}
+	if a, err := h.store.GetAddon(ctx, "web"); err != nil || a.Source != "ui" {
+		t.Errorf("web = %+v, %v", a, err)
+	}
+	storetest.Exec(t, h.store, `ALTER TABLE away RENAME TO catalog_sources`)
+	if err := h.store.InTx(ctx, func(tx *store.Tx) error { return tx.DeleteCatalogSource("ui", src.RV) }); err != nil {
+		t.Fatal(err)
+	}
+	if r := patch(); r.Code != 200 || r.json(t)["source"] != "api" {
+		t.Errorf("write after the source is gone = %d %s, want 200 and source api", r.Code, r.Body)
 	}
 }

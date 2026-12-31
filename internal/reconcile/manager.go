@@ -7,7 +7,6 @@ package reconcile
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
@@ -57,14 +55,16 @@ type Deps struct {
 	// on the leader: once at the start, then every interval of its own.
 	Inventory          InventoryResyncer
 	InventoryIntervals map[string]time.Duration
-	// Catalog, when set, syncs each catalog source of CatalogIntervals on
-	// the leader: once at the start, then on its interval and on each
+	// Catalog, when set, syncs each catalog source of its Loops on the
+	// leader: once at the start, then on its interval and on each
 	// 'catalog-sync:<name>' notification. One source syncs at most once
 	// per CatalogMinGap (0 means 10 s); triggers in between merge into one
-	// sync at the end of the gap.
+	// sync at the end of the gap. The leader reads the Loops again on each
+	// 'catalog-sources' notification and every CatalogListEvery (0 means 1
+	// minute), in case a notification was lost.
 	Catalog          CatalogSyncer
-	CatalogIntervals map[string]time.Duration
 	CatalogMinGap    time.Duration
+	CatalogListEvery time.Duration
 	// Sessions, when set, is the store of login sessions. The leader counts
 	// the live ones (seen within SessionIdle) into the sessions_active
 	// gauge every SessionsCountInterval (0 means 1 minute), and deletes the
@@ -82,14 +82,6 @@ type Deps struct {
 type SessionStore interface {
 	CountActiveSessions(ctx context.Context, idle time.Duration) (int64, error)
 	PurgeLogin(ctx context.Context, idle time.Duration) (sessions, logins int64, err error)
-}
-
-// CatalogSyncer syncs one catalog source. full is true for the first sync of
-// the source in a leader term: the source is read in full, not only the
-// changes since the last revision, so a change of its config or of the
-// parse rules is applied at once.
-type CatalogSyncer interface {
-	Sync(ctx context.Context, name string, full bool) error
 }
 
 // InventoryResyncer re-reads one inventory and applies what changed.
@@ -177,6 +169,9 @@ func New(d Deps) *Manager {
 	if d.CatalogMinGap <= 0 {
 		d.CatalogMinGap = 10 * time.Second
 	}
+	if d.CatalogListEvery <= 0 {
+		d.CatalogListEvery = time.Minute
+	}
 	if d.Sessions != nil && d.SessionIdle <= 0 {
 		d.SessionIdle = 2 * time.Hour
 	}
@@ -259,14 +254,7 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }()
 
-	// One trigger per catalog source. The map is built before the reader
-	// starts and is only read after that.
-	catalogTriggers := map[string]chan struct{}{}
-	if m.d.Catalog != nil {
-		for name := range m.d.CatalogIntervals {
-			catalogTriggers[name] = make(chan struct{}, 1)
-		}
-	}
+	loops := newCatalogLoops(m)
 
 	notes := make(chan string, 64)
 	lost := make(chan error, 1)
@@ -281,16 +269,8 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 				}
 				return
 			}
-			if name, ok := strings.CutPrefix(n.Payload, catalog.SyncPayloadPrefix); ok {
-				// A catalog trigger goes to its source, never to the
-				// workers. An unknown source is ignored.
-				if t, ok := catalogTriggers[name]; ok {
-					select {
-					case t <- struct{}{}:
-					default: // a trigger is already waiting
-					}
-				}
-				continue
+			if loops.notified(n.Payload) {
+				continue // it is not for the workers
 			}
 			select {
 			case notes <- n.Payload:
@@ -323,9 +303,9 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); m.purgeLogin(lctx) }()
 	}
-	for name, trigger := range catalogTriggers {
+	if m.d.Catalog != nil {
 		wg.Add(1)
-		go func() { defer wg.Done(); m.syncCatalog(lctx, name, m.d.CatalogIntervals[name], trigger) }()
+		go func() { defer wg.Done(); loops.run(lctx) }()
 	}
 
 	workers := map[string]*worker{}
@@ -527,57 +507,6 @@ func (m *Manager) purgeLogin(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-		}
-	}
-}
-
-// syncCatalog syncs one catalog source at the start (a full read, see
-// CatalogSyncer), then on each tick of its interval and on each trigger,
-// until ctx ends. Syncs of one source start
-// at least CatalogMinGap apart: the triggers and ticks that come within the
-// gap merge into one sync at its end. A failed sync is in the source's sync
-// status; the next trigger or tick tries again.
-func (m *Manager) syncCatalog(ctx context.Context, name string, every time.Duration, trigger <-chan struct{}) {
-	if every <= 0 {
-		every = 5 * time.Minute
-	}
-	tick := time.NewTicker(every)
-	defer tick.Stop()
-	var last time.Time // when the last sync started
-	pending := true    // the first sync runs at the start
-	var wait *time.Timer
-	defer func() {
-		if wait != nil {
-			wait.Stop()
-		}
-	}()
-	for {
-		if pending && wait == nil {
-			d := m.d.CatalogMinGap - time.Since(last)
-			if last.IsZero() || d <= 0 {
-				full := last.IsZero() // the first sync of this leader term
-				pending = false
-				last = time.Now()
-				if err := m.d.Catalog.Sync(ctx, name, full); err != nil && ctx.Err() == nil {
-					m.d.Logger.Warn("reconciler: catalog sync failed", "source", name, "err", err)
-				}
-				continue
-			}
-			wait = time.NewTimer(d)
-		}
-		var waitC <-chan time.Time
-		if wait != nil {
-			waitC = wait.C
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-trigger:
-			pending = true
-		case <-tick.C:
-			pending = true
-		case <-waitC:
-			wait = nil
 		}
 	}
 }

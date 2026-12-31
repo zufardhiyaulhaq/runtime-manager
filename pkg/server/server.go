@@ -126,9 +126,10 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		invTypes[c.Name], invIntervals[c.Name] = c.Type, c.Interval
 	}
 	catTypes := map[string]string{}
-	catIntervals := map[string]time.Duration{}
+	catInfos := map[string]catalog.Info{}
 	for _, c := range cfg.CatalogSources {
-		catTypes[c.Name], catIntervals[c.Name] = c.Type, c.Interval
+		catTypes[c.Name] = c.Type
+		catInfos[c.Name] = catalog.Info{URL: c.URL, Branch: c.Branch, Path: c.Path, Interval: c.Interval, HasToken: c.Token != ""}
 	}
 	st, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -199,7 +200,8 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		}}
 	clusterLogin := clusterlogin.Deps{Strategies: strategies, Access: access, Creds: creds}
 	invs := &inventory.Service{Store: st, Inventories: inventories, Types: invTypes}
-	cats := &catalog.Syncer{Store: st, Sources: catalogs, Types: catTypes}
+	cats := &catalog.Syncer{Store: st, Sources: catalogs, Types: catTypes, Infos: catInfos, Creds: creds, Log: log}
+	cats.WarnHidden(ctx)
 	ob := &onboard.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Instances: inst, Inventory: invs, Log: log}
 	cops := &clusterops.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Log: log, OperationTimeout: cfg.Reconcile.OperationTimeout}
 	nss := &namespaces.Service{Store: st}
@@ -258,7 +260,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		Events:         &events.Deliverer{Store: st, Sinks: sinks, Filters: filters, Metrics: m, Logger: log},
 		EventsInterval: cfg.Events.Interval,
 		Inventory:      invs, InventoryIntervals: invIntervals,
-		Catalog: cats, CatalogIntervals: catIntervals}
+		Catalog: cats}
 	if lp != nil {
 		// The leader counts and purges the sessions only when login is on.
 		rdeps.Sessions, rdeps.SessionIdle = st, lp.flow.Idle

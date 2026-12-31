@@ -26,12 +26,14 @@ umask 077
 mkdir -p "$WORK"
 export KUBECONFIG="$WORK/kubeconfig"
 KIND=(go run "sigs.k8s.io/kind@$KIND_VERSION")
+# Local ports, all below 32768: Linux gives out the ports from there up to
+# any program, so one of them can be taken.
 ARGO_PORT=${ARGO_PORT:-18080}
-PG_PORT=${PG_PORT:-55433}
+PG_PORT=${PG_PORT:-15433}
 # Dex (login e2e) and the API of runtime-manager use fixed ports: the
 # redirect URI that Dex allows names the API port.
-DEX_PORT=${DEX_PORT:-55560}
-RM_API_PORT=${RM_API_PORT:-55561}
+DEX_PORT=${DEX_PORT:-15560}
+RM_API_PORT=${RM_API_PORT:-15561}
 DEX_ISSUER=http://127.0.0.1:$DEX_PORT/dex
 DEX_CLIENT_ID=rm-e2e
 # A test value, not a real secret.
@@ -57,8 +59,9 @@ done
 
 # Pre-load images: pull each image once on the host and load it into the kind
 # nodes, so a slow registry pull inside kind does not time out a rollout or a
-# test. All these images use imagePullPolicy IfNotPresent. A failed pull or
-# load only prints a warning: the cluster then pulls the image itself.
+# test. All these images use imagePullPolicy IfNotPresent (for ArgoCD, the
+# install below sets it). A failed pull or load only prints a warning: the
+# cluster then pulls the image itself.
 PLATFORM="linux/$(docker version -f '{{.Server.Arch}}')"
 # public.ecr.aws/docker/library is a copy of Docker Hub and often refuses CI
 # machines ("Data limit exceeded"). Then pull takes the image from Docker Hub and
@@ -100,7 +103,11 @@ apply_secret() { k -n "$SECRET_NS" create secret generic "$@" --dry-run=client -
 
 # ArgoCD.
 k create namespace argocd --dry-run=client -o yaml | k apply -f -
-k apply -n argocd --server-side --force-conflicts -f "https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/install.yaml" >/dev/null
+# The manifest says Always: the cluster would ask the registry again for an
+# image that is already loaded, and fail when the registry refuses.
+curl -fsSL "https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/install.yaml" \
+  | sed 's/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/' \
+  | k apply -n argocd --server-side --force-conflicts -f - >/dev/null
 k -n argocd patch configmap argocd-cmd-params-cm --type merge -p '{"data":{"server.insecure":"true"}}'
 k -n argocd patch configmap argocd-cm --type merge -p '{"data":{"accounts.runtime-manager":"apiKey"}}'
 POLICY='p, role:runtime-manager, clusters, create, *, allow
@@ -181,6 +188,7 @@ rm -f "$WORK/target2-ca.crt" "$WORK/target2-client.pem" "$WORK/target1-token" "$
 TARGET1_IP=$(docker inspect -f '{{with index .NetworkSettings.Networks "kind"}}{{.IPAddress}}{{end}}' rm-target-1-control-plane)
 [ -n "$TARGET1_IP" ] || { echo "rm-target-1-control-plane has no IP on the kind network" >&2; exit 1; }
 
+k -n argocd rollout status deployment argocd-redis --timeout=300s
 k -n argocd rollout status deployment argocd-server --timeout=300s
 k -n argocd rollout status statefulset argocd-application-controller --timeout=300s
 k -n argocd rollout status deployment argocd-repo-server --timeout=300s

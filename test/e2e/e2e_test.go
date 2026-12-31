@@ -2140,6 +2140,53 @@ func TestE2E(t *testing.T) {
 			t.Fatalf("%d sync audit rows for %s, want 3 (one per commit): %v", syncs, gitSource, items)
 		}
 	})
+	// What Admin > Sources of the UI does: test a source, add it, and delete it. It
+	// must sync with no restart, and its addon must stay after the delete.
+	ok = ok && t.Run("TestE2ECatalogSource", func(t *testing.T) {
+		use(t)
+		const name, addon, token = "ui-catalog", "ui-catalog-demo", "ui-catalog-token"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/catalog" || r.Header.Get("Authorization") != "Bearer "+token {
+				http.Error(w, "no", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"revision": "r1", "addons": []any{map[string]any{
+				"name": addon, "target_namespace": addon, "overlays": []any{},
+				"versions": []any{map[string]any{"version": env["E2E_CHART_NEW"], "status": "default", "artifact": art(env["E2E_CHART_NEW"])}},
+			}}})
+		}))
+		defer srv.Close()
+		path, addonPath := "/v1/catalog-sources/"+name, "/v1/addons/"+addon
+		source := map[string]any{"name": name, "type": "http", "url": srv.URL}
+		if code, m, _ := c.call("POST", "/v1/catalog-sources:test", source); code != http.StatusUnprocessableEntity {
+			t.Fatalf("test with no token = %d %v, want 422", code, m)
+		}
+		source["token"] = token
+		m, _ := c.must(200, "POST", "/v1/catalog-sources:test", source)
+		if found, _ := m["addons"].([]any); len(found) != 1 {
+			t.Fatalf("test = %v, want 1 addon", m)
+		}
+		if code, _, _ := c.call("GET", addonPath, nil); code != http.StatusNotFound {
+			t.Fatalf("the addon after a test = %d, want 404: a test saves nothing", code)
+		}
+		c.must(201, "POST", "/v1/catalog-sources", source)
+		waitFor(t, time.Minute, addon+" of the new source", func() bool {
+			code, m, _ := c.call("GET", addonPath, nil)
+			return code == http.StatusOK && m["source"] == name
+		})
+		edit := map[string]any{"category": "mine"}
+		if code, m, _ := c.call("PATCH", addonPath, edit, "If-Match", c.etag(addonPath)); code != http.StatusConflict {
+			t.Fatalf("API write to its addon = %d %v, want 409", code, m)
+		}
+		c.must(204, "DELETE", path, nil, "If-Match", c.etag(path))
+		if m, _ := c.must(200, "PATCH", addonPath, edit, "If-Match", c.etag(addonPath)); m["source"] != "api" {
+			t.Fatalf("addon after the delete of its source = %v, want source api", m)
+		}
+		version := addonPath + "/versions/" + env["E2E_CHART_NEW"]
+		if m, _ := c.must(200, "GET", version, nil); m["status"] != "default" {
+			t.Fatalf("version after the delete of its source = %v, want default", m)
+		}
+	})
 	ok = ok && t.Run("TestE2EDrainAndOffboard", func(t *testing.T) {
 		use(t)
 		m, _ := c.must(200, "PATCH", "/v1/argocd-instances/a1", map[string]any{"status": "draining"}, "If-Match", c.etag("/v1/argocd-instances/a1"))

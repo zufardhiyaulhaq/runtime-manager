@@ -28,6 +28,13 @@ const source = {
   errors: { cert: '<b>broken file</b>' },
   last_attempt_at: '2026-12-01T10:00:00Z',
   last_success_at: null,
+  managed_in: 'config',
+  url: 'https://git.example.com/main.git',
+  branch: 'main',
+  path: '',
+  interval_seconds: 300,
+  has_token: false,
+  hidden: false,
 }
 
 function show(inv: unknown[] = [inventory], src: unknown[] = [source], roles: Role[] = ['viewer']) {
@@ -181,5 +188,79 @@ describe('Sync now', () => {
     show([inventory], [source], ['operator'])
     await screen.findByRole('table', { name: 'Catalog sources' })
     expect(screen.queryByRole('button', { name: /Sync/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('Catalog sources of the UI', () => {
+  const ui = { ...source, name: 'platform', managed_in: 'api', url: 'https://c.example.com' }
+  const table = () => screen.findByRole('table', { name: 'Catalog sources' })
+  const buttons = (r: HTMLElement) =>
+    within(r)
+      .queryAllByRole('button')
+      .map((b) => b.getAttribute('aria-label'))
+
+  it('gives each kind of source its own actions', async () => {
+    const hidden = { ...ui, name: 'git-main', hidden: true, url: 'https://hidden.example.com' }
+    show([], [source, hidden, ui], ['admin'])
+    const rows = within(await table())
+      .getAllByRole('row')
+      .slice(1)
+    expect(rows).toHaveLength(3)
+    const [config, hid, api] = rows as [HTMLElement, HTMLElement, HTMLElement]
+    expect(within(config).getByText('Server config')).toBeInTheDocument()
+    expect(within(config).getByText('https://git.example.com/main.git')).toBeInTheDocument()
+    expect(buttons(config)).toEqual(['Sync now git-main'])
+    expect(within(hid).getByText(/Not used: the server config has a source/)).toBeInTheDocument()
+    expect(within(hid).queryByText('OK')).not.toBeInTheDocument()
+    expect(buttons(hid)).toEqual(['Delete git-main'])
+    expect(within(api).getByText('UI')).toBeInTheDocument()
+    expect(buttons(api)).toEqual(['Sync now platform', 'Edit platform', 'Delete platform'])
+  })
+
+  it('opens the dialogs', async () => {
+    show([], [ui], ['admin'])
+    server.use(
+      http.get('/v1/catalog-sources/platform', () =>
+        HttpResponse.json(ui, { headers: { ETag: '"1"' } }),
+      ),
+    )
+    const user = userEvent.setup()
+    await table()
+    for (const [name, title] of [
+      ['Add source', 'Add catalog source'],
+      ['Edit platform', 'Edit platform'],
+      ['Delete platform', 'Delete platform'],
+    ] as const) {
+      await user.click(screen.getByRole('button', { name }))
+      expect(await screen.findByRole('dialog', { name: title })).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    }
+  })
+
+  it('has no actions for a user who is not an admin', async () => {
+    show([], [ui], ['operator'])
+    expect(buttons(await table())).toEqual([])
+    expect(screen.queryByRole('button', { name: 'Add source' })).not.toBeInTheDocument()
+  })
+
+  it('reads fast until a new source had its first sync', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let reads = 0
+    show([], [], ['admin'])
+    server.use(
+      http.get('/v1/catalog-sources', () => {
+        reads++
+        const last_attempt_at = reads > 1 ? '2026-12-02T10:00:00Z' : null
+        return HttpResponse.json({ items: [{ ...ui, errors: {}, last_attempt_at }] })
+      }),
+    )
+    expect(within(await table()).getByText('Not read yet')).toBeInTheDocument()
+    await act(() => vi.advanceTimersByTimeAsync(5_500))
+    expect(within(await table()).getByText('OK')).toBeInTheDocument()
+    const n = reads
+    await act(() => vi.advanceTimersByTimeAsync(5_500))
+    expect(reads).toBe(n)
+    vi.useRealTimers()
   })
 })

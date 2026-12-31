@@ -6,7 +6,7 @@
 - Before 1.0, a minor version (`0.Y.0`) may change the config or the API. This page says so.
 - A published chart version is never changed. A fix is a new version.
 - Database migrations run at start, once, even with many replicas. They only move forward.
-- **Back up PostgreSQL before every upgrade, and keep `RUNTIME_MANAGER_DB_KEY`.** After a migration, the backup is the only way back to the older version. See [Roll back](#roll-back).
+- **Back up PostgreSQL before every upgrade, and keep `RUNTIME_MANAGER_DB_KEY`.** After a migration, the backup is the only way back to the older version, unless the entry of the version says something else. See [Roll back](#roll-back).
 
 ## How to upgrade
 
@@ -28,7 +28,7 @@ When the new version has a migration, the first new pod runs it at start. The ol
 
 When no migration ran since the older version, `helm rollback` is enough. The entry of each version names its migrations.
 
-After a migration, `helm rollback` alone is not enough. The older version starts on the newer schema, but it was not made for it, and no migration goes back. You need the backup from before the upgrade:
+After a migration, `helm rollback` alone is not enough, unless the entry of the version says that it is. The older version starts on the newer schema, but it was not made for it, and no migration goes back. You need the backup from before the upgrade:
 
 1. Stop all replicas. For the chart: `kubectl scale deployment runtime-manager -n runtime-manager --replicas=0`. Wait until no pod is left.
 2. Restore the backup into an empty database. A restore over the newer schema can leave its tables and migration rows there, and `/readyz` does not show that mistake.
@@ -41,6 +41,15 @@ After a migration, `helm rollback` alone is not enough. The older version starts
    ```
 
 5. Check that the pods run the older image and are Ready.
+
+## Unreleased
+
+Admins can add, test, edit and delete a git or HTTP catalog source in **Admin > Sources**. See [Add a source in the UI](concepts/git-catalog.md#add-a-source-in-the-ui). Sources of the server config work as before.
+
+- **Migration.** One new table, `catalog_sources`, with its sequence. No other table changes.
+- **During the rollout.** Add a source after every replica runs the new version. An older replica does not know the sources of the UI.
+- **Rollback to 0.5.0.** `helm rollback` is enough, because 0.5.0 does not use the new table. The sources of the UI then stop. Their addons keep running, and 0.5.0 treats them as addons of a source that is gone: a source of the config that has the same addon takes it over, and an addon that you edit belongs to the API. After the next upgrade, the sources of the UI sync again, but they skip these addons (`owned by <owner>`).
+- **API.** `GET /v1/catalog-sources` has new fields: `managed_in`, `url`, `branch`, `path`, `interval_seconds`, `has_token` and `hidden`. So every role can now see the URL of a source of the server config. It can list 2 sources with the same name: one with `managed_in: config`, and a hidden one with `managed_in: api`.
 
 ## 0.5.0
 

@@ -408,6 +408,9 @@ func (a *Approval) resolveGates() error {
 // reserved are names no configured source or sink may take.
 var reserved = map[string]bool{"builtin": true, "inline": true, "api": true}
 
+// Reserved reports whether no source may take this name.
+func Reserved(name string) bool { return reserved[name] }
+
 // checkName checks that name is a DNS label, not reserved and not yet in
 // seen, and adds it to seen. what names the section, for the error.
 func checkName(what string, i int, name string, seen map[string]bool) error {
