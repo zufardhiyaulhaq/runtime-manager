@@ -42,7 +42,7 @@ After a migration, `helm rollback` alone is not enough, unless the entry of the 
 
 5. Check that the pods run the older image and are Ready.
 
-## Unreleased
+## 0.6.0
 
 Admins can add, test, edit and delete a git or HTTP catalog source in **Admin > Sources**. See [Add a source in the UI](concepts/git-catalog.md#add-a-source-in-the-ui). Sources of the server config work as before.
 
