@@ -480,3 +480,43 @@ func TestCatalogSourceTokenStaysSecret(t *testing.T) {
 		}
 	}
 }
+
+// A source that is deleted and made again is another source: the ETag of the old
+// one must not work, or a token that was typed for the old URL goes to the new one.
+func TestCatalogSourceMadeAgainHasAnotherETag(t *testing.T) {
+	h := newHarness(t)
+	one, two := newCatalogService(t, "web"), newCatalogService(t, "web")
+	src := map[string]any{"name": "platform", "type": "http", "url": one.URL}
+	h.wantCode(t, h.do("POST", sources, src), 201, "")
+	path := sources + "/platform"
+	old := etag(h.do("GET", path, nil))
+	h.wantCode(t, h.do("DELETE", path, nil, "If-Match", old), 204, "")
+	src["url"] = two.URL
+	h.wantCode(t, h.do("POST", sources, src), 201, "")
+	h.wantCode(t, h.do("PATCH", path, map[string]any{"token": "for-one"}, "If-Match", old), 412, "")
+	h.wantCode(t, h.do("DELETE", path, nil, "If-Match", old), 412, "")
+	if err := h.catSync.Sync(t.Context(), "platform", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := two.calls(); !reflect.DeepEqual(got, []string{""}) {
+		t.Errorf("the new URL got %q, want no token", got)
+	}
+}
+
+// The call needs no login, so a name that no source can have must not reach the
+// database, which would answer with an error.
+func TestCatalogSyncOfABadName(t *testing.T) {
+	h := newHarness(t)
+	for _, n := range []string{"a%00", "%ff", "Bad_Name"} {
+		h.wantCode(t, h.as("", "POST", sources+"/"+n+":sync", nil), 404, "")
+	}
+}
+
+// A write that is saved answers 200, also when the last sync result cannot be read.
+func TestCatalogSourceSavedWithNoStatus(t *testing.T) {
+	h := newHarness(t)
+	h.wantCode(t, h.do("POST", sources, gitSource(nil)), 201, "")
+	storetest.Exec(t, h.store, `ALTER TABLE sync_status RENAME TO away`)
+	h.wantCode(t, h.do("PATCH", sources+"/platform", map[string]any{"path": "x"}, "If-Match", `"1"`), 200, `"path":"x"`)
+	h.wantCode(t, h.do("GET", sources+"/platform", nil), 500, "")
+}

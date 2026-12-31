@@ -33,13 +33,16 @@ type ownedError struct{ owner string }
 
 func (e *ownedError) Error() string { return "owned by " + e.owner }
 
+// KnownSources reads which catalog sources there are, see Syncer.Known.
+type KnownSources func(tx *store.Tx) (func(name string) bool, error)
+
 // Apply writes the parsed addons of catalog source source to the store
 // (D9). Each addon is one transaction, all or nothing:
 //
 //   - an entry with Err set keeps its last good state, and Err is reported;
-//   - an addon owned by the API or by another configured source is skipped
+//   - an addon owned by the API or by another source is skipped
 //     and reported ("owned by <owner>");
-//   - an addon owned by a source that is not configured (configured says
+//   - an addon owned by a source that is gone (known says
 //     no; the source was removed or renamed) is taken over: its source, and
 //     the source of its overlays of the old owner, become this source, and
 //     the audit row names it under taken_over;
@@ -63,7 +66,7 @@ func (e *ownedError) Error() string { return "owned by " + e.owner }
 //
 // guard, when set, runs first in the transaction of each addon. Its error stops
 // Apply. A sync uses it to write nothing for a source that changed meanwhile.
-func Apply(ctx context.Context, st *store.Store, source string, parsed map[string]AddonFiles, rev string, configured func(string) bool, guard func(*store.Tx) error) (Result, error) {
+func Apply(ctx context.Context, st *store.Store, source string, parsed map[string]AddonFiles, rev string, known KnownSources, guard func(*store.Tx) error) (Result, error) {
 	res := Result{Errors: map[string]string{}, TakenOver: map[string]string{}}
 	names := make([]string, 0, len(parsed))
 	for n := range parsed {
@@ -117,7 +120,7 @@ func Apply(ctx context.Context, st *store.Store, source string, parsed map[strin
 		}
 		var from string
 		if err = step(n, func(tx *store.Tx) (changed bool, err error) {
-			changed, from, err = applyAddon(tx, source, af, configured)
+			changed, from, err = applyAddon(tx, source, af, known)
 			return changed, err
 		}); err != nil {
 			break
@@ -170,9 +173,9 @@ func record(ctx context.Context, st *store.Store, source, rev string, changed []
 
 // lockOwn locks the addon row (FOR UPDATE, as the API's writes on the addon
 // do) and checks that source owns it. found is false when there is no such
-// addon. When configured is not nil, an addon of a source that is not
-// configured is taken over (see Apply) and from is its old owner.
-func lockOwn(tx *store.Tx, source, name string, configured func(string) bool) (found bool, from string, err error) {
+// addon. When known is not nil, an addon of a source that is
+// gone is taken over (see Apply) and from is its old owner.
+func lockOwn(tx *store.Tx, source, name string, known KnownSources) (found bool, from string, err error) {
 	cur, err := tx.LockAddon(name, true)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, "", nil
@@ -180,20 +183,27 @@ func lockOwn(tx *store.Tx, source, name string, configured func(string) bool) (f
 	if err != nil {
 		return false, "", err
 	}
-	switch {
-	case cur.Source == source:
+	if cur.Source == source {
 		return true, "", nil
-	case configured != nil && Released(cur, configured):
-		return true, cur.Source, tx.SetAddonSource(name, cur.Source, source)
+	}
+	if known != nil {
+		// After the lock, so a source that was added meanwhile counts.
+		is, err := known(tx)
+		if err != nil {
+			return false, "", err
+		}
+		if Released(cur, is) {
+			return true, cur.Source, tx.SetAddonSource(name, cur.Source, source)
+		}
 	}
 	return true, "", &ownedError{owner: cur.Source}
 }
 
 // applyAddon writes one addon folder in tx and reports whether it wrote.
 // from is the old owner when it took the addon over.
-func applyAddon(tx *store.Tx, source string, af AddonFiles, configured func(string) bool) (_ bool, from string, _ error) {
+func applyAddon(tx *store.Tx, source string, af AddonFiles, known KnownSources) (_ bool, from string, _ error) {
 	name := af.Addon.Name
-	_, from, err := lockOwn(tx, source, name, configured)
+	_, from, err := lockOwn(tx, source, name, known)
 	if err != nil {
 		return false, "", err
 	}

@@ -89,7 +89,7 @@ CREATE TABLE catalog_sources (
     path             text NOT NULL DEFAULT '',
     interval_seconds integer NOT NULL DEFAULT 300,
     token_ref        text NOT NULL DEFAULT '',
-    rv               bigint NOT NULL DEFAULT 1,
+    rv               bigint NOT NULL DEFAULT nextval('catalog_sources_rv'),
     created_at       timestamptz NOT NULL DEFAULT now(),
     updated_at       timestamptz NOT NULL DEFAULT now()
 );
@@ -105,7 +105,7 @@ The token goes to the encrypted `credentials` table under a new ref for each sav
 
 **The leader follows the table.** On a notification, and once a minute in case one was lost, it compares its loops with the sources. A new source starts a loop. A changed one stops its loop, waits for its end, and starts again with a full read. A deleted one stops.
 
-**No late write.** A sync that runs during an edit or a delete checks the row and its `rv` in the same transaction that writes the addons. When the row changed, it writes nothing.
+**No late write.** A sync that runs during an edit or a delete checks the row and its `rv` in the same transaction that writes the addons. When the row changed, it writes nothing. `rv` comes from a sequence and never comes back, so a source that is deleted and made again does not accept the ETag of the old one.
 
 **Same name in both places.** The API refuses it. It can still happen when the config gets the name later. Then the config wins, the server logs a warning at start, and the list shows the UI source with the text "hidden by the server config". It can only be deleted.
 

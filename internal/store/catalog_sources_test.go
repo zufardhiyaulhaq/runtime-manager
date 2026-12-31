@@ -61,25 +61,25 @@ func TestCatalogSourceRows(t *testing.T) {
 	if err := in(func(tx *store.Tx) (err error) { upd, err = tx.UpdateCatalogSource(b, 1); return err }); err != nil {
 		t.Fatal(err)
 	}
-	if upd.RV != 2 || upd.URL != b.URL || upd.Path != "" || upd.IntervalSeconds != 60 || upd.TokenRef != "" || !upd.CreatedAt.Equal(b.CreatedAt) {
+	rv := upd.RV
+	if rv <= b.RV || upd.URL != b.URL || upd.Path != "" || upd.IntervalSeconds != 60 || upd.TokenRef != "" || !upd.CreatedAt.Equal(b.CreatedAt) {
 		t.Errorf("updated = %+v", upd)
 	}
 	if err := in(func(tx *store.Tx) error { return tx.DeleteCatalogSource("b", 1) }); !errors.Is(err, store.ErrConflict) {
 		t.Errorf("delete with an old rv = %v, want ErrConflict", err)
 	}
-	if err := in(func(tx *store.Tx) error { return tx.DeleteCatalogSource("b", 2) }); err != nil {
+	if err := in(func(tx *store.Tx) error { return tx.DeleteCatalogSource("b", rv) }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.GetCatalogSource(ctx, "b"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("read after the delete = %v, want ErrNotFound", err)
 	}
-	if err := in(func(tx *store.Tx) error { return tx.DeleteCatalogSource("b", 2) }); !errors.Is(err, store.ErrNotFound) {
+	if err := in(func(tx *store.Tx) error { return tx.DeleteCatalogSource("b", rv) }); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("second delete = %v, want ErrNotFound", err)
 	}
 }
 
-// HoldCatalogSource must also see a row that was deleted and made again: its rv
-// is 1 again.
+// HoldCatalogSource must also see a row that was deleted and made again.
 func TestHoldCatalogSource(t *testing.T) {
 	ctx, s := context.Background(), storetest.New(t)
 	hold := func(c store.CatalogSource) error {
@@ -102,8 +102,8 @@ func TestHoldCatalogSource(t *testing.T) {
 		t.Errorf("hold of a deleted row = %v, want ErrConflict", err)
 	}
 	again := createSource(t, s, "a")
-	if again.RV != old.RV {
-		t.Fatalf("rv = %d, this test needs %d", again.RV, old.RV)
+	if again.RV <= 2 {
+		t.Errorf("rv = %d; an rv must never come back", again.RV)
 	}
 	if err := hold(old); !errors.Is(err, store.ErrConflict) {
 		t.Errorf("hold of a row that was made again = %v, want ErrConflict", err)

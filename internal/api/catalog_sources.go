@@ -97,11 +97,16 @@ func (s *Server) getCatalogSource(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeSource answers with a source of the API and the result of its last sync.
+// After a write the source is saved, so a result that cannot be read is left out.
 func (s *Server) writeSource(w http.ResponseWriter, r *http.Request, code int, row store.CatalogSource) {
 	last, err := s.d.Store.GetSyncStatus(r.Context(), store.SyncCatalog, row.Name)
-	if err != nil {
+	if err != nil && r.Method == http.MethodGet {
 		s.storeErr(w, r, err)
 		return
+	}
+	if err != nil {
+		s.log.Warn("cannot read the last sync of a catalog source", "source", row.Name, "err", err)
+		last = store.SyncStatus{Kind: store.SyncCatalog, Name: row.Name}
 	}
 	SetETag(w, row.RV)
 	writeJSON(w, code, s.d.Catalog.StatusOf(row, map[string]store.SyncStatus{row.Name: last}))

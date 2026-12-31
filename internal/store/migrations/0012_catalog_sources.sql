@@ -1,5 +1,9 @@
 -- Catalog sources that an admin adds through the API. The ones of the server
 -- config are not here. token_ref points into credentials; '' means no token.
+--
+-- rv comes from a sequence, so it never comes back: a source that is deleted and
+-- made again must not accept the ETag of the old one.
+CREATE SEQUENCE catalog_sources_rv;
 CREATE TABLE catalog_sources (
     name             text PRIMARY KEY,
     type             text NOT NULL CHECK (type IN ('git', 'http')),
@@ -8,7 +12,7 @@ CREATE TABLE catalog_sources (
     path             text NOT NULL DEFAULT '',
     interval_seconds integer NOT NULL DEFAULT 300,
     token_ref        text NOT NULL DEFAULT '',
-    rv               bigint NOT NULL DEFAULT 1,
+    rv               bigint NOT NULL DEFAULT nextval('catalog_sources_rv'),
     created_at       timestamptz NOT NULL DEFAULT now(),
     updated_at       timestamptz NOT NULL DEFAULT now()
 );

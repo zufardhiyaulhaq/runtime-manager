@@ -11,8 +11,8 @@ import (
 const CatalogSourcesPayload = "catalog-sources"
 
 // CatalogSource is a catalog source that was added through the API. TokenRef
-// points into a CredentialStore. RV and CreatedAt together name one state of the
-// row: a source that is deleted and made again has RV 1 again.
+// points into a CredentialStore. RV names one state of one row and never comes
+// back, also not when a source is deleted and made again.
 type CatalogSource struct {
 	Name            string    `db:"name" json:"name"`
 	Type            string    `db:"type" json:"type"`
@@ -69,7 +69,7 @@ func (t *Tx) UpdateCatalogSource(c CatalogSource, ifMatch int64) (CatalogSource,
 		return CatalogSource{}, err
 	}
 	rows, err := t.tx.Query(t.ctx, `UPDATE catalog_sources SET url = $2, branch = $3, path = $4, interval_seconds = $5, token_ref = $6,
-		rv = rv + 1, updated_at = now() WHERE name = $1 RETURNING `+catalogSourceCols,
+		rv = nextval('catalog_sources_rv'), updated_at = now() WHERE name = $1 RETURNING `+catalogSourceCols,
 		c.Name, c.URL, c.Branch, c.Path, c.IntervalSeconds, c.TokenRef)
 	return one[CatalogSource](rows, err)
 }
@@ -90,7 +90,7 @@ func (t *Tx) DeleteCatalogSource(name string, ifMatch int64) error {
 func (t *Tx) HoldCatalogSource(c CatalogSource) error {
 	var n int
 	if err := t.tx.QueryRow(t.ctx, `SELECT count(*) FROM (SELECT 1 FROM catalog_sources
-		WHERE name = $1 AND rv = $2 AND created_at = $3 FOR SHARE) s`, c.Name, c.RV, c.CreatedAt).Scan(&n); err != nil {
+		WHERE name = $1 AND rv = $2 FOR SHARE) s`, c.Name, c.RV).Scan(&n); err != nil {
 		return err
 	}
 	if n == 0 {

@@ -749,7 +749,7 @@ func TestApplyAuditsAfterCancel(t *testing.T) {
 	if len(bad) != 0 {
 		t.Fatal(bad)
 	}
-	res, err := catalog.Apply(ctx, e.st, "git1", parsed, "r1", func(n string) bool { return n == "git1" }, nil)
+	res, err := catalog.Apply(ctx, e.st, "git1", parsed, "r1", e.sy.Known, nil)
 	if err != nil || !reflect.DeepEqual(res.Changed, []string{"web"}) {
 		t.Fatalf("Apply = %+v, %v", res, err)
 	}

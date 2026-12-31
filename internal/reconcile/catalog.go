@@ -12,7 +12,7 @@ import (
 
 // CatalogSyncer syncs catalog sources.
 type CatalogSyncer interface {
-	// Sync syncs one source. full is true for the first sync of its loop: the
+	// Sync syncs one source. full is true until one sync of its loop works: the
 	// source is read in full, not only the changes since the last revision, so
 	// a change of its settings or of the parse rules is applied at once.
 	Sync(ctx context.Context, name string, full bool) error
@@ -153,6 +153,8 @@ func (m *Manager) syncCatalog(ctx context.Context, name string, every time.Durat
 	defer tick.Stop()
 	var last time.Time // when the last sync started
 	pending := true    // the first sync runs at the start
+	// A sync that failed can have stored no error, so the next one is full too.
+	full := true
 	var wait *time.Timer
 	defer func() {
 		if wait != nil {
@@ -166,10 +168,12 @@ func (m *Manager) syncCatalog(ctx context.Context, name string, every time.Durat
 		if pending && wait == nil {
 			d := m.d.CatalogMinGap - time.Since(last)
 			if last.IsZero() || d <= 0 {
-				full := last.IsZero() // the first sync of this leader term
 				pending = false
 				last = time.Now()
-				if err := m.d.Catalog.Sync(ctx, name, full); err != nil && ctx.Err() == nil {
+				err := m.d.Catalog.Sync(ctx, name, full)
+				if err == nil {
+					full = false
+				} else if ctx.Err() == nil {
 					m.d.Logger.Warn("reconciler: catalog sync failed", "source", name, "err", err)
 				}
 				continue

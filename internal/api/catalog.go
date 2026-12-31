@@ -28,41 +28,38 @@ import (
 // configured any more is released (catalog.Released): the API may change
 // it, and the first write makes "api" its source in the same transaction.
 
+// ownedAddon is an addon that a write locked. released means that its source was
+// gone at that time, so the API takes it over.
+type ownedAddon struct {
+	store.Addon
+	released bool
+}
+
 // writeOwned locks the addon in tx and refuses the write when a catalog source
 // of the config or of the API owns it (*catalog.OwnedError). exclusive is true for
 // a write to the addon itself. It returns the addon as it was locked, also with
 // that error. When the sources cannot be read, nobody knows the owner, so the
 // write fails.
-func (s *Server) writeOwned(tx *store.Tx, addon string, exclusive bool) (store.Addon, error) {
+func (s *Server) writeOwned(tx *store.Tx, addon string, exclusive bool) (ownedAddon, error) {
 	a, err := tx.LockAddon(addon, exclusive)
 	if err != nil {
-		return a, err
+		return ownedAddon{Addon: a}, err
 	}
-	known, err := s.knownSources(tx)
-	if err != nil {
-		return a, err
+	known := func(string) bool { return false }
+	if s.d.Catalog != nil {
+		if known, err = s.d.Catalog.Known(tx); err != nil {
+			return ownedAddon{Addon: a}, err
+		}
 	}
-	return a, catalog.CheckOwner(a, known)
-}
-
-// knownSources reads which catalog sources there are.
-func (s *Server) knownSources(tx *store.Tx) (func(string) bool, error) {
-	if s.d.Catalog == nil {
-		return func(string) bool { return false }, nil
-	}
-	return s.d.Catalog.Known(tx)
+	return ownedAddon{a, catalog.Released(a, known)}, catalog.CheckOwner(a, known)
 }
 
 // claim makes the API the owner of a released addon, and of its overlays
 // that came from the old source, in the write's transaction. Call it after
 // the write: it gives the rows it changes a new rv, and the write's If-Match
 // must see the rv the client read.
-func (s *Server) claim(tx *store.Tx, a store.Addon) error {
-	known, err := s.knownSources(tx)
-	if err != nil {
-		return err
-	}
-	if !catalog.Released(a, known) {
+func (s *Server) claim(tx *store.Tx, a ownedAddon) error {
+	if !a.released {
 		return nil
 	}
 	return tx.SetAddonSource(a.Name, a.Source, "api")

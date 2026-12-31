@@ -8,10 +8,12 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
@@ -104,6 +106,9 @@ func (s *Syncer) Has(ctx context.Context, name string) (bool, error) {
 	if s.InConfig(name) {
 		return true, nil
 	}
+	if !validate.DNSLabel(name) {
+		return false, nil // the database refuses some of these with an error
+	}
 	_, err := s.Store.GetCatalogSource(ctx, name)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
@@ -126,7 +131,7 @@ func (s *Syncer) Loops(ctx context.Context) (map[string]Loop, error) {
 	}
 	out := make(map[string]Loop, len(s.Sources)+len(rows))
 	for _, r := range rows {
-		out[r.Name] = Loop{Every: time.Duration(r.IntervalSeconds) * time.Second, Key: fmt.Sprintf("%d/%s", r.RV, r.CreatedAt.UTC().Format(time.RFC3339Nano))}
+		out[r.Name] = Loop{Every: time.Duration(r.IntervalSeconds) * time.Second, Key: strconv.FormatInt(r.RV, 10)}
 	}
 	for n := range s.Sources {
 		out[n] = Loop{Every: s.Infos[n].Interval, Key: "config"}
@@ -280,11 +285,7 @@ func (s *Syncer) sync(ctx context.Context, name string, full bool) error {
 	for n, e := range broken {
 		parsed[n] = AddonFiles{Err: e}
 	}
-	var known func(string) bool
-	if err := s.Store.InTx(ctx, func(tx *store.Tx) (err error) { known, err = s.Known(tx); return err }); err != nil {
-		return err
-	}
-	res, err := Apply(ctx, s.Store, name, parsed, snap.Revision, known, guard)
+	res, err := Apply(ctx, s.Store, name, parsed, snap.Revision, s.Known, guard)
 	if errors.Is(err, errSourceChanged) {
 		return err
 	}

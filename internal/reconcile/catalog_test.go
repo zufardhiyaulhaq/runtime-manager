@@ -29,6 +29,7 @@ type fakeCatalogSync struct {
 	// ended. active and most count the syncs of a name that run at one time.
 	slow         chan struct{}
 	active, most map[string]int
+	fail         int // this many syncs fail first
 }
 
 func every(d time.Duration, names ...string) map[string]reconcile.CatalogLoop {
@@ -73,11 +74,15 @@ func (f *fakeCatalogSync) Sync(_ context.Context, name string, full bool) error 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.active[name]--
+	defer func() { f.fail-- }()
 	f.calls[name]++
 	if f.fulls == nil {
 		f.fulls = map[string][]bool{}
 	}
 	f.fulls[name] = append(f.fulls[name], full)
+	if f.fail > 0 {
+		return errors.New("the database is away")
+	}
 	return nil
 }
 
@@ -294,5 +299,22 @@ func TestCatalogLoopWaitsForTheOldOne(t *testing.T) {
 	defer cs.mu.Unlock()
 	if cs.most[a] != 1 {
 		t.Errorf("syncs of one source at one time = %d, want 1", cs.most[a])
+	}
+}
+
+// Until one sync of a loop works, the next one is full too. Otherwise a short
+// database error during the first sync after an edit loses the edit: the source
+// answers "nothing changed" from then on.
+func TestCatalogFullUntilItWorks(t *testing.T) {
+	a := randomName("a-")
+	cs := &fakeCatalogSync{calls: map[string]int{}, loops: every(time.Hour, a), fail: 2}
+	notify := leadCatalog(t, cs, time.Hour)
+	for n := 1; n <= 4; n++ {
+		waitFor(t, 5*time.Second, "a sync", func() bool { return cs.count(a) == n })
+		time.Sleep(5 * time.Millisecond)
+		notify("catalog-sync:" + a)
+	}
+	if got, want := cs.fullFlags(a)[:4], []bool{true, true, true, false}; !reflect.DeepEqual(got, want) {
+		t.Errorf("full flags = %v, want %v", got, want)
 	}
 }

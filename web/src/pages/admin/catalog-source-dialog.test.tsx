@@ -354,6 +354,12 @@ describe('Delete catalog source', () => {
   })
 })
 
+it('says that the addons of a hidden source belong to the server config', () => {
+  renderWithProviders(<DeleteSourceDialog name="platform" hidden onClose={vi.fn()} />)
+  expect(screen.getByText(/Nothing else changes/)).toBeInTheDocument()
+  expect(screen.queryByText(/edit them in the UI/)).not.toBeInTheDocument()
+})
+
 it('keeps no token in the page or the storage after it closes', async () => {
   answer('post', TEST, () => HttpResponse.json(result))
   const { user, unmount, client } = add()

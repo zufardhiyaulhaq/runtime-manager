@@ -271,13 +271,61 @@ func TestLoops(t *testing.T) {
 	}
 	e.editSource(c)
 	edited := loops()["ui"]
-	c.RV = 2
-	e.dropSource(c)
-	remade := e.addSource(store.CatalogSource{Name: "ui", URL: "https://c.example.com", IntervalSeconds: 60})
-	if remade.RV != 1 {
-		t.Fatalf("rv = %d", remade.RV)
+	c, err := e.st.GetCatalogSource(bg, "ui")
+	if err != nil {
+		t.Fatal(err)
 	}
+	e.dropSource(c)
+	e.addSource(store.CatalogSource{Name: "ui", URL: "https://c.example.com", IntervalSeconds: 60})
 	if k := loops()["ui"]; edited == first["ui"] || k == first["ui"] || k == edited {
 		t.Errorf("keys: first %+v, edited %+v, made again %+v; want 3 different ones", first["ui"], edited, k)
+	}
+}
+
+// A source that an admin adds while another source applies its addons owns its
+// addons from then on.
+func TestSourceAddedDuringASync(t *testing.T) {
+	e := newSyncEnv(t)
+	if err := e.st.InTx(bg, func(tx *store.Tx) error {
+		for n, s := range map[string]string{"aaa": "git1", "web": "ui"} {
+			if _, err := tx.CreateAddon(store.Addon{Name: n, TargetNamespace: n, Source: s}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.src.set("r1", merge(folder("aaa", "", map[string]string{"1.0.0": "default"}), folder("web", "", map[string]string{"1.0.0": "default"})))
+	tx, err := e.st.Pool().Begin(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(bg) }()
+	var pid int
+	if err := tx.QueryRow(bg, `SELECT pg_backend_pid() FROM addons WHERE name = 'aaa' FOR UPDATE`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- e.sy.Sync(bg, "git1", true) }()
+	waiting := func() bool {
+		var n int
+		if err := e.st.Pool().QueryRow(bg, `SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, pid).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n > 0
+	}
+	for end := time.Now().Add(10 * time.Second); !waiting(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the sync does not wait for the first addon")
+		}
+	}
+	e.addSource(store.CatalogSource{Name: "ui", URL: "https://c.example.com"})
+	_ = tx.Rollback(bg)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if a := e.addon("web"); a.Source != "ui" {
+		t.Errorf("web belongs to %s, want ui", a.Source)
 	}
 }

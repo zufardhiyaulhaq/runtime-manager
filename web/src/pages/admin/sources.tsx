@@ -196,7 +196,7 @@ export default function Sources() {
   const isAdmin = can(me, 'admin')
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
-  const [deleting, setDeleting] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<Source | null>(null)
   const interval = usePollInterval()
   // How many sources wait for their sync.
   const [syncing, setSyncing] = useState(0)
@@ -268,7 +268,7 @@ export default function Sources() {
                           variant="outline"
                           size="sm"
                           aria-label={`Delete ${s.name}`}
-                          onClick={() => setDeleting(s.name)}
+                          onClick={() => setDeleting(s)}
                         >
                           Delete
                         </Button>
@@ -283,7 +283,11 @@ export default function Sources() {
       {adding && <SourceDialog onClose={() => setAdding(false)} />}
       {editing !== null && <SourceDialog name={editing} onClose={() => setEditing(null)} />}
       {deleting !== null && (
-        <DeleteSourceDialog name={deleting} onClose={() => setDeleting(null)} />
+        <DeleteSourceDialog
+          name={deleting.name}
+          hidden={deleting.hidden}
+          onClose={() => setDeleting(null)}
+        />
       )}
     </>
   )

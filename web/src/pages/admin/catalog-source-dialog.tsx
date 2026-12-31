@@ -425,7 +425,15 @@ function TestResult({ result }: { result: Result }) {
   )
 }
 
-export function DeleteSourceDialog({ name, onClose }: { name: string; onClose: () => void }) {
+export function DeleteSourceDialog({
+  name,
+  hidden = false,
+  onClose,
+}: {
+  name: string
+  hidden?: boolean
+  onClose: () => void
+}) {
   const client = useQueryClient()
   const q = useSource(name)
   const mutation = useMutation({
@@ -444,7 +452,11 @@ export function DeleteSourceDialog({ name, onClose }: { name: string; onClose: (
       open
       onOpenChange={(o) => !o && onClose()}
       title={`Delete ${name}`}
-      description="runtime-manager forgets this source and its token. The addons stay in the catalog and keep running. You can then edit them in the UI."
+      description={
+        hidden
+          ? 'runtime-manager forgets this source and its token. Nothing else changes: it was not used, and the addons come from the source with the same name in the server config.'
+          : 'runtime-manager forgets this source and its token. The addons stay in the catalog and keep running. You can then edit them in the UI.'
+      }
       confirmLabel="Delete source"
       destructive
       pending={!q.data?.etag || mutation.isPending}

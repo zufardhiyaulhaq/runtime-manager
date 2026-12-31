@@ -24,7 +24,7 @@ GET <url>/catalog?since=<revision>
 Authorization: Bearer <token>
 ```
 
-- `since` is the last revision that runtime-manager applied. It is not there when runtime-manager wants the full catalog: at the first sync after a server starts to lead, and after a sync with an error.
+- `since` is the last revision that runtime-manager applied. It is not there when runtime-manager wants the full catalog: at the first sync after a server starts to lead or after an admin adds or edits the source, after a sync with an error, and in each **Test** in the UI.
 - The header `Authorization` is there only when the source has a token.
 - The call has 1 minute, with the time to read the answer. A redirect is not followed. An answer can be at most 32 MiB.
 - Any status other than `2xx` is a failure. The error names the URL and the status code, never the body.
