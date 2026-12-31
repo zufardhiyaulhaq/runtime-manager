@@ -42,6 +42,20 @@ After a migration, `helm rollback` alone is not enough. The older version starts
 
 5. Check that the pods run the older image and are Ready.
 
+## Unreleased
+
+No migration, so `helm rollback` to 0.4.0 works. The config and the API do not change.
+
+New in the UI, for admins:
+
+- **Onboard a cluster from a kubeconfig.** Paste it or choose the file. The server and the CA come from it. The refs are under **Advanced**. See [Onboard a cluster](concepts/ui.md#onboard-a-cluster).
+- **Rotate token** takes a pasted kubeconfig. A cluster that was onboarded with a pasted one needs it.
+- **Change address** and **Change login** on the page of a cluster.
+- **Edit** and **Delete** an ArgoCD instance, and stop new clusters on it.
+- **Sync now** on a catalog source.
+
+runtime-manager never stores a pasted kubeconfig. So the offboard of such a cluster leaves its ServiceAccount and token on it. See [What you paste](concepts/ui.md#what-you-paste).
+
 ## 0.4.0
 
 No migration, so `helm rollback` to 0.3.0 works. The config needs no change, unless you used a private Helm repository for the namespaces chart.

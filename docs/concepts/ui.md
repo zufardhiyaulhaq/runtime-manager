@@ -1,16 +1,16 @@
 # UI
 
-The service has a web UI at `/` when it is built with it (`make build`; a plain `go build` gives a page that says "UI not built: run make web"). The UI uses the same API and the same roles. It runs in the browser with the session cookie only. The login page can ask for a static token; no other page asks for a token, a kubeconfig, a key or a password.
+The service has a web UI at `/` when it is built with it (`make build`; a plain `go build` gives a page that says "UI not built: run make web"). The UI uses the same API and the same roles. It runs in the browser with the session cookie only. Some forms ask for a login: a static token to log in, the token of an ArgoCD, or a kubeconfig, token or certificate of a cluster. See [what you paste](#what-you-paste).
 
 | Page | What it does |
 |---|---|
 | Overview (`/`) | Counts of clusters, instances and operations, the last operations and the last audit rows. Instances are counted by health. When runtime-manager cannot read the state of an instance, for example because its ArgoCD is down, it counts as **Unknown**. Uninstalled instances are not counted. |
-| Clusters (`/clusters`) | The list of clusters, with an **Origin** filter (all, onboarded, adopted) and an `adopted` badge on adopted clusters. Admins onboard a cluster here, from an inventory or by hand with credential refs, and a link leads to the Adopt page. |
+| Clusters (`/clusters`) | The list of clusters, with an **Origin** filter (all, onboarded, adopted) and an `adopted` badge on adopted clusters. Admins [onboard a cluster](#onboard-a-cluster) here from a kubeconfig, and a link leads to the Adopt page. |
 | Adopt clusters (`/admin/adopt`) | Pick an ArgoCD instance to see its cluster records that runtime-manager does not manage. The list reads ArgoCD again every 60 seconds. A record that cannot be adopted shows the reason. An admin presses **Adopt** on a row, fills in env, provider and labels (all optional, they default to the record), and presses **Preview**. The preview shows the result of a dry run: the env, provider, labels, the project and the Applications already in it. **Adopt** is on only after a preview that matches the form. The ArgoCD page has a link to this page for each instance. Other roles see the list and no button. |
-| Cluster (`/clusters/<c>`) | Tabs: Instances, Namespaces, Capabilities, Operations, Activity, Orphans. Operators install and uninstall here. On the Namespaces tab, operators **Create** a namespace, **Edit** its labels and annotations, **Stop managing** it, and **Manage again** a namespace that is not managed any more. See [Namespaces](namespaces.md#in-the-ui). When an [automatic install](clusters.md#automatic-installs) failed, the page shows the addon and the reason, and operators get a link to its install page. Admins rotate the token and offboard. An adopted cluster has the `adopted` badge. Its page has no Rotate token, endpoint or login action, and the delete button is named **Release**. While an onboarding or an adopt is not finished, the page says so, and the delete button works. |
+| Cluster (`/clusters/<c>`) | Tabs: Instances, Namespaces, Capabilities, Operations, Activity, Orphans. Operators install and uninstall here. On the Namespaces tab, operators **Create** a namespace, **Edit** its labels and annotations, **Stop managing** it, and **Manage again** a namespace that is not managed any more. See [Namespaces](namespaces.md#in-the-ui). When an [automatic install](clusters.md#automatic-installs) failed, the page shows the addon and the reason, and operators get a link to its install page. Admins offboard, use **Rotate token** and **Change address**, and **Change login** when the cluster logs in with a given token or a client certificate. An adopted cluster has the `adopted` badge. Its page has none of these 3 buttons, and the delete button is named **Release**. While an onboarding or an adopt is not finished, the page says so, and the delete button works. |
 | Install (`/clusters/<c>/install`, `/clusters/<c>/instances/<n>`) | A form made from the version's values schema. Preview shows the merged values, the ArgoCD Application and the Secrets it needs. The same page upgrades an instance and changes its values. See [the install page](#the-install-page). |
 | Operations (`/operations`, `/operations/<id>`) | The operations, with filters. One operation shows its state, gate and message. A waiting one can be cancelled. |
-| Admin: Catalog, ArgoCD, Sources (`/admin/...`) | Admins change the addons that came from the API (addons of a catalog source are read only), add an ArgoCD instance with its token, set or change the token of an instance, reset its delete breaker, and see the catalog sources and inventories. The dialogs to add and edit an overlay say that it [changes running addons](addon-catalog.md#values). The delete of an overlay needs its typed name, and the server refuses it while the overlay is in use. |
+| Admin: Catalog, ArgoCD, Sources (`/admin/...`) | Admins change the addons that came from the API (addons of a catalog source are read only), add an ArgoCD instance with its token, set or change the token of an instance, **Edit** its URL and namespace, stop new clusters on it, **Delete** it, reset its delete breaker, and see the catalog sources and inventories. **Sync now** reads a catalog source at once. The dialogs to add and edit an overlay say that it [changes running addons](addon-catalog.md#values). The delete of an overlay needs its typed name, and the server refuses it while the overlay is in use. |
 
 When the state of an instance is **Unknown**, its health shows as **Unknown** too. The API still has the last health that ArgoCD gave, and that can be old.
 
@@ -27,6 +27,29 @@ When the state of an instance is **Unknown**, its health shows as **Unknown** to
 
   A draft that the page restores later works in the same way.
 - **A version with a required value that has no default** opens with the missing field marked. **Install** and **Update** are off until a **Preview** of the same values is valid.
+
+## Onboard a cluster
+
+Go to **Clusters** and press **Onboard cluster**. Paste the kubeconfig of the cluster or choose the file, give a name, and pick the ArgoCD instance. The server and the CA come from the kubeconfig.
+
+- When the file has many contexts, choose one. Only that context leaves the browser.
+- A kubeconfig that runs a command (`exec`) or points to files on your computer cannot be used. The form says why. See [what a kubeconfig may hold](access-providers.md#what-a-kubeconfig-may-hold).
+- A server such as `127.0.0.1` gives a warning, because ArgoCD mostly cannot reach it. Under **Advanced**, put the address that ArgoCD uses in **Server for ArgoCD**.
+- **Advanced** also has the login with a token, the CA, a proxy, the names of the ServiceAccount, and refs in place of pasted text.
+- With an [inventory](inventories.md), the server, CA and labels come from the inventory. The kubeconfig is used only to log in.
+
+## What you paste
+
+A pasted kubeconfig, token or key of a cluster goes to the server in one request. The server uses it in memory and never stores it. The browser keeps it only while the dialog is open: not in its storage, not in the address and not in a draft.
+
+So runtime-manager cannot use it again later:
+
+- **Rotate token** and **Change address** need the kubeconfig again.
+- **Offboard** cannot log in to the cluster. The ServiceAccount and its token stay there, and the dialog says so. [Delete them by hand](clusters.md#the-serviceaccount-on-the-cluster).
+
+Use a ref (`k8s-secret://...`) in place of pasted text when runtime-manager must log in again by itself. A change that waits for an [approval](approval.md) needs refs too.
+
+The token of an ArgoCD is different: it is stored encrypted, because runtime-manager uses it all the time.
 
 ## Roles
 
@@ -46,5 +69,5 @@ Login: log in with a static token from the config, or with a provider when `auth
 
 **Sign out** ends the session of runtime-manager, not the one at your provider. The browser then goes to the login again. With a provider that still knows you, you are logged in again at once.
 
-These stay API only: login material for a cluster pasted in the browser (the UI sends refs only), onboarding with `client-cert` or `exec` auth, a change of the url of an ArgoCD instance, its delete and its drain, endpoint change, `argocd-auth` changes, and import and adopt of addon instances.
+These stay API only: the `exec` login, onboarding with `client-cert`, and import and adopt of addon instances.
 
