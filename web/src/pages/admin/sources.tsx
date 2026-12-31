@@ -1,14 +1,18 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 import { api } from '@/api/client'
 import { usePollInterval } from '@/api/polling'
 import type { components } from '@/api/schema'
+import { useMe } from '@/api/session'
 import { DataTable, type Column } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { PageHeader } from '@/components/page-header'
 import { Problem } from '@/components/problem'
 import { RelativeTime } from '@/components/relative-time'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { can } from '@/lib/roles'
 
 type Inventory = components['schemas']['InventoryStatus']
 type Source = components['schemas']['CatalogSourceStatus']
@@ -74,11 +78,13 @@ function Section<T extends Status>({
   what,
   query,
   emptyTitle,
+  extra = [],
 }: {
   title: string
   what: 'cluster' | 'addon'
   query: { data?: T[]; error: unknown; refetch: () => unknown }
   emptyTitle: string
+  extra?: Column<T>[]
 }) {
   return (
     <section className="mb-8">
@@ -91,7 +97,7 @@ function Section<T extends Status>({
         <Card className="py-0">
           <DataTable
             label={title}
-            columns={columns<T>(what)}
+            columns={[...columns<T>(what), ...extra]}
             rows={query.data}
             rowKey={(s) => s.name ?? ''}
             empty={<EmptyState title={emptyTitle} />}
@@ -102,8 +108,57 @@ function Section<T extends Status>({
   )
 }
 
+const SYNC_POLL_MS = 5_000
+const SYNC_WAIT_MS = 60_000
+
+// SyncButton asks for a sync, then waits until the source has a new attempt,
+// at most a minute. onWait tells the page to read the list more often.
+function SyncButton({ source, onWait }: { source: Source; onWait: (on: boolean) => void }) {
+  // The last attempt at the time of the click. undefined: not waiting.
+  const [before, setBefore] = useState<string | null | undefined>()
+  const attempt = source.last_attempt_at ?? null
+  const waiting = before !== undefined && before === attempt
+  const mutation = useMutation({
+    mutationFn: async () => {
+      await api.POST('/v1/catalog-sources/{s}:sync', { params: { path: { s: source.name } } })
+    },
+    onSuccess: () => setBefore(attempt),
+  })
+  useEffect(() => {
+    if (!waiting) return
+    onWait(true)
+    const timer = setTimeout(() => setBefore(undefined), SYNC_WAIT_MS)
+    return () => {
+      clearTimeout(timer)
+      onWait(false)
+    }
+  }, [waiting, onWait])
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <Button
+        variant="outline"
+        size="sm"
+        aria-label={`Sync ${source.name} now`}
+        disabled={waiting || mutation.isPending}
+        onClick={() => mutation.mutate()}
+      >
+        Sync now
+      </Button>
+      {waiting && (
+        <span role="status" className="text-muted-foreground text-xs">
+          Sync asked
+        </span>
+      )}
+      {mutation.error && <Problem error={mutation.error} />}
+    </div>
+  )
+}
+
 export default function Sources() {
+  const { data: me } = useMe()
   const interval = usePollInterval()
+  const [syncing, setSyncing] = useState(false)
+  const fast = usePollInterval(SYNC_POLL_MS)
   const inventories = useQuery({
     queryKey: ['inventories'],
     queryFn: async () => (await api.GET('/v1/inventories')).data?.items ?? [],
@@ -113,7 +168,7 @@ export default function Sources() {
   const sources = useQuery({
     queryKey: ['catalog-sources'],
     queryFn: async () => (await api.GET('/v1/catalog-sources')).data?.items ?? [],
-    refetchInterval: interval,
+    refetchInterval: syncing ? fast : interval,
     refetchIntervalInBackground: false,
   })
   return (
@@ -134,6 +189,17 @@ export default function Sources() {
         what="addon"
         query={sources}
         emptyTitle="No catalog sources are configured"
+        extra={
+          can(me, 'admin')
+            ? [
+                {
+                  id: 'actions',
+                  header: 'Actions',
+                  cell: (s) => <SyncButton source={s} onWait={setSyncing} />,
+                },
+              ]
+            : []
+        }
       />
     </>
   )
