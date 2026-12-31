@@ -14,6 +14,7 @@ import (
 func TestRoutesUIAndAPI(t *testing.T) {
 	idp := fakeidp.New(t, "rm")
 	r := loginServer(t, idp, "", server.WithVersion("v9.9.9"))
+	waitForProvider(t, r)
 
 	// The API: /v1/me needs a login, so it is a 401 problem, not the UI.
 	if code, body := r.get(t, "/v1/me"); code != 401 || strings.Contains(body, "<html") {

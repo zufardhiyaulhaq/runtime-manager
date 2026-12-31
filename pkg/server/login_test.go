@@ -88,11 +88,25 @@ func (r *running) metric(t *testing.T, name string) string {
 	return ""
 }
 
+// waitForProvider waits until the server has discovered the provider. The
+// service is ready before that, so a login right after the start can be 503.
+func waitForProvider(t *testing.T, r *running) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for r.metric(t, "runtime_manager_oidc_ready") != "1" {
+		if time.Now().After(deadline) {
+			t.Fatal("the server did not discover the identity provider in 10 s")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // browserLogin logs in through the provider with a cookie jar, as a browser
 // does, and returns the session cookie. It fails the test when the login
 // does not end on /v1/me as user:user@example.com.
 func browserLogin(t *testing.T, r *running) *http.Cookie {
 	t.Helper()
+	waitForProvider(t, r)
 	jar, _ := cookiejar.New(nil)
 	c := &http.Client{Jar: jar}
 	resp, err := c.Get(r.url + "/auth/login?return_to=/v1/me")
