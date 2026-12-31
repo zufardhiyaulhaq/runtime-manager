@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import { Link } from 'react-router'
 import { api } from '@/api/client'
@@ -215,6 +215,160 @@ function TokenDialog({
   )
 }
 
+// useInstance reads one instance and its ETag when a dialog opens. It reads
+// once, so the ETag stays the one of what the user saw.
+function useInstance(name: string) {
+  return useQuery({
+    queryKey: ['argocd-instance', name],
+    gcTime: 0,
+    staleTime: Infinity,
+    queryFn: async () => {
+      const { data, response } = await api.GET('/v1/argocd-instances/{i}', {
+        params: { path: { i: name } },
+      })
+      return { instance: data ?? ({} as Instance), etag: response.headers.get('ETag') ?? '' }
+    },
+  })
+}
+
+function EditDialog({ name, onClose }: { name: string; onClose: () => void }) {
+  const client = useQueryClient()
+  const q = useInstance(name)
+  const now = q.data?.instance
+  // Only what the user changed.
+  const [edits, setEdits] = useState<{ url?: string; ns?: string; draining?: boolean }>({})
+  const [token, setToken] = useState('')
+  const [saved, setSaved] = useState(false)
+  const url = edits.url ?? now?.url ?? ''
+  const ns = edits.ns ?? now?.namespace ?? ''
+  const draining = edits.draining ?? now?.status === 'draining'
+  // The server keeps the token when only a / at the end differs.
+  const bare = (u: string) => u.trim().replace(/\/+$/, '')
+  const newUrl = now !== undefined && bare(url) !== bare(now.url ?? '')
+  const urlBad = url !== '' && !isHttpUrl(url)
+  const patch = {
+    ...(newUrl ? { url: url.trim() } : {}),
+    ...(now && ns.trim() !== now.namespace ? { namespace: ns.trim() } : {}),
+    ...(now && draining !== (now.status === 'draining')
+      ? { status: draining ? 'draining' : 'active' }
+      : {}),
+  }
+  const mutation = useMutation({
+    mutationFn: async () => {
+      if (!saved) {
+        await api.PATCH('/v1/argocd-instances/{i}', {
+          params: { path: { i: name }, header: { 'If-Match': q.data?.etag ?? '' } },
+          // The generated type of this body is an empty object.
+          body: patch as unknown as Record<string, never>,
+        })
+        setSaved(true)
+        await client.invalidateQueries({ queryKey: ['list'] })
+      }
+      if (newUrl && token.trim() !== '') await putToken(name, token.trim())
+    },
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ['list'] })
+      onClose()
+    },
+  })
+  const ready = saved
+    ? token.trim() !== ''
+    : Object.keys(patch).length > 0 && url.trim() !== '' && !urlBad && ns.trim() !== ''
+  return (
+    <ConfirmDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Edit ${name}`}
+      description="The ArgoCD that runtime-manager sends its Applications to."
+      confirmLabel={saved ? 'Save token' : 'Save'}
+      pending={!ready || !q.data?.etag || mutation.isPending}
+      onConfirm={() => mutation.mutate()}
+    >
+      {q.error ? (
+        <Problem error={q.error} onRetry={() => void q.refetch()} />
+      ) : !now ? (
+        <Skeleton aria-busy="true" className="h-24" />
+      ) : (
+        <div className="flex flex-col gap-3">
+          <Field
+            label="URL"
+            value={url}
+            onChange={(v) => setEdits((e) => ({ ...e, url: v }))}
+            disabled={saved}
+            hint="A new URL removes the stored token."
+            error={urlBad ? 'Enter a full http or https URL.' : undefined}
+          />
+          {newUrl && (
+            <Field
+              label="ArgoCD token"
+              type="password"
+              value={token}
+              onChange={setToken}
+              hint={`The API token of an account of the ArgoCD at the new URL. ${TOKEN_HINT} Leave it empty to set it later. Nothing runs until then.`}
+            />
+          )}
+          <Field
+            label="Namespace"
+            value={ns}
+            onChange={(v) => setEdits((e) => ({ ...e, ns: v }))}
+            disabled={saved}
+            hint="It cannot change while clusters use this instance."
+          />
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={draining}
+              disabled={saved}
+              onChange={(e) => setEdits((o) => ({ ...o, draining: e.target.checked }))}
+              className="mt-1"
+            />
+            <span>Stop new clusters. The clusters that use this instance stay.</span>
+          </label>
+        </div>
+      )}
+      {saved && mutation.error !== null && (
+        <p className="text-sm">
+          The new URL is saved, but its token is not stored. Nothing runs on its clusters until it
+          has one.
+        </p>
+      )}
+      {mutation.error && <MutationError error={mutation.error} />}
+    </ConfirmDialog>
+  )
+}
+
+function DeleteDialog({ name, onClose }: { name: string; onClose: () => void }) {
+  const client = useQueryClient()
+  const q = useInstance(name)
+  const mutation = useMutation({
+    mutationFn: async () => {
+      await api.DELETE('/v1/argocd-instances/{i}', {
+        params: { path: { i: name }, header: { 'If-Match': q.data?.etag ?? '' } },
+      })
+    },
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ['list'] })
+      onClose()
+    },
+  })
+  return (
+    <ConfirmDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Delete ${name}`}
+      description="runtime-manager forgets this ArgoCD and its token. Nothing changes in ArgoCD. Offboard or release its clusters first."
+      confirmLabel="Delete instance"
+      typeToConfirm={name}
+      destructive
+      pending={!q.data?.etag || mutation.isPending}
+      onConfirm={() => mutation.mutate()}
+    >
+      {q.error && <Problem error={q.error} onRetry={() => void q.refetch()} />}
+      {mutation.error && <MutationError error={mutation.error} />}
+    </ConfirmDialog>
+  )
+}
+
 function ResetDialog({ name, onClose }: { name: string; onClose: () => void }) {
   const client = useQueryClient()
   const mutation = useMutation({
@@ -249,6 +403,8 @@ export default function ArgoCD() {
   const [creating, setCreating] = useState(false)
   const [reset, setReset] = useState<string | null>(null)
   const [tokenFor, setTokenFor] = useState<Instance | null>(null)
+  const [editing, setEditing] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<string | null>(null)
   const list = useCursorList<Instance>('/v1/argocd-instances', { limit: 50 })
 
   const columns: Column<Instance>[] = [
@@ -332,6 +488,22 @@ export default function ArgoCD() {
               Reset breaker
             </Button>
           )}
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={`Edit ${i.name}`}
+            onClick={() => setEditing(i.name ?? '')}
+          >
+            Edit
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={`Delete ${i.name}`}
+            onClick={() => setDeleting(i.name ?? '')}
+          >
+            Delete
+          </Button>
         </span>
       ),
     })
@@ -366,6 +538,8 @@ export default function ArgoCD() {
       )}
       {creating && <CreateDialog onClose={() => setCreating(false)} />}
       {reset !== null && <ResetDialog name={reset} onClose={() => setReset(null)} />}
+      {editing !== null && <EditDialog name={editing} onClose={() => setEditing(null)} />}
+      {deleting !== null && <DeleteDialog name={deleting} onClose={() => setDeleting(null)} />}
       {tokenFor !== null && (
         <TokenDialog
           name={tokenFor.name ?? ''}

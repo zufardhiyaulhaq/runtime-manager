@@ -28,7 +28,7 @@ export function ConfirmDialog(props: Props) {
   const { open, onOpenChange } = props
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="max-h-[90vh] overflow-y-auto">
         {/* The key resets the typed text each time the dialog opens. */}
         <Body {...props} key={String(open)} />
       </DialogContent>

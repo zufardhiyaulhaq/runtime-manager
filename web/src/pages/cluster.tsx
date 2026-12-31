@@ -12,6 +12,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { can } from '@/lib/roles'
 import { OffboardDialog, RELOAD, RotateDialog, UninstallDialog } from './cluster-actions'
+import { AddressDialog, canChangeLogin, LoginDialog } from './cluster-login'
 import {
   ActivityTab,
   CapabilitiesTab,
@@ -40,8 +41,8 @@ export default function Cluster() {
   const [params, setParams] = useSearchParams()
   const [uninstall, setUninstall] = useState<string | null>(null)
   const [offboard, setOffboard] = useState(false)
-  const [rotate, setRotate] = useState(false)
-  const [rotated, setRotated] = useState(false)
+  const [login, setLogin] = useState<'rotate' | 'address' | 'login' | null>(null)
+  const [done, setDone] = useState('')
   // The ETag the user saw when a dialog opened. A refetch must not change it.
   const [pinned, setPinned] = useState('')
 
@@ -87,6 +88,11 @@ export default function Cluster() {
   const onboarding = cluster.state === 'ONBOARDING'
   const notInstalled = cluster.auto_install_errors ?? []
   const labels = Object.entries(cluster.labels ?? {}).map(([k, v]) => `${k}=${v}`)
+  // Only for a change that this page made itself.
+  const pinAgain = async () => {
+    const { data } = await q.refetch()
+    if (data?.etag) setPinned(data.etag)
+  }
 
   return (
     <>
@@ -109,18 +115,29 @@ export default function Cluster() {
                 <Link to={`/clusters/${encodeURIComponent(c)}/install`}>Install</Link>
               </Button>
             )}
-            {isAdmin && !adopted && cluster.state === 'READY' && (
-              <Button
-                variant="outline"
-                disabled={noRv}
-                onClick={() => {
-                  setPinned(etag ?? '')
-                  setRotate(true)
-                }}
-              >
-                Rotate token
-              </Button>
-            )}
+            {isAdmin &&
+              !adopted &&
+              cluster.state === 'READY' &&
+              (
+                [
+                  ['rotate', 'Rotate token'],
+                  ['address', 'Change address'],
+                  ...(canChangeLogin(cluster) ? [['login', 'Change login'] as const] : []),
+                ] as const
+              ).map(([kind, label]) => (
+                <Button
+                  key={kind}
+                  variant="outline"
+                  disabled={noRv}
+                  onClick={() => {
+                    setPinned(etag ?? '')
+                    setDone('')
+                    setLogin(kind)
+                  }}
+                >
+                  {label}
+                </Button>
+              ))}
             {isAdmin && !offboarded && (
               <Button
                 variant="destructive"
@@ -204,7 +221,7 @@ export default function Cluster() {
           </Problem>
         )}
         {isAdmin && noRv && <p role="alert">{RELOAD}</p>}
-        {rotated && <p role="status">Token rotated.</p>}
+        {done && <p role="status">{done}</p>}
       </div>
 
       <Tabs value={tab} onValueChange={(v) => setParams({ tab: v }, { replace: true })}>
@@ -248,17 +265,41 @@ export default function Cluster() {
           <OffboardDialog
             cluster={c}
             adopted={adopted}
+            madeAccount={!adopted && cluster.auth_strategy === 'serviceaccount-token'}
             etag={pinned}
             open={offboard}
             onOpenChange={setOffboard}
           />
-          <RotateDialog
-            cluster={c}
-            etag={pinned}
-            open={rotate}
-            onOpenChange={setRotate}
-            onRotated={() => setRotated(true)}
-          />
+          {/* Each one can hold a login, so it is mounted only while it is open. */}
+          {login === 'rotate' && (
+            <RotateDialog
+              cluster={c}
+              etag={pinned}
+              open
+              onOpenChange={(o) => !o && setLogin(null)}
+              onPartlySaved={pinAgain}
+              onRotated={() => setDone('Token rotated.')}
+            />
+          )}
+          {login === 'address' && (
+            <AddressDialog
+              cluster={cluster}
+              etag={pinned}
+              open
+              onOpenChange={(o) => !o && setLogin(null)}
+              onPartlySaved={pinAgain}
+            />
+          )}
+          {login === 'login' && (
+            <LoginDialog
+              cluster={cluster}
+              etag={pinned}
+              open
+              onOpenChange={(o) => !o && setLogin(null)}
+              onPartlySaved={pinAgain}
+              onChanged={() => setDone('Login changed.')}
+            />
+          )}
         </>
       )}
     </>

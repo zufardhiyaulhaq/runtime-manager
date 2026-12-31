@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState, type FormEvent } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { api } from '@/api/client'
 import type { components } from '@/api/schema'
@@ -11,7 +11,10 @@ import {
   text,
   type ClusterMeta,
 } from '@/components/cluster-fields'
+import { EMPTY_KUBECONFIG, KubeconfigField, pickedContext } from '@/components/kubeconfig-field'
 import { NativeSelect } from '@/components/native-select'
+import { PemField } from '@/components/pem-field'
+import { BOTH, TextField } from '@/components/text-field'
 import { Problem } from '@/components/problem'
 import { Button } from '@/components/ui/button'
 import {
@@ -23,68 +26,94 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { toBase64 } from '@/lib/kubeconfig'
 
 type OnboardRequest = components['schemas']['OnboardRequest']
 type Inventory = components['schemas']['InventoryStatus']
 
 const NAME_PATTERN = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/
 const BUILTIN = 'builtin'
-const STRATEGIES = ['serviceaccount-token', 'provided-token'] as const
-type Strategy = (typeof STRATEGIES)[number]
+type Strategy = 'serviceaccount-token' | 'provided-token'
 
-function buildRequest(f: {
+const LOGINS: { value: Strategy; label: string }[] = [
+  { value: 'serviceaccount-token', label: 'ServiceAccount (recommended)' },
+  { value: 'provided-token', label: 'Token' },
+]
+
+// Endpoint is how ArgoCD reaches the cluster. The CA is PEM text here.
+type Endpoint = { server: string; ca: string; serverName: string; proxyUrl: string }
+
+type Refs = { kubeconfig: string; ca: string; token: string }
+
+type ServiceAccount = { namespace: string; name: string; clusterRole: string }
+
+type FormState = {
   name: string
   inventory: string
   argocd: string
   meta: ClusterMeta
-  server: string
-  caRef: string
-  serverName: string
-  proxyUrl: string
-  certRef: string
   strategy: Strategy
-  kubeconfigRef: string
-  saNamespace: string
-  saName: string
-  clusterRole: string
-  tokenRef: string
-}): OnboardRequest {
-  const config: Record<string, string> = {}
-  const set = (k: string, v: string) => {
-    const t = text(v)
-    if (t) config[k] = t
+  // The payload of the pasted kubeconfig. Empty when there is none.
+  kubeconfig: string
+  token: string
+  endpoint: Endpoint
+  refs: Refs
+  sa: ServiceAccount
+}
+
+// compact leaves out each field that is empty.
+function compact<T extends Record<string, string>>(o: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(o)
+      .map(([k, v]) => [k, v.trim()])
+      .filter(([, v]) => v !== ''),
+  ) as Partial<T>
+}
+
+function buildAuth(f: FormState): OnboardRequest['auth'] {
+  const config =
+    f.strategy === 'serviceaccount-token'
+      ? compact({
+          namespace: f.sa.namespace,
+          name: f.sa.name,
+          cluster_role: f.sa.clusterRole,
+        })
+      : compact({ token_ref: f.refs.token })
+  return {
+    strategy: f.strategy,
+    // The generated types for config and material are empty objects. Both take
+    // string fields.
+    ...(Object.keys(config).length > 0 ? { config: config as Record<string, never> } : {}),
+    ...(f.strategy === 'provided-token' && f.token.trim() !== ''
+      ? { material: { token: f.token.trim() } as unknown as Record<string, never> }
+      : {}),
   }
-  if (f.strategy === 'serviceaccount-token') {
-    set('namespace', f.saNamespace)
-    set('name', f.saName)
-    set('cluster_role', f.clusterRole)
-  } else {
-    set('token_ref', f.tokenRef)
-  }
+}
+
+function buildRequest(f: FormState): OnboardRequest {
   const req: OnboardRequest = {
     name: f.name.trim(),
     inventory: f.inventory,
     argocd_instance: f.argocd,
-    auth: {
-      strategy: f.strategy,
-      // The generated type for config is an empty object. It takes string fields.
-      ...(Object.keys(config).length > 0 ? { config: config as Record<string, never> } : {}),
-    },
+    auth: buildAuth(f),
   }
-  if (f.strategy === 'serviceaccount-token' && text(f.kubeconfigRef)) {
+  if (f.strategy === 'serviceaccount-token') {
+    const access = compact({ kubeconfig: f.kubeconfig, kubeconfig_ref: f.refs.kubeconfig })
     // The server defaults access.provider to inline.
-    req.access = { kubeconfig_ref: text(f.kubeconfigRef) } as OnboardRequest['access']
+    if (Object.keys(access).length > 0) req.access = access as OnboardRequest['access']
   }
   // With an inventory, env, provider, labels and endpoint come from it.
   // Sending them is a 400.
   if (f.inventory === BUILTIN) {
     Object.assign(req, metaRequest(f.meta))
     req.argocd_endpoint = {
-      server: f.server.trim(),
-      ...(text(f.caRef) ? { ca_ref: text(f.caRef) } : {}),
-      ...(text(f.serverName) ? { server_name: text(f.serverName) } : {}),
-      ...(text(f.proxyUrl) ? { proxy_url: text(f.proxyUrl) } : {}),
-      ...(text(f.certRef) ? { client_cert_ref: text(f.certRef) } : {}),
+      server: f.endpoint.server.trim(),
+      ...compact({
+        ca_data: f.endpoint.ca.trim() === '' ? '' : toBase64(f.endpoint.ca),
+        ca_ref: f.refs.ca,
+        server_name: f.endpoint.serverName,
+        proxy_url: f.endpoint.proxyUrl,
+      }),
     }
   }
   return req
@@ -104,60 +133,91 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
   const [inventory, setInventory] = useState<string | null>(null)
   const [argocd, setArgocd] = useState(instances.length === 1 ? (instances[0] ?? '') : '')
   const [meta, setMeta] = useState(EMPTY_META)
-  const [server, setServer] = useState('')
-  const [caRef, setCaRef] = useState('')
-  const [serverName, setServerName] = useState('')
-  const [proxyUrl, setProxyUrl] = useState('')
-  const [certRef, setCertRef] = useState('')
+  const [advanced, setAdvanced] = useState(false)
   const [strategy, setStrategy] = useState<Strategy>('serviceaccount-token')
-  const [kubeconfigRef, setKubeconfigRef] = useState('')
-  const [saNamespace, setSaNamespace] = useState('')
-  const [saName, setSaName] = useState('')
-  const [clusterRole, setClusterRole] = useState('')
-  const [tokenRef, setTokenRef] = useState('')
+  // The kubeconfig and the token hold a login. They stay in this state only.
+  const [kubeconfig, setKubeconfig] = useState(EMPTY_KUBECONFIG)
+  const [token, setToken] = useState('')
+  // Only what the user typed. Every other field comes from the kubeconfig.
+  const [edits, setEdits] = useState<Partial<Endpoint>>({})
+  const [refs, setRefs] = useState<Refs>({ kubeconfig: '', ca: '', token: '' })
+  const [sa, setSa] = useState<ServiceAccount>({ namespace: '', name: '', clusterRole: '' })
+  const advancedId = useId()
 
   const names = (inventories.data ?? []).map((i) => i.name)
   const chosen = inventory ?? names[0] ?? BUILTIN
   const nameBad = name !== '' && (name.length > 63 || !NAME_PATTERN.test(name))
 
+  const usesSa = strategy === 'serviceaccount-token'
+  const found = pickedContext(kubeconfig, usesSa)
+  // Its server and CA are good, but its login is not.
+  const onlyLoginBad = !found && pickedContext(kubeconfig, false) !== null
+  const endpoint: Endpoint = {
+    server: edits.server ?? found?.server ?? '',
+    // A CA ref takes the place of the CA of the kubeconfig.
+    ca: edits.ca ?? (text(refs.ca) ? '' : (found?.caPem ?? '')),
+    serverName: edits.serverName ?? found?.serverName ?? '',
+    proxyUrl: edits.proxyUrl ?? found?.proxyUrl ?? '',
+  }
+  const pasted = kubeconfig.text.trim() !== ''
+  const bothKubeconfig = usesSa && pasted && !!text(refs.kubeconfig)
+  const bothCa = chosen === BUILTIN && !!text(endpoint.ca) && !!text(refs.ca)
+  const bothToken = !usesSa && !!text(token) && !!text(refs.token)
+  const blocked = (pasted && !found) || bothKubeconfig || bothCa || bothToken
+
+  const edit = (patch: Partial<Endpoint>) => setEdits((e) => ({ ...e, ...patch }))
+  const setRef = (patch: Partial<Refs>) => setRefs((r) => ({ ...r, ...patch }))
+
+  // The mutation takes no variables: TanStack Query keeps them in its cache,
+  // and this request can hold a login.
   const mutation = useMutation({
-    mutationFn: async (body: OnboardRequest) => {
-      const { data } = await api.POST('/v1/clusters', { body })
-      return data
+    gcTime: 0,
+    mutationFn: async () => {
+      const body = buildRequest({
+        name,
+        inventory: chosen,
+        argocd,
+        meta,
+        strategy,
+        kubeconfig: found?.payload ?? '',
+        token,
+        endpoint,
+        refs,
+        sa,
+      })
+      await api.POST('/v1/clusters', { body })
+      return body.name
     },
-    onSuccess: (_data, body) => {
+    onSuccess: (cluster) => {
       void qc.invalidateQueries({ queryKey: ['list', '/v1/clusters'] })
       void qc.invalidateQueries({ queryKey: ['summary'] })
       onClose()
-      void navigate(`/clusters/${encodeURIComponent(body.name)}`)
+      void navigate(`/clusters/${encodeURIComponent(cluster)}`)
     },
   })
 
   function submit(e: FormEvent) {
     e.preventDefault()
-    mutation.mutate(
-      buildRequest({
-        name,
-        inventory: chosen,
-        argocd,
-        meta,
-        server,
-        caRef,
-        serverName,
-        proxyUrl,
-        certRef,
-        strategy,
-        kubeconfigRef,
-        saNamespace,
-        saName,
-        clusterRole,
-        tokenRef,
-      }),
-    )
+    if (!blocked && !mutation.isPending) mutation.mutate()
   }
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
+      <KubeconfigField
+        value={kubeconfig}
+        onChange={setKubeconfig}
+        loginUsed={usesSa}
+        hint={
+          usesSa
+            ? 'runtime-manager uses it for this request only and never stores it. The server and the CA come from it.'
+            : 'Only the server and the CA are read from it. It is not sent.'
+        }
+      />
+      {onlyLoginBad && (
+        <p className="text-sm">
+          You can still use its server and CA with a token: open Advanced and choose Login: Token.
+        </p>
+      )}
       <Field
         label="Name"
         hint={
@@ -177,21 +237,23 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
           />
         )}
       </Field>
-      <Field
-        label="Inventory"
-        hint="An inventory gives the environment, provider, labels and endpoint."
-      >
-        {(id) => (
-          <NativeSelect id={id} value={chosen} onChange={(e) => setInventory(e.target.value)}>
-            {names.map((n) => (
-              <option key={n} value={n}>
-                {n}
-              </option>
-            ))}
-            <option value={BUILTIN}>builtin (enter the details here)</option>
-          </NativeSelect>
-        )}
-      </Field>
+      {names.length > 0 && (
+        <Field
+          label="Inventory"
+          hint="An inventory gives the environment, provider, labels and endpoint."
+        >
+          {(id) => (
+            <NativeSelect id={id} value={chosen} onChange={(e) => setInventory(e.target.value)}>
+              {names.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+              <option value={BUILTIN}>builtin (enter the details here)</option>
+            </NativeSelect>
+          )}
+        </Field>
+      )}
       <Field label="ArgoCD instance">
         {(id) => (
           <NativeSelect id={id} value={argocd} onChange={(e) => setArgocd(e.target.value)}>
@@ -204,114 +266,145 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
           </NativeSelect>
         )}
       </Field>
+      {chosen === BUILTIN && <ClusterFields value={meta} onChange={setMeta} />}
 
-      {chosen === BUILTIN && (
-        <>
-          <ClusterFields value={meta} onChange={setMeta} />
-          <Field label="API server URL">
-            {(id) => (
-              <Input
-                id={id}
-                type="url"
-                placeholder="https://k8s.example.com:6443"
-                value={server}
-                onChange={(e) => setServer(e.target.value)}
-              />
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="self-start"
+        aria-expanded={advanced}
+        aria-controls={advancedId}
+        onClick={() => setAdvanced((o) => !o)}
+      >
+        Advanced
+      </Button>
+      <div id={advancedId} hidden={!advanced} className={advanced ? 'flex flex-col gap-4' : ''}>
+        {advanced && (
+          <>
+            <Field
+              label="Login"
+              hint={
+                usesSa
+                  ? 'How ArgoCD logs in. runtime-manager makes the ServiceAccount kube-system/argocd-manager with the ClusterRole cluster-admin, unless you give other values below.'
+                  : 'How ArgoCD logs in. It uses the token that you give, and runtime-manager makes nothing on the cluster.'
+              }
+            >
+              {(id) => (
+                <NativeSelect
+                  id={id}
+                  value={strategy}
+                  onChange={(e) => setStrategy(e.target.value as Strategy)}
+                >
+                  {LOGINS.map((l) => (
+                    <option key={l.value} value={l.value}>
+                      {l.label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              )}
+            </Field>
+            {usesSa ? (
+              <>
+                <TextField
+                  label="Kubeconfig ref"
+                  hint={
+                    bothKubeconfig
+                      ? BOTH
+                      : 'In place of a pasted kubeconfig, for example k8s-secret://ns/name/key. runtime-manager can then log in again later.'
+                  }
+                  value={refs.kubeconfig}
+                  onChange={(kubeconfig) => setRef({ kubeconfig })}
+                  mono
+                />
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <TextField
+                    label="ServiceAccount namespace"
+                    value={sa.namespace}
+                    onChange={(namespace) => setSa({ ...sa, namespace })}
+                    placeholder="kube-system"
+                  />
+                  <TextField
+                    label="ServiceAccount name"
+                    value={sa.name}
+                    onChange={(n) => setSa({ ...sa, name: n })}
+                    placeholder="argocd-manager"
+                  />
+                  <TextField
+                    label="Cluster role"
+                    value={sa.clusterRole}
+                    onChange={(clusterRole) => setSa({ ...sa, clusterRole })}
+                    placeholder="cluster-admin"
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <TextField
+                  label="Token"
+                  type="password"
+                  hint="runtime-manager gives it to ArgoCD and never stores it."
+                  value={token}
+                  onChange={setToken}
+                />
+                <TextField
+                  label="Token ref"
+                  hint={
+                    bothToken
+                      ? BOTH
+                      : 'In place of a pasted token, for example k8s-secret://ns/name/token.'
+                  }
+                  value={refs.token}
+                  onChange={(t) => setRef({ token: t })}
+                  mono
+                />
+              </>
             )}
-          </Field>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="CA ref (optional)">
-              {(id) => <Input id={id} value={caRef} onChange={(e) => setCaRef(e.target.value)} />}
-            </Field>
-            <Field label="Server name (optional)">
-              {(id) => (
-                <Input id={id} value={serverName} onChange={(e) => setServerName(e.target.value)} />
-              )}
-            </Field>
-            <Field label="Proxy URL (optional)">
-              {(id) => (
-                <Input id={id} value={proxyUrl} onChange={(e) => setProxyUrl(e.target.value)} />
-              )}
-            </Field>
-            <Field label="Client cert ref (optional)">
-              {(id) => (
-                <Input id={id} value={certRef} onChange={(e) => setCertRef(e.target.value)} />
-              )}
-            </Field>
-          </div>
-        </>
-      )}
-
-      <Field label="Auth strategy">
-        {(id) => (
-          <NativeSelect
-            id={id}
-            value={strategy}
-            onChange={(e) => setStrategy(e.target.value as Strategy)}
-          >
-            {STRATEGIES.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </NativeSelect>
+            {chosen === BUILTIN && (
+              <>
+                <TextField
+                  label="Server for ArgoCD"
+                  type="url"
+                  hint="Change it when ArgoCD reaches the cluster at another address."
+                  placeholder="https://k8s.example.com:6443"
+                  value={endpoint.server}
+                  onChange={(server) => edit({ server })}
+                />
+                <PemField
+                  label="CA certificate (PEM)"
+                  value={endpoint.ca}
+                  onChange={(ca) => edit({ ca })}
+                />
+                <TextField
+                  label="CA ref"
+                  hint={bothCa ? BOTH : 'In place of a CA certificate.'}
+                  value={refs.ca}
+                  onChange={(ca) => setRef({ ca })}
+                  mono
+                />
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <TextField
+                    label="Server name (optional)"
+                    value={endpoint.serverName}
+                    onChange={(serverName) => edit({ serverName })}
+                  />
+                  <TextField
+                    label="Proxy URL (optional)"
+                    value={endpoint.proxyUrl}
+                    onChange={(proxyUrl) => edit({ proxyUrl })}
+                  />
+                </div>
+              </>
+            )}
+          </>
         )}
-      </Field>
-      {strategy === 'serviceaccount-token' ? (
-        <>
-          <Field
-            label="Kubeconfig ref"
-            hint="A credential ref, for example k8s-secret://ns/name/key."
-          >
-            {(id) => (
-              <Input
-                id={id}
-                value={kubeconfigRef}
-                onChange={(e) => setKubeconfigRef(e.target.value)}
-                className="font-mono"
-              />
-            )}
-          </Field>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Field label="ServiceAccount namespace (optional)">
-              {(id) => (
-                <Input
-                  id={id}
-                  value={saNamespace}
-                  onChange={(e) => setSaNamespace(e.target.value)}
-                />
-              )}
-            </Field>
-            <Field label="ServiceAccount name (optional)">
-              {(id) => <Input id={id} value={saName} onChange={(e) => setSaName(e.target.value)} />}
-            </Field>
-            <Field label="Cluster role (optional)">
-              {(id) => (
-                <Input
-                  id={id}
-                  value={clusterRole}
-                  onChange={(e) => setClusterRole(e.target.value)}
-                />
-              )}
-            </Field>
-          </div>
-        </>
-      ) : (
-        <Field label="Token ref" hint="A credential ref, for example k8s-secret://ns/name/token.">
-          {(id) => (
-            <Input
-              id={id}
-              value={tokenRef}
-              onChange={(e) => setTokenRef(e.target.value)}
-              className="font-mono"
-            />
-          )}
-        </Field>
+      </div>
+      {/* A conflict in a closed Advanced would block with no reason. */}
+      {!advanced && (bothKubeconfig || bothCa || bothToken) && (
+        <p role="alert" className="text-destructive text-sm">
+          {BOTH} See Advanced.
+        </p>
       )}
-      <p className="text-muted-foreground text-xs">
-        Pasting a kubeconfig, token or key is only possible through the API. The UI takes credential
-        refs only.
-      </p>
 
       {inventories.error && <Problem error={inventories.error} />}
       {mutation.error && <Problem error={mutation.error} />}
@@ -319,7 +412,7 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
         <Button type="button" variant="outline" onClick={onClose}>
           Cancel
         </Button>
-        <Button type="submit" disabled={mutation.isPending}>
+        <Button type="submit" disabled={blocked || mutation.isPending}>
           {mutation.isPending ? 'Onboarding…' : 'Onboard'}
         </Button>
       </DialogFooter>

@@ -2417,6 +2417,49 @@ func TestE2E(t *testing.T) {
 			t.Fatalf("ServiceAccount argocd-manager after the offboard: err %v, want not found", err)
 		}
 	})
+	// What the Onboard form of the UI sends for a pasted kubeconfig: the
+	// kubeconfig in access.kubeconfig, and its CA in argocd_endpoint.ca_data.
+	ok = ok && t.Run("TestE2EPastedKubeconfig", func(t *testing.T) {
+		use(t)
+		kc, err := clientcmd.Load(kc1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ca []byte
+		for _, cl := range kc.Clusters {
+			ca = cl.CertificateAuthorityData
+		}
+		if len(ca) == 0 || len(kc.Clusters) != 1 {
+			t.Fatalf("no single cluster CA in %s", env["E2E_TARGET1_KUBECONFIG"])
+		}
+		m, _ := c.must(201, "POST", "/v1/clusters", map[string]any{
+			"name": t1, "inventory": "builtin", "argocd_instance": "a1",
+			"argocd_endpoint": map[string]any{"server": ep1, "ca_data": base64.StdEncoding.EncodeToString(ca)},
+			"auth":            map[string]any{"strategy": "serviceaccount-token"},
+			"access":          map[string]any{"kubeconfig": base64.StdEncoding.EncodeToString(kc1)},
+		})
+		if m["state"] != "READY" || m["auth_strategy"] != "serviceaccount-token" {
+			t.Fatalf("onboard with a pasted kubeconfig = %v", m)
+		}
+		ad.wantServers(t1, ep1)
+		for _, where := range kubeconfigLeaks(t, env["E2E_DATABASE_URL"], kc1Secrets) {
+			t.Errorf("the pasted kubeconfig is in %s", where)
+		}
+		// Nothing kept the kubeconfig, so the offboard cannot log in. The
+		// ServiceAccount stays, as the Offboard dialog says. Delete it here, so
+		// the next subtests start clean.
+		c.offboard(ad, t1, "orphan", "offboard orphan of the pasted cluster")
+		ad.wantServers(t1)
+		if _, err := k1.CoreV1().ServiceAccounts("kube-system").Get(bg, "argocd-manager", metav1.GetOptions{}); err != nil {
+			t.Fatalf("ServiceAccount argocd-manager after the offboard: %v, want it to stay", err)
+		}
+		if err := k1.RbacV1().ClusterRoleBindings().Delete(bg, "argocd-manager", metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := k1.CoreV1().ServiceAccounts("kube-system").Delete(bg, "argocd-manager", metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	// M7: adopt clusters that ArgoCD already has. The owner's record is at the
 	// server of target 2, which no cluster uses now: both targets are
 	// OFFBOARDED, and the UI subtest below onboards target 1 only.

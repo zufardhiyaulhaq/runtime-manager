@@ -103,7 +103,7 @@ runtime-manager looks in every pass (`reconcile.interval`) while a server is res
 | `client-cert` | A client certificate and key. |
 | `exec` | An exec plugin, for example a cloud login command. |
 
-Secrets are sent as refs (`k8s-secret://...`) or as `material`, which is used in memory and never stored.
+Secrets are sent as refs (`k8s-secret://...`) or as `material`, which is used in memory and never stored. The same is true for a kubeconfig in `access.kubeconfig`. In the UI you can paste all of them: see [what you paste](ui.md#what-you-paste).
 
 ### The ServiceAccount on the cluster
 

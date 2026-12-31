@@ -695,3 +695,377 @@ describe('Failed reads and the rv', () => {
     },
   )
 })
+
+const KUBECONFIG = JSON.stringify({
+  'current-context': 'a',
+  contexts: [{ name: 'a', context: { cluster: 'a', user: 'admin' } }],
+  clusters: [
+    {
+      name: 'a',
+      cluster: {
+        server: 'https://new.example.com:6443',
+        'certificate-authority-data': btoa('PEM-NEW'),
+      },
+    },
+  ],
+  users: [{ name: 'admin', user: { token: 'MARK-TOKEN' } }],
+})
+
+type Json = Record<string, unknown>
+type Sent = { method: string; path: string; ifMatch: string | null; body: Json }
+
+// record answers the login calls and keeps what the page sent.
+function record(answer?: () => Response) {
+  const sent: Sent[] = []
+  const handle = async ({ request }: { request: Request }) => {
+    const raw = await request.text()
+    sent.push({
+      method: request.method,
+      path: new URL(request.url).pathname,
+      ifMatch: request.headers.get('If-Match'),
+      body: (raw === '' ? null : JSON.parse(raw)) as Json,
+    })
+    if (answer) return answer()
+    return request.method === 'PATCH'
+      ? HttpResponse.json({ cluster, operation: { id: 'op-ep', state: 'SUCCEEDED' } })
+      : HttpResponse.json(cluster, { headers: { ETag: '"8"' } })
+  }
+  server.use(
+    http.post('/v1/clusters/c1\\:rotate-token', handle),
+    http.patch('/v1/clusters/c1/argocd-endpoint', handle),
+    http.put('/v1/clusters/c1/argocd-auth', handle),
+  )
+  return sent
+}
+
+const withLogin = (auth_strategy: string, argocd_endpoint: Json = {}) => ({
+  ...cluster,
+  origin: 'onboarded',
+  auth_strategy,
+  argocd_endpoint: { server: 'https://old.example.com', ...argocd_endpoint },
+})
+
+async function openDialog(button: string) {
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: button }))
+  const dialog = within(await screen.findByRole('dialog'))
+  const paste = async (label: string, text: string) => {
+    await user.click(dialog.getByLabelText(label))
+    await user.paste(text)
+  }
+  const click = (name: string) => user.click(dialog.getByRole('button', { name }))
+  return { user, dialog, paste, click }
+}
+
+describe('Rotate token with a pasted kubeconfig', () => {
+  it('sends no body without one', async () => {
+    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    const sent = record()
+    const t = await openDialog('Rotate token')
+    await t.click('Rotate')
+    await screen.findByText('Token rotated.')
+    expect(sent[0]!.body).toBeNull()
+  })
+
+  it('sends it, and keeps it in no cache', async () => {
+    const { client } = show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    const sent = record()
+    const t = await openDialog('Rotate token')
+    await t.paste('Kubeconfig', KUBECONFIG)
+    await t.click('Rotate')
+    await screen.findByText('Token rotated.')
+    const { access } = sent[0]!.body as { access: { kubeconfig: string } }
+    expect(sent[0]!.body).toEqual({ access })
+    expect(atob(access.kubeconfig)).toContain('MARK-TOKEN')
+    const states = client
+      .getMutationCache()
+      .getAll()
+      .map((m) => m.state)
+    expect(JSON.stringify(states)).not.toContain(access.kubeconfig)
+  })
+
+  it('does not send a kubeconfig that it cannot use', async () => {
+    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    const t = await openDialog('Rotate token')
+    await t.paste('Kubeconfig', 'nonsense')
+    expect(t.dialog.getByRole('button', { name: 'Rotate' })).toBeDisabled()
+  })
+})
+
+describe('Change address', () => {
+  it('sends only what changed, and opens the Operation', async () => {
+    show(['admin'], {
+      cluster: withLogin('serviceaccount-token', { server_name: 'keep', ca_data: btoa('PEM') }),
+    })
+    const sent = record()
+    const t = await openDialog('Change address')
+    const box = t.dialog.getByLabelText('Server for ArgoCD')
+    expect(box).toHaveValue('https://old.example.com')
+    expect(t.dialog.getByLabelText('CA certificate (PEM)')).toHaveValue('PEM')
+    await t.user.clear(box)
+    await t.user.type(box, 'https://moved.example.com')
+    await t.click('Change address')
+    await screen.findByText('operation page')
+    expect(sent).toEqual([
+      {
+        method: 'PATCH',
+        path: '/v1/clusters/c1/argocd-endpoint',
+        ifMatch: '"7"',
+        body: { argocd_endpoint: { server: 'https://moved.example.com' } },
+      },
+    ])
+  })
+
+  it('fills the fields from a pasted kubeconfig, and clears the CA ref', async () => {
+    show(['admin'], {
+      cluster: withLogin('serviceaccount-token', { ca_ref: 'k8s-secret://n/ca/ca.crt' }),
+    })
+    const sent = record()
+    const t = await openDialog('Change address')
+    expect(t.dialog.getByLabelText('CA ref')).toHaveValue('k8s-secret://n/ca/ca.crt')
+    await t.paste('Kubeconfig', KUBECONFIG)
+    expect(t.dialog.getByLabelText('CA ref')).toHaveValue('')
+    await t.click('Change address')
+    await screen.findByText('operation page')
+    const { access } = sent[0]!.body as { access: { kubeconfig: string } }
+    expect(sent[0]!.body).toEqual({
+      argocd_endpoint: {
+        server: 'https://new.example.com:6443',
+        ca_data: btoa('PEM-NEW'),
+        ca_ref: '',
+      },
+      access,
+    })
+    expect(atob(access.kubeconfig)).toContain('MARK-TOKEN')
+  })
+
+  it('clears the CA when a CA ref takes its place', async () => {
+    show(['admin'], { cluster: withLogin('exec', { ca_data: btoa('PEM') }) })
+    const sent = record()
+    const t = await openDialog('Change address')
+    expect(t.dialog.queryByLabelText('Kubeconfig')).not.toBeInTheDocument()
+    await t.user.type(t.dialog.getByLabelText('CA ref'), 'k8s-secret://n/ca/ca.crt')
+    await t.click('Change address')
+    await screen.findByText('operation page')
+    expect(sent[0]!.body).toEqual({
+      argocd_endpoint: { ca_data: '', ca_ref: 'k8s-secret://n/ca/ca.crt' },
+    })
+  })
+
+  it('sends a token, or a certificate and key, for these logins', async () => {
+    show(['admin'], { cluster: withLogin('provided-token') })
+    const sent = record()
+    const t = await openDialog('Change address')
+    await t.user.type(t.dialog.getByLabelText('Token'), 'PASTED')
+    await t.click('Change address')
+    await screen.findByText('operation page')
+    expect(sent[0]!.body).toEqual({ argocd_endpoint: {}, material: { token: 'PASTED' } })
+  })
+
+  it('asks a client-cert cluster for its certificate only when it has no ref', async () => {
+    show(['admin'], { cluster: withLogin('client-cert', { client_cert_ref: 'k8s-secret://a/b' }) })
+    const t = await openDialog('Change address')
+    expect(t.dialog.queryByLabelText('Client certificate (PEM)')).not.toBeInTheDocument()
+  })
+
+  it('says so when nothing changed', async () => {
+    show(['admin'], { cluster: withLogin('exec') })
+    const t = await openDialog('Change address')
+    expect(t.dialog.getByText(/Nothing changed yet/)).toBeInTheDocument()
+  })
+
+  it('names refs when the server refuses pasted login text', async () => {
+    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    record(() =>
+      HttpResponse.json(
+        {
+          title: 'x',
+          status: 422,
+          detail: 'a gated endpoint change needs a login built from refs',
+        },
+        { status: 422 },
+      ),
+    )
+    const t = await openDialog('Change address')
+    await t.paste('Kubeconfig', KUBECONFIG)
+    await t.click('Change address')
+    expect(await t.dialog.findByText(/needs a login built from refs/)).toBeInTheDocument()
+    expect(
+      t.dialog.getByText('Use refs when an approval rule holds this change.'),
+    ).toBeInTheDocument()
+  })
+})
+
+describe('Change login', () => {
+  it('replaces a token ref with a pasted token', async () => {
+    show(['admin'], { cluster: withLogin('provided-token') })
+    const sent = record()
+    const t = await openDialog('Change login')
+    expect(t.dialog.getByRole('button', { name: 'Change login' })).toBeDisabled()
+    await t.user.type(t.dialog.getByLabelText('Token'), ' PASTED ')
+    await t.click('Change login')
+    await screen.findByText('Login changed.')
+    expect(sent).toEqual([
+      {
+        method: 'PUT',
+        path: '/v1/clusters/c1/argocd-auth',
+        ifMatch: '"7"',
+        body: { config: {}, material: { token: 'PASTED' } },
+      },
+    ])
+  })
+
+  it('sends a token ref', async () => {
+    show(['admin'], { cluster: withLogin('provided-token') })
+    const sent = record()
+    const t = await openDialog('Change login')
+    await t.user.type(t.dialog.getByLabelText('Token ref'), 'k8s-secret://a/b/c')
+    await t.click('Change login')
+    await screen.findByText('Login changed.')
+    expect(sent[0]!.body).toEqual({ config: { token_ref: 'k8s-secret://a/b/c' } })
+  })
+
+  it('refuses a token and a ref together', async () => {
+    show(['admin'], { cluster: withLogin('provided-token') })
+    const t = await openDialog('Change login')
+    await t.user.type(t.dialog.getByLabelText('Token'), 'x')
+    await t.user.type(t.dialog.getByLabelText('Token ref'), 'k8s-secret://a/b/c')
+    expect(t.dialog.getByText('Use the pasted text or the ref, not both.')).toBeInTheDocument()
+    expect(t.dialog.getByRole('button', { name: 'Change login' })).toBeDisabled()
+  })
+
+  const material = { cert_data: btoa('CERT'), key_data: btoa('KEY') }
+
+  it('sends a certificate and key', async () => {
+    show(['admin'], { cluster: withLogin('client-cert') })
+    const sent = record()
+    const t = await openDialog('Change login')
+    await t.paste('Client certificate (PEM)', 'CERT')
+    expect(t.dialog.getByRole('button', { name: 'Change login' })).toBeDisabled()
+    await t.paste('Client key (PEM)', 'KEY')
+    await t.click('Change login')
+    await screen.findByText('Login changed.')
+    expect(sent[0]).toMatchObject({ method: 'PUT', body: { material } })
+    expect(sent[0]!.body).toEqual({ material })
+  })
+
+  it('clears the client cert ref in the same call', async () => {
+    show(['admin'], { cluster: withLogin('client-cert', { client_cert_ref: 'k8s-secret://a/b' }) })
+    const sent = record()
+    const t = await openDialog('Change login')
+    await t.paste('Client certificate (PEM)', 'CERT')
+    await t.paste('Client key (PEM)', 'KEY')
+    await t.click('Change login')
+    await screen.findByText('operation page')
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toEqual({
+      method: 'PATCH',
+      path: '/v1/clusters/c1/argocd-endpoint',
+      ifMatch: '"7"',
+      body: { argocd_endpoint: { client_cert_ref: '' }, material },
+    })
+  })
+})
+
+describe('Who can change the address and the login', () => {
+  const gone = (name: string) =>
+    expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+
+  it.each([
+    ['an operator', ['operator'], {}],
+    ['an adopted cluster', ['admin'], { origin: 'adopted' }],
+    ['a cluster that is not READY', ['admin'], { state: 'ONBOARDING' }],
+  ] as [string, Role[], Json][])('hides both for %s', async (_n, roles, patch) => {
+    show(roles, { cluster: { ...withLogin('provided-token'), ...patch } })
+    await screen.findByRole('heading', { name: 'c1' })
+    await screen.findByRole('link', { name: 'Install' })
+    gone('Change address')
+    gone('Change login')
+  })
+
+  it.each(['serviceaccount-token', 'exec'])('has no Change login for %s', async (strategy) => {
+    show(['admin'], { cluster: withLogin(strategy) })
+    await screen.findByRole('button', { name: 'Change address' })
+    gone('Change login')
+  })
+})
+
+describe('What an offboard leaves on the cluster', () => {
+  it('warns about the ServiceAccount and links to the cleanup', async () => {
+    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    const t = await openDialog('Offboard')
+    expect(t.dialog.getByText(/its token keep working|token keeps working/)).toBeInTheDocument()
+    expect(t.dialog.getByText(/cluster-admin, unless you chose another role/)).toBeInTheDocument()
+    expect(t.dialog.getByRole('link', { name: /remove them/ })).toHaveAttribute(
+      'href',
+      'https://github.com/zufardhiyaulhaq/runtime-manager/blob/main/docs/concepts/clusters.md#the-serviceaccount-on-the-cluster',
+    )
+  })
+
+  it.each([
+    ['provided-token', 'onboarded', 'Offboard'],
+    ['serviceaccount-token', 'adopted', 'Release'],
+  ])('does not warn for %s, %s', async (strategy, origin, button) => {
+    show(['admin'], { cluster: { ...withLogin(strategy), origin } })
+    const t = await openDialog(button)
+    expect(t.dialog.queryByRole('link', { name: /remove them/ })).not.toBeInTheDocument()
+  })
+})
+
+// A 502 can come after the server saved a part of the change. The row then has
+// a new version, and it was this call that made it.
+describe('A second try after a 502', () => {
+  it.each(['Rotate token', 'Change address'])('%s uses the new version', async (button) => {
+    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    let etag = '"7"'
+    let calls = 0
+    const sent = record(() => {
+      calls++
+      if (calls === 1) {
+        etag = '"8"'
+        return HttpResponse.json(
+          { title: 'x', status: 502, detail: 'old tokens were not deleted' },
+          { status: 502 },
+        )
+      }
+      return HttpResponse.json(
+        button === 'Rotate token' ? cluster : { cluster, operation: { id: 'op-2' } },
+      )
+    })
+    server.use(
+      http.get('/v1/clusters/c1', () =>
+        HttpResponse.json(withLogin('serviceaccount-token'), { headers: { ETag: etag } }),
+      ),
+    )
+    const t = await openDialog(button)
+    await t.paste('Kubeconfig', KUBECONFIG)
+    const confirm = button === 'Rotate token' ? 'Rotate' : button
+    await t.click(confirm)
+    expect(await t.dialog.findByText('old tokens were not deleted')).toBeInTheDocument()
+    expect(t.dialog.getByLabelText('Kubeconfig')).toHaveValue(KUBECONFIG)
+    await waitFor(() => expect(t.dialog.getByRole('button', { name: confirm })).toBeEnabled())
+    await t.click(confirm)
+    await screen.findByText(button === 'Rotate token' ? 'Token rotated.' : 'operation page')
+    expect(sent.map((s) => s.ifMatch)).toEqual(['"7"', '"8"'])
+  })
+
+  it('keeps the version after any other error', async () => {
+    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    let etag = '"7"'
+    const sent = record(() => {
+      etag = '"9"'
+      return HttpResponse.json({ title: 'x', status: 422, detail: 'refused' }, { status: 422 })
+    })
+    server.use(
+      http.get('/v1/clusters/c1', () =>
+        HttpResponse.json(withLogin('serviceaccount-token'), { headers: { ETag: etag } }),
+      ),
+    )
+    const t = await openDialog('Rotate token')
+    await t.click('Rotate')
+    await t.dialog.findByText('refused')
+    await t.click('Rotate')
+    await waitFor(() => expect(sent).toHaveLength(2))
+    expect(sent.map((s) => s.ifMatch)).toEqual(['"7"', '"7"'])
+  })
+})

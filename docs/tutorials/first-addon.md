@@ -9,7 +9,24 @@ export TOKEN=...   # the admin token
 
 ## Before you start
 
-The `serviceaccount-token` login needs an admin kubeconfig of the target cluster. runtime-manager uses it once to make the ServiceAccount and its token, and never stores it. The pods of runtime-manager must reach the `server` in it. It must hold its token or certificates inline, and must run no command: see [what a kubeconfig may hold](../concepts/access-providers.md#what-a-kubeconfig-may-hold). This example reads it from a Kubernetes Secret, so turn on the `k8s_secret` store.
+The `serviceaccount-token` login needs an admin kubeconfig of the target cluster. runtime-manager uses it once to make the ServiceAccount and its token, and never stores it. The pods of runtime-manager must reach the `server` in it. It must hold its token or certificates inline, and must run no command: see [what a kubeconfig may hold](../concepts/access-providers.md#what-a-kubeconfig-may-hold).
+
+## 1. Onboard a cluster
+
+In the UI:
+
+1. Go to **Clusters** and press **Onboard cluster**.
+2. Paste the kubeconfig, or choose the file. The form shows the server and the user that it found.
+3. Put `c1` in **Name** and pick the ArgoCD instance.
+4. Press **Onboard**.
+
+When ArgoCD reaches the cluster at another address than the one in the kubeconfig, open **Advanced** and change **Server for ArgoCD**. More in [the UI](../concepts/ui.md#onboard-a-cluster).
+
+Onboarding does all the work before it answers, so it can take some time. Then the page of the cluster opens, and its state is `READY`. Go on with [step 2](#2-add-an-addon-to-the-catalog).
+
+### The same with the API
+
+With the API, this example reads the kubeconfig from a Kubernetes Secret, so turn on the `k8s_secret` store.
 
 Keep these Secrets in a namespace of their own, `runtime-manager-kubeconfigs`. Do not use the release namespace `runtime-manager`. The pod would then get read access to `runtime-manager-env`, which holds the database key and the admin token, and an operator who writes a `kubeconfig_ref` could point it at that Secret.
 
@@ -41,8 +58,6 @@ kubectl -n runtime-manager rollout status deploy/runtime-manager
 ```
 
 The upgrade replaces the pods, and this ends a `kubectl port-forward` to them. Start it again.
-
-## 1. Onboard a cluster
 
 Give the cluster a name, the ArgoCD instance, and how ArgoCD logs in to it. `server` is the address at which ArgoCD reaches the API server of the cluster.
 

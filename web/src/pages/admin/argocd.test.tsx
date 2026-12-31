@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
@@ -296,5 +296,127 @@ describe('ArgoCD page', () => {
   it('shows an empty state', async () => {
     show(['viewer'], [])
     expect(await screen.findByText('No ArgoCD instances')).toBeInTheDocument()
+  })
+})
+
+type Json = Record<string, unknown>
+type Sent = { method: string; ifMatch: string | null; body: Json | null }
+
+describe('Edit and delete an ArgoCD instance', () => {
+  // record serves the instance and keeps each write. answers are in call order.
+  function record(answers: (() => Response)[] = []) {
+    const sent: Sent[] = []
+    const handle = async ({ request }: { request: Request }) => {
+      const raw = await request.text()
+      sent.push({
+        method: request.method,
+        ifMatch: request.headers.get('If-Match'),
+        body: raw === '' ? null : (JSON.parse(raw) as Json),
+      })
+      const answer = answers[sent.length - 1]
+      return answer ? answer() : new HttpResponse(null, { status: 204 })
+    }
+    server.use(
+      http.get('/v1/argocd-instances/main', () =>
+        HttpResponse.json(instances[0], { headers: { ETag: '"4"' } }),
+      ),
+      http.patch('/v1/argocd-instances/main', handle),
+      http.put('/v1/argocd-instances/main/credentials', handle),
+      http.delete('/v1/argocd-instances/main', handle),
+    )
+    return sent
+  }
+
+  const ok = () => HttpResponse.json(instances[0], { headers: { ETag: '"5"' } })
+  const problem = (status: number, detail: string) => () =>
+    HttpResponse.json({ title: 'x', status, detail }, { status })
+
+  async function open(button: string) {
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: button }))
+    const dialog = within(await screen.findByRole('dialog'))
+    return { user, dialog }
+  }
+
+  it('hides both from an operator', async () => {
+    show(['operator'])
+    await screen.findByRole('table', { name: 'ArgoCD instances' })
+    expect(screen.queryByRole('button', { name: /Edit|Delete/ })).not.toBeInTheDocument()
+  })
+
+  it('sends only what changed, and asks for no token without a new URL', async () => {
+    show(['admin'])
+    const sent = record([ok])
+    const { user, dialog } = await open('Edit main')
+    expect(await dialog.findByLabelText('URL')).toHaveValue('https://argocd.example.com')
+    expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+    await user.click(dialog.getByRole('checkbox', { name: /Stop new clusters/ }))
+    expect(dialog.queryByLabelText('ArgoCD token')).not.toBeInTheDocument()
+    await user.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(sent).toEqual([{ method: 'PATCH', ifMatch: '"4"', body: { status: 'draining' } }])
+  })
+
+  it('stores a new token after a new URL, and asks again when ArgoCD refuses it', async () => {
+    show(['admin'])
+    const sent = record([ok, problem(422, 'ArgoCD refused the token')])
+    const { user, dialog } = await open('Edit main')
+    const url = await dialog.findByLabelText('URL')
+    await user.clear(url)
+    await user.type(url, 'https://moved.example.com')
+    await user.type(dialog.getByLabelText('ArgoCD token'), 'bad')
+    await user.click(dialog.getByRole('button', { name: 'Save' }))
+    expect(await dialog.findByText('ArgoCD refused the token')).toBeInTheDocument()
+    expect(
+      dialog.getByText(
+        'The new URL is saved, but its token is not stored. Nothing runs on its clusters until it has one.',
+      ),
+    ).toBeInTheDocument()
+    expect(dialog.getByLabelText('URL')).toBeDisabled()
+    await user.clear(dialog.getByLabelText('ArgoCD token'))
+    await user.type(dialog.getByLabelText('ArgoCD token'), 'good')
+    await user.click(dialog.getByRole('button', { name: 'Save token' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(sent.map((s) => [s.method, s.body])).toEqual([
+      ['PATCH', { url: 'https://moved.example.com' }],
+      ['PUT', { token: 'bad' }],
+      ['PUT', { token: 'good' }],
+    ])
+  })
+
+  it('does not count a / at the end as a new URL', async () => {
+    show(['admin'])
+    record()
+    const { user, dialog } = await open('Edit main')
+    await user.type(await dialog.findByLabelText('URL'), '/')
+    expect(dialog.queryByLabelText('ArgoCD token')).not.toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+
+  it('shows why the namespace cannot change', async () => {
+    show(['admin'])
+    record([problem(409, '2 clusters use this instance')])
+    const { user, dialog } = await open('Edit main')
+    await user.type(await dialog.findByLabelText('Namespace'), '-new')
+    await user.click(dialog.getByRole('button', { name: 'Save' }))
+    expect(await dialog.findByText('2 clusters use this instance')).toBeInTheDocument()
+  })
+
+  it('deletes after the name is typed, and shows a 409', async () => {
+    show(['admin'])
+    const sent = record([problem(409, 'it still has clusters')])
+    const { user, dialog } = await open('Delete main')
+    const button = dialog.getByRole('button', { name: 'Delete instance' })
+    expect(button).toBeDisabled()
+    await user.type(dialog.getByLabelText(/to confirm/), 'main')
+    await waitFor(() => expect(button).toBeEnabled())
+    await user.click(button)
+    expect(await dialog.findByText('it still has clusters')).toBeInTheDocument()
+    await user.click(button)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(sent.map((s) => [s.method, s.ifMatch])).toEqual([
+      ['DELETE', '"4"'],
+      ['DELETE', '"4"'],
+    ])
   })
 })
