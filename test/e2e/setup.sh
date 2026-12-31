@@ -60,11 +60,22 @@ done
 # test. All these images use imagePullPolicy IfNotPresent. A failed pull or
 # load only prints a warning: the cluster then pulls the image itself.
 PLATFORM="linux/$(docker version -f '{{.Server.Arch}}')"
+# public.ecr.aws/docker/library is a copy of Docker Hub and often refuses CI
+# machines ("Data limit exceeded"). Then pull takes the image from Docker Hub and
+# gives it the name that the manifests use.
+pull() {
+  local img=$1 hub
+  docker pull -q --platform "$PLATFORM" "$img" >/dev/null && return
+  [[ "$img" == public.ecr.aws/docker/library/* ]] || return 1
+  hub="docker.io/library/${img#public.ecr.aws/docker/library/}"
+  echo "pulling $hub in place of $img" >&2
+  docker pull -q --platform "$PLATFORM" "$hub" >/dev/null && docker tag "$hub" "$img"
+}
 preload() {
   local cluster=$1 img archive="$WORK/image.tar"
   shift
   for img in "$@"; do
-    if ! docker image inspect "$img" >/dev/null 2>&1 && ! docker pull -q --platform "$PLATFORM" "$img" >/dev/null; then
+    if ! docker image inspect "$img" >/dev/null 2>&1 && ! pull "$img"; then
       echo "warning: could not pull $img; $cluster pulls it itself" >&2
       continue
     fi
