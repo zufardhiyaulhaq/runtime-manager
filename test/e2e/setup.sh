@@ -26,12 +26,14 @@ umask 077
 mkdir -p "$WORK"
 export KUBECONFIG="$WORK/kubeconfig"
 KIND=(go run "sigs.k8s.io/kind@$KIND_VERSION")
+# Local ports, all below 32768: Linux gives out the ports from there up to
+# any program, so one of them can be taken.
 ARGO_PORT=${ARGO_PORT:-18080}
-PG_PORT=${PG_PORT:-55433}
+PG_PORT=${PG_PORT:-15433}
 # Dex (login e2e) and the API of runtime-manager use fixed ports: the
 # redirect URI that Dex allows names the API port.
-DEX_PORT=${DEX_PORT:-55560}
-RM_API_PORT=${RM_API_PORT:-55561}
+DEX_PORT=${DEX_PORT:-15560}
+RM_API_PORT=${RM_API_PORT:-15561}
 DEX_ISSUER=http://127.0.0.1:$DEX_PORT/dex
 DEX_CLIENT_ID=rm-e2e
 # A test value, not a real secret.

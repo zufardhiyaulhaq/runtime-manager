@@ -30,7 +30,9 @@
 #                         runtime-manager:e2e. A name with no "/" is a local
 #                         image: it is built from this tree. Any other name is
 #                         pulled. Either way it is loaded into rm-argocd.
-#   RM_E2E_{API,OPS,PG}_PORT  Local ports of the port-forwards (55571-55573).
+#   RM_E2E_{API,OPS,PG}_PORT  Local ports of the port-forwards (15571-15573).
+#                         Below 32768: Linux gives out the ports from there
+#                         up to any program, so one of them can be taken.
 #
 # Env of the command:
 #   RM_E2E_SERVER=chart, RM_E2E_URL (API and UI), RM_E2E_OPS_URL (/healthz,
@@ -48,9 +50,9 @@ CLUSTER=rm-argocd
 CHART=${RM_E2E_CHART:-charts/runtime-manager}
 CHART_VERSION=${RM_E2E_CHART_VERSION:-}
 IMAGE=${RM_E2E_IMAGE:-runtime-manager:e2e}
-API_PORT=${RM_E2E_API_PORT:-55571}
-OPS_PORT=${RM_E2E_OPS_PORT:-55572}
-PG_PORT=${RM_E2E_PG_PORT:-55573}
+API_PORT=${RM_E2E_API_PORT:-15571}
+OPS_PORT=${RM_E2E_OPS_PORT:-15572}
+PG_PORT=${RM_E2E_PG_PORT:-15573}
 # The release name holds the chart name, so the chart's full name (the
 # Deployment and the Service) is the release name.
 NS=runtime-manager
@@ -199,19 +201,22 @@ echo "installed $RELEASE (${CHART_ARGS[*]}, image $IMAGE) in $NS"
 LOG="$WORK/chart-port-forward.log"
 : > "$LOG"
 # kubectl itself, not the k function: $! of a function is a subshell, and
-# killing it would leave kubectl running.
+# killing it would leave kubectl running. --address: without it kubectl keeps
+# running on [::1] only when the port is taken on 127.0.0.1.
 for pf in "svc/$RELEASE $API_PORT:8080" "deployment/$RELEASE $OPS_PORT:9090" "svc/postgres $PG_PORT:5432"; do
   # shellcheck disable=SC2086 # the target and the ports are 2 words
-  kubectl --context "kind-$CLUSTER" -n "$NS" port-forward $pf >>"$LOG" 2>&1 &
+  kubectl --context "kind-$CLUSTER" -n "$NS" port-forward --address 127.0.0.1 $pf >>"$LOG" 2>&1 &
   PIDS+=($!)
 done
 up=""
 for _ in $(seq 60); do
-  if curl -fs "http://127.0.0.1:$OPS_PORT/healthz" >/dev/null && curl -fs -o /dev/null "http://127.0.0.1:$API_PORT/" \
+  # One that stopped (its port is taken) does not come back.
+  for p in "${PIDS[@]}"; do kill -0 "$p" 2>/dev/null || break 2; done
+  if curl -fs -m 5 "http://127.0.0.1:$OPS_PORT/healthz" >/dev/null && curl -fs -m 5 -o /dev/null "http://127.0.0.1:$API_PORT/" \
     && (exec 3<>"/dev/tcp/127.0.0.1/$PG_PORT") 2>/dev/null; then up=1; break; fi
   sleep 1
 done
-[ -n "$up" ] || { echo "the port-forwards did not come up; see $LOG" >&2; exit 1; }
+[ -n "$up" ] || { echo "the port-forwards did not come up:" >&2; cat "$LOG" >&2; exit 1; }
 
 cd "$ROOT"
 RM_E2E_SERVER=chart \
