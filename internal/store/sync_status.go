@@ -27,21 +27,30 @@ type SyncStatus struct {
 	LastSuccessAt *time.Time        `db:"last_success_at" json:"last_success_at"`
 }
 
+// PutSyncStatus writes the status of one source, see Tx.PutSyncStatus.
+func (s *Store) PutSyncStatus(ctx context.Context, st SyncStatus) error {
+	return s.InTx(ctx, func(tx *Tx) error { return tx.PutSyncStatus(st) })
+}
+
 // PutSyncStatus writes the status of one source. An empty Revision and a nil
 // LastSuccessAt keep the stored ones, so a failed attempt does not erase the
 // last good revision or the time of the last success.
-func (s *Store) PutSyncStatus(ctx context.Context, st SyncStatus) error {
+func (t *Tx) PutSyncStatus(st SyncStatus) error {
 	if st.Errors == nil {
 		st.Errors = map[string]string{}
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO sync_status (kind, name, revision, error, errors, last_attempt_at, last_success_at)
+	return t.Exec(`INSERT INTO sync_status (kind, name, revision, error, errors, last_attempt_at, last_success_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (kind, name) DO UPDATE SET
 			revision = CASE WHEN EXCLUDED.revision = '' THEN sync_status.revision ELSE EXCLUDED.revision END,
 			error = EXCLUDED.error, errors = EXCLUDED.errors, last_attempt_at = EXCLUDED.last_attempt_at,
 			last_success_at = COALESCE(EXCLUDED.last_success_at, sync_status.last_success_at)`,
 		st.Kind, st.Name, st.Revision, st.Error, st.Errors, st.LastAttemptAt, st.LastSuccessAt)
-	return err
+}
+
+// DeleteSyncStatus deletes the status of one source; no row is not an error.
+func (t *Tx) DeleteSyncStatus(kind, name string) error {
+	return t.Exec(`DELETE FROM sync_status WHERE kind = $1 AND name = $2`, kind, name)
 }
 
 // ListSyncStatus lists the status rows of one kind by name.
