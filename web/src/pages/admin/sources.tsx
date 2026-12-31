@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { api } from '@/api/client'
 import { usePollInterval } from '@/api/polling'
 import type { components } from '@/api/schema'
@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { can } from '@/lib/roles'
+import { DeleteSourceDialog, SourceDialog } from './catalog-source-dialog'
 
 type Inventory = components['schemas']['InventoryStatus']
 type Source = components['schemas']['CatalogSourceStatus']
@@ -46,10 +47,12 @@ function columns<T extends Status>(what: 'cluster' | 'addon'): Column<T>[] {
       id: 'error',
       header: 'Error',
       cell: (s) =>
-        s.error ? (
+        'hidden' in s && s.hidden ? (
+          <span>Not used: the server config has a source with the same name.</span>
+        ) : s.error ? (
           <span className="text-destructive">{s.error}</span>
         ) : (
-          <span className="text-muted-foreground">OK</span>
+          <span className="text-muted-foreground">{s.last_attempt_at ? 'OK' : 'Not read yet'}</span>
         ),
     },
     {
@@ -79,16 +82,23 @@ function Section<T extends Status>({
   query,
   emptyTitle,
   extra = [],
+  rowKey = (s) => s.name,
+  actions,
 }: {
   title: string
   what: 'cluster' | 'addon'
   query: { data?: T[]; error: unknown; refetch: () => unknown }
   emptyTitle: string
   extra?: Column<T>[]
+  rowKey?: (s: T) => string
+  actions?: ReactNode
 }) {
   return (
     <section className="mb-8">
-      <h2 className="mb-2 text-lg font-semibold">{title}</h2>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-lg font-semibold">{title}</h2>
+        {actions}
+      </div>
       {query.error ? (
         <Problem error={query.error} onRetry={() => void query.refetch()} />
       ) : !query.data ? (
@@ -99,7 +109,7 @@ function Section<T extends Status>({
             label={title}
             columns={[...columns<T>(what), ...extra]}
             rows={query.data}
-            rowKey={(s) => s.name ?? ''}
+            rowKey={rowKey}
             empty={<EmptyState title={emptyTitle} />}
           />
         </Card>
@@ -107,6 +117,19 @@ function Section<T extends Status>({
     </section>
   )
 }
+
+const PLACE: Column<Source>[] = [
+  {
+    id: 'url',
+    header: 'URL',
+    cell: (s) => <span className="font-mono text-xs break-all">{s.url}</span>,
+  },
+  {
+    id: 'managed',
+    header: 'Managed in',
+    cell: (s) => (s.managed_in === 'api' ? 'UI' : 'Server config'),
+  },
+]
 
 const SYNC_POLL_MS = 5_000
 const SYNC_WAIT_MS = 60_000
@@ -156,6 +179,10 @@ function SyncButton({ source, onWait }: { source: Source; onWait: (on: boolean) 
 
 export default function Sources() {
   const { data: me } = useMe()
+  const isAdmin = can(me, 'admin')
+  const [adding, setAdding] = useState(false)
+  const [editing, setEditing] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<string | null>(null)
   const interval = usePollInterval()
   // How many sources wait for their sync.
   const [syncing, setSyncing] = useState(0)
@@ -170,7 +197,9 @@ export default function Sources() {
   const sources = useQuery({
     queryKey: ['catalog-sources'],
     queryFn: async () => (await api.GET('/v1/catalog-sources')).data?.items ?? [],
-    refetchInterval: syncing > 0 ? fast : interval,
+    // A new source has its first sync in a few seconds.
+    refetchInterval: (q) =>
+      syncing > 0 || q.state.data?.some((s) => !s.hidden && !s.last_attempt_at) ? fast : interval,
     refetchIntervalInBackground: false,
   })
   return (
@@ -178,7 +207,7 @@ export default function Sources() {
       <PageHeader
         breadcrumb={[{ label: 'Admin' }, { label: 'Sources' }]}
         title="Sources"
-        subtitle="Where clusters and addons come from. Both are set in the server config."
+        subtitle="Where clusters and addons come from. Inventories are set in the server config."
       />
       <Section
         title="Inventories"
@@ -190,19 +219,58 @@ export default function Sources() {
         title="Catalog sources"
         what="addon"
         query={sources}
-        emptyTitle="No catalog sources are configured"
+        emptyTitle="No catalog sources"
+        // A source of the UI and one of the config can have the same name.
+        rowKey={(s) => `${s.managed_in}/${s.name}`}
+        actions={
+          isAdmin && (
+            <Button size="sm" onClick={() => setAdding(true)}>
+              Add source
+            </Button>
+          )
+        }
         extra={
-          can(me, 'admin')
+          isAdmin
             ? [
+                ...PLACE,
                 {
                   id: 'actions',
                   header: 'Actions',
-                  cell: (s) => <SyncButton source={s} onWait={onWait} />,
+                  cell: (s) => (
+                    <div className="flex flex-wrap items-start gap-2">
+                      {!s.hidden && <SyncButton source={s} onWait={onWait} />}
+                      {s.managed_in === 'api' && !s.hidden && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={`Edit ${s.name}`}
+                          onClick={() => setEditing(s.name)}
+                        >
+                          Edit
+                        </Button>
+                      )}
+                      {s.managed_in === 'api' && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={`Delete ${s.name}`}
+                          onClick={() => setDeleting(s.name)}
+                        >
+                          Delete
+                        </Button>
+                      )}
+                    </div>
+                  ),
                 },
               ]
-            : []
+            : PLACE
         }
       />
+      {adding && <SourceDialog onClose={() => setAdding(false)} />}
+      {editing !== null && <SourceDialog name={editing} onClose={() => setEditing(null)} />}
+      {deleting !== null && (
+        <DeleteSourceDialog name={deleting} onClose={() => setDeleting(null)} />
+      )}
     </>
   )
 }
