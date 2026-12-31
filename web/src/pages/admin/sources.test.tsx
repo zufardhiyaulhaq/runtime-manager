@@ -115,20 +115,20 @@ describe('Sync now', () => {
 
   it('asks for a sync, and ends when the source has a new attempt', async () => {
     const t = start(2)
-    await t.user.click(await screen.findByRole('button', { name: 'Sync git-main now' }))
+    await t.user.click(await screen.findByRole('button', { name: 'Sync now git-main' }))
     expect(await screen.findByText('Sync asked')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Sync git-main now' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Sync now git-main' })).toBeDisabled()
     expect(t.asked()).toBe(1)
     await pass(5_500)
     expect(screen.getByText('Sync asked')).toBeInTheDocument()
     await pass(5_500)
     expect(screen.queryByText('Sync asked')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Sync git-main now' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Sync now git-main' })).toBeEnabled()
   })
 
   it('stops waiting after a minute', async () => {
     const t = start(1000)
-    await t.user.click(await screen.findByRole('button', { name: 'Sync git-main now' }))
+    await t.user.click(await screen.findByRole('button', { name: 'Sync now git-main' }))
     await screen.findByText('Sync asked')
     await pass(61_000)
     expect(screen.queryByText('Sync asked')).not.toBeInTheDocument()
@@ -141,7 +141,7 @@ describe('Sync now', () => {
         HttpResponse.json({ title: 'x', status: 404, detail: 'no such source' }, { status: 404 }),
       ),
     )
-    await t.user.click(await screen.findByRole('button', { name: 'Sync git-main now' }))
+    await t.user.click(await screen.findByRole('button', { name: 'Sync now git-main' }))
     expect(await screen.findByText('no such source')).toBeInTheDocument()
   })
 

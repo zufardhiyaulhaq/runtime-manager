@@ -34,7 +34,8 @@ Go to **Clusters** and press **Onboard cluster**. Paste the kubeconfig of the cl
 
 - When the file has many contexts, choose one. Only that context leaves the browser.
 - A kubeconfig that runs a command (`exec`) or points to files on your computer cannot be used. The form says why. See [what a kubeconfig may hold](access-providers.md#what-a-kubeconfig-may-hold).
-- A server such as `127.0.0.1` gives a warning, because ArgoCD mostly cannot reach it. Under **Advanced**, put the address that ArgoCD uses in **Server for ArgoCD**.
+- A server such as `127.0.0.1` gives a warning, because the pods of runtime-manager and ArgoCD cannot reach it. Change `server` in the text that you pasted.
+- When only ArgoCD needs another address, open **Advanced** and change **Server for ArgoCD**.
 - **Advanced** also has the login with a token, the CA, a proxy, the names of the ServiceAccount, and refs in place of pasted text.
 - With an [inventory](inventories.md), the server, CA and labels come from the inventory. The kubeconfig is used only to log in.
 

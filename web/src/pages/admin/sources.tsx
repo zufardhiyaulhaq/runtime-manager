@@ -138,7 +138,7 @@ function SyncButton({ source, onWait }: { source: Source; onWait: (on: boolean) 
       <Button
         variant="outline"
         size="sm"
-        aria-label={`Sync ${source.name} now`}
+        aria-label={`Sync now ${source.name}`}
         disabled={waiting || mutation.isPending}
         onClick={() => mutation.mutate()}
       >
