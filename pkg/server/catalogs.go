@@ -3,10 +3,9 @@ package server
 import (
 	"fmt"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	catgit "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/catalog/git"
-	cathttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/catalog/http"
 )
 
 // buildCatalogSources makes one source per catalog_sources entry, keyed by
@@ -26,14 +25,8 @@ func buildCatalogSources(cfg []config.CatalogSource, added []adapter.CatalogSour
 	out := map[string]adapter.CatalogSource{}
 	for _, c := range cfg {
 		switch c.Type {
-		case "git":
-			src, err := catgit.New(catgit.Options{Name: c.Name, URL: c.URL, Branch: c.Branch, Path: c.Path, Token: c.Token})
-			if err != nil {
-				return nil, fmt.Errorf("server: %w", err)
-			}
-			out[c.Name] = src
-		case "http":
-			src, err := cathttp.New(cathttp.Options{Name: c.Name, URL: c.URL, Token: c.Token})
+		case "git", "http":
+			src, err := catalog.Build(catalog.Spec{Name: c.Name, Type: c.Type, URL: c.URL, Branch: c.Branch, Path: c.Path, Token: c.Token})
 			if err != nil {
 				return nil, fmt.Errorf("server: %w", err)
 			}

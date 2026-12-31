@@ -416,6 +416,51 @@ func TestGitTokenNotInError(t *testing.T) {
 	}
 }
 
+// TestGitRedirectDropsTheToken checks that a redirect to another host does not
+// get the token: neither the redirected request nor a later one of the fetch.
+func TestGitRedirectDropsTheToken(t *testing.T) {
+	const token = "s3cr3t-t0ken-value"
+	var mu sync.Mutex
+	var first, other []string // the Authorization header of each request
+	note := func(to *[]string, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		*to = append(*to, r.Header.Get("Authorization"))
+	}
+	r := newTestRepo(t)
+	r.Publish(map[string]string{"addons/a/addon.yaml": "x"})
+	target, _, _ := newGitHTTPServer(t, filepath.Dir(r.dir))
+	b := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		note(&other, req)
+		target.Config.Handler.ServeHTTP(w, req)
+	}))
+	defer b.Close()
+	a := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		note(&first, req)
+		http.Redirect(w, req, b.URL+req.URL.RequestURI(), http.StatusFound)
+	}))
+	defer a.Close()
+	var ca []byte
+	for _, s := range []*httptest.Server{a, b} {
+		ca = append(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw})...)
+	}
+	s := mustNew(t, Options{URL: a.URL + "/" + filepath.Base(r.dir), Token: token, CABundle: ca})
+	_, _, err := s.Fetch(context.Background(), "")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(first) == 0 || first[0] == "" {
+		t.Fatalf("the first host got no token (%d requests), so this test proves nothing: %v", len(first), err)
+	}
+	if len(other) == 0 {
+		t.Fatalf("the redirect was not followed, so this test proves nothing: %v", err)
+	}
+	for i, h := range other {
+		if h != "" {
+			t.Errorf("request %d to the other host has an Authorization header", i)
+		}
+	}
+}
+
 // pkt encodes one git pkt-line.
 func pkt(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 
