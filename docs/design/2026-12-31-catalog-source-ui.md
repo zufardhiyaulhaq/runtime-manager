@@ -1,6 +1,6 @@
 # Add a catalog source in the UI
 
-Status: draft 2026-12-31. Target release: 0.6.0. Import and adopt (part 2 of [the UI gaps design](2026-12-31-ui-gaps.md)) then moves to 0.7.0.
+Status: approved 2026-12-31. Target release: 0.6.0. Import and adopt (part 2 of [the UI gaps design](2026-12-31-ui-gaps.md)) then moves to 0.7.0.
 
 ## 1. Problem
 
