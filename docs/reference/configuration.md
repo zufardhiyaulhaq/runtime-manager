@@ -135,6 +135,8 @@ See [Access providers](../concepts/access-providers.md).
 
 ## Catalog sources
 
+An admin can also add a source [in the UI](../concepts/git-catalog.md#add-a-source-in-the-ui), with no change here and no restart.
+
 See [Git catalog](../concepts/git-catalog.md) and [HTTP catalog](../concepts/http-catalog.md).
 
 | Key | Type | Default | Meaning |

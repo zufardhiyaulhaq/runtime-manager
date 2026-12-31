@@ -2,6 +2,8 @@
 
 The catalog of addons, versions and overlays can come from your own service, for example one that reads your database. The service can be in any language. It answers one `GET` call with JSON. runtime-manager reads it and writes it to the database. These changes are not gated, like API catalog changes.
 
+Add the source [in the UI](git-catalog.md#add-a-source-in-the-ui), or in the server config:
+
 ```yaml
 catalog_sources:
   - name: platform
@@ -23,7 +25,7 @@ Authorization: Bearer <token>
 ```
 
 - `since` is the last revision that runtime-manager applied. It is not there when runtime-manager wants the full catalog: at the first sync after a server starts to lead, and after a sync with an error.
-- The header `Authorization` is there only when `token_env` is set.
+- The header `Authorization` is there only when the source has a token.
 - The call has 1 minute, with the time to read the answer. A redirect is not followed. An answer can be at most 32 MiB.
 - Any status other than `2xx` is a failure. The error names the URL and the status code, never the body.
 

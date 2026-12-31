@@ -46,7 +46,7 @@ Add catalog source
 ```
 
 - **Test** is optional. **Add** works without it, because the list shows the sync error a few seconds later.
-- The table gets the columns **URL** and **Managed in** (`UI` or `Server config`).
+- The table gets the column **Managed in** (`UI` or `Server config`). The URL is under the name, so that the buttons fit on a screen of 1280 pixels.
 - A UI source has **Sync now**, **Edit** and **Delete**. A config source has **Sync now** only.
 - An `http://` URL with a token shows a warning: the token is sent as plain text.
 

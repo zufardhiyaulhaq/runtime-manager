@@ -42,6 +42,15 @@ After a migration, `helm rollback` alone is not enough. The older version starts
 
 5. Check that the pods run the older image and are Ready.
 
+## Unreleased
+
+Admins can add, test, edit and delete a git or HTTP catalog source in **Admin > Sources**. See [Add a source in the UI](concepts/git-catalog.md#add-a-source-in-the-ui). Sources of the server config work as before.
+
+- **Migration.** One new table, `catalog_sources`. No other table changes.
+- **During the rollout.** Add a source after every replica runs the new version. An older replica does not know the sources of the UI.
+- **Rollback to 0.5.0.** `helm rollback` is enough, because 0.5.0 does not use the new table. The sources of the UI then stop. Their addons keep running, and 0.5.0 treats them as addons of a source that is gone: a source of the config that has the same addon takes it over, and an addon that you edit belongs to the API. After the next upgrade, the sources of the UI sync again, but they skip these addons (`owned by <owner>`).
+- **API.** `GET /v1/catalog-sources` has new fields: `managed_in`, `url`, `branch`, `path`, `interval_seconds`, `has_token` and `hidden`. It can list 2 sources with the same name: one with `managed_in: config`, and a hidden one with `managed_in: api`.
+
 ## 0.5.0
 
 No migration, so `helm rollback` to 0.4.0 works. The config and the API do not change.
