@@ -240,7 +240,7 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 	invSvc := &inventory.Service{Store: st, Inventories: map[string]adapter.ClusterInventory{"inv1": inv}, Types: map[string]string{"inv1": "test"}}
 	access := map[string]adapter.ClusterAccessProvider{"inline": inline.New(creds)}
 	cat := &testCatalog{}
-	catSync := &catalog.Syncer{Store: st, Sources: map[string]adapter.CatalogSource{"git1": cat}, Types: map[string]string{"git1": "git"}}
+	catSync := &catalog.Syncer{Store: st, Sources: map[string]adapter.CatalogSource{"git1": cat}, Types: map[string]string{"git1": "git"}, Creds: creds}
 	ob := &onboard.Service{
 		Inventory: invSvc,
 		KubeVersion: func(context.Context, []byte) (string, error) {

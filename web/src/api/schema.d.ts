@@ -616,14 +616,53 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The configured catalog sources and the result of the last sync of each. The leader syncs each source once when it starts to lead, then every catalog_sources[].interval (default 5m) and after each POST /v1/catalog-sources/{s}:sync. revision is the last revision that was applied. A failed fetch sets error and keeps revision, last_success_at and errors; a good sync clears error. errors maps an addon to why it was left as it was (a broken file, or an addon owned by another configured source or by the API). The first sync after the leader starts reads the source in full. An addon of a source that is no longer configured is taken over by the source that holds it. */
+        /** @description The catalog sources of the server config (managed_in config) and of the API (managed_in api), with the result of the last sync of each. When both have the same name, the one of the config syncs and the other is hidden. The leader syncs each source once when it starts to lead or when the source changes, then on its interval (default 5m) and after each POST /v1/catalog-sources/{s}:sync. revision is the last revision that was applied. A failed fetch sets error and keeps revision, last_success_at and errors; a good sync clears error. errors maps an addon to why it was left as it was (a broken file, or an addon owned by another source or by the API). The first sync after the leader starts reads the source in full. An addon of a source that is gone is taken over by the source that holds it. */
         get: operations["listCatalogSources"];
         put?: never;
-        post?: never;
+        /** @description Adds a git or http catalog source. The leader syncs it at once, with no restart. The token is stored encrypted and never returned. 409 when the name is taken, also by a source of the server config. 422 for a name that is reserved (builtin, inline, api) and for a git url that is not https. */
+        post: operations["createCatalogSource"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/v1/catalog-sources:test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Reads a source as a sync would and answers with what it holds. It saves nothing. Send the name when you edit a source: gone then lists its addons that are not in what was read. With no token (or null), the stored token of that source is used, but only for the url it was stored for. 422 when the source cannot be read. One test runs at a time on a replica: a second one is 429. */
+        post: operations["testCatalogSource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/catalog-sources/{s}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                s: string;
+            };
+            cookie?: never;
+        };
+        /** @description One catalog source. The one of the API when the server config has the same name. No ETag for a source of the config. */
+        get: operations["getCatalogSource"];
+        put?: never;
+        post?: never;
+        /** @description Deletes a source of the API and its token. Its addons stay in the catalog and nothing is uninstalled; from then on the API may change them. 409 for a source of the server config. */
+        delete: operations["deleteCatalogSource"];
+        options?: never;
+        head?: never;
+        /** @description Changes url, branch, path, interval_seconds or token. name and type cannot change. A new url removes the stored token, unless the body has a token; a '/' at the end is no change. An empty token removes the stored one, and no token (or null) changes nothing. The source then syncs in full. 409 for a source of the server config. 412 when the source changed since If-Match. */
+        patch: operations["updateCatalogSource"];
         trace?: never;
     };
     "/v1/catalog-sources/{s}:sync": {
@@ -1149,10 +1188,67 @@ export interface components {
             /** Format: date-time */
             last_success_at: string | null;
         };
+        CatalogSourceCreate: {
+            name: string;
+            /** @enum {string} */
+            type: "git" | "http";
+            /** @description git: an https url. http: an http or https url; the service answers GET (url)/catalog. */
+            url: string;
+            /** @description For git; default main */
+            branch?: string;
+            /** @description For git: the folder that holds addons/. Empty is the root of the repo. */
+            path?: string;
+            /** @default 300 */
+            interval_seconds: number;
+            token?: string;
+        };
+        CatalogSourceUpdate: {
+            url?: string;
+            branch?: string;
+            path?: string;
+            interval_seconds?: number;
+            token?: string | null;
+        };
+        CatalogSourceTest: {
+            /** @description The source that you edit; leave it out for a new one */
+            name?: string;
+            /** @enum {string} */
+            type: "git" | "http";
+            url: string;
+            branch?: string;
+            path?: string;
+            token?: string | null;
+        };
+        CatalogSourceTestResult: {
+            revision: string;
+            addons: {
+                name: string;
+                versions: number;
+                overlays: number;
+                /** @description Why a sync would leave this addon as it is; empty when it is good */
+                error: string;
+            }[];
+            /** @description Addons of this source that are not in what was read. After a sync nobody can install them, and the running ones stay. */
+            gone: string[];
+        };
         CatalogSourceStatus: {
             name: string;
             /** @description git, http, or the type of a catalog source a private build added */
             type: string;
+            /**
+             * @description config: it is in the server config and cannot change here
+             * @enum {string}
+             */
+            managed_in: "config" | "api";
+            url: string;
+            /** @description For git */
+            branch: string;
+            /** @description For git: the folder that holds addons/ */
+            path: string;
+            interval_seconds: number;
+            has_token: boolean;
+            /** @description true: it does not sync, because the server config has a source with the same name */
+            hidden: boolean;
             /** @description The last revision that was applied (for git, the commit; for http, the revision of the answer) */
             revision: string;
             /** @description Why the last sync failed; empty after a good one */
@@ -1458,6 +1554,16 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["InventoryList"];
+            };
+        };
+        /** @description Catalog source */
+        CatalogSource: {
+            headers: {
+                ETag: components["headers"]["ETag"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["CatalogSourceStatus"];
             };
         };
         /** @description Catalog sources */
@@ -2617,6 +2723,109 @@ export interface operations {
         requestBody?: never;
         responses: {
             200: components["responses"]["CatalogSourceList"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    createCatalogSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogSourceCreate"];
+            };
+        };
+        responses: {
+            201: components["responses"]["CatalogSource"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    testCatalogSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogSourceTest"];
+            };
+        };
+        responses: {
+            /** @description What the source holds */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogSourceTestResult"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getCatalogSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                s: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["CatalogSource"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    deleteCatalogSource: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The ETag of the object */
+                "If-Match": components["parameters"]["ifMatch"];
+            };
+            path: {
+                s: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateCatalogSource: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The ETag of the object */
+                "If-Match": components["parameters"]["ifMatch"];
+            };
+            path: {
+                s: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogSourceUpdate"];
+            };
+        };
+        responses: {
+            200: components["responses"]["CatalogSource"];
             default: components["responses"]["Problem"];
         };
     };

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -48,6 +49,8 @@ type Syncer struct {
 	Creds adapter.CredentialStore
 	// Log is slog.Default when nil.
 	Log *slog.Logger
+	// testing is locked while Test runs.
+	testing sync.Mutex
 	// Now is time.Now when nil.
 	Now func() time.Time
 }

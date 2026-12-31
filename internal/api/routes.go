@@ -83,8 +83,13 @@ var routes = []route{
 	{"GET", "/v1/orphans", "listOrphans", read},
 	{"GET", "/v1/inventories", "listInventories", read},
 	{"GET", "/v1/catalog-sources", "listCatalogSources", read},
+	{"POST", "/v1/catalog-sources", "createCatalogSource", admin},
+	{"POST", "/v1/catalog-sources:test", "testCatalogSource", admin},
+	{"GET", "/v1/catalog-sources/{s}", "getCatalogSource", read},
+	{"PATCH", "/v1/catalog-sources/{s}", "updateCatalogSource", admin},
+	{"DELETE", "/v1/catalog-sources/{s}", "deleteCatalogSource", admin},
 	// A git webhook or a catalog service calls it with no token. The handler
-	// only sends one NOTIFY for a configured source and reads no body.
+	// only looks the source up and sends one NOTIFY, and reads no body.
 	{"POST", "/v1/catalog-sources/{s}:sync", "syncCatalogSource", ActionAnonymous},
 	{"GET", "/v1/summary", "getSummary", read},
 	{"GET", "/v1/me", "getMe", ActionSelf},

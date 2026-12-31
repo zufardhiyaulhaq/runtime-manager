@@ -74,15 +74,20 @@ func (s *Spec) Check() error {
 			s.Branch = "main"
 		}
 	}
-	// The source has the rest of the rules. Its error starts with its type
-	// and name, which the user knows.
+	// The source has the rest of the rules.
 	if _, err := Build(*s); err != nil {
-		if _, msg, ok := strings.Cut(err.Error(), ": "); ok {
-			return errors.New(msg)
-		}
-		return err
+		return errors.New(noPrefix(err))
 	}
 	return nil
+}
+
+// noPrefix is the text of an error of a source without its start, the type and
+// the name of the source, which the user knows.
+func noPrefix(err error) string {
+	if _, msg, ok := strings.Cut(err.Error(), ": "); ok {
+		return msg
+	}
+	return err.Error()
 }
 
 func hasControl(s string) bool {
