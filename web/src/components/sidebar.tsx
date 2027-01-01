@@ -7,6 +7,7 @@ import {
   ListChecks,
   Package,
   Server,
+  Webhook,
   type LucideIcon,
 } from 'lucide-react'
 import { NavLink } from 'react-router'
@@ -25,6 +26,7 @@ const ADMIN: Item[] = [
   { to: '/admin/argocd', label: 'ArgoCD', icon: GitBranch },
   { to: '/admin/adopt', label: 'Adopt clusters', icon: Import },
   { to: '/admin/sources', label: 'Sources', icon: Database },
+  { to: '/admin/events', label: 'Events', icon: Webhook },
 ]
 
 function NavItem({ item, onNavigate }: { item: Item; onNavigate?: () => void }) {

@@ -193,7 +193,7 @@ export function InventoryDialog({ name = '', onClose }: { name?: string; onClose
             disabled={!urlReady}
             running={test.running}
             error={test.error}
-            what="inventory"
+            doing="Reading the inventory"
             onTest={() => void runTest()}
           >
             {test.result && <TestResult result={test.result} />}

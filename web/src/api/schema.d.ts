@@ -554,6 +554,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/event-sinks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Where events go: the sinks of the server config (managed_in config) and the webhooks of the API (managed_in api), with what was sent to each. When both have the same name, the one of the config is used and the other is hidden. The leader reads the webhooks before each pass, every 5 seconds by default, so a change needs no restart. Events are deleted after 7 days, so the counts look back at most that long. */
+        get: operations["listEventSinks"];
+        put?: never;
+        /** @description Adds a webhook. It gets the events that come after it was added. The secret signs each call, is stored encrypted and is never returned. 409 when the name is taken, also by a sink of the server config. 422 when an entry of types matches no event type. */
+        post: operations["createEventSink"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/event-sinks:test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Sends one signed event of the type adapter.check to a webhook and answers with the status code of the service. It saves nothing. With a name and no secret (or null), the stored secret of that webhook signs the event. 422 when the service did not take the event. 3 tests run at a time on a replica: the next one is 429. */
+        post: operations["testEventSink"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/event-sinks/{s}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                s: string;
+            };
+            cookie?: never;
+        };
+        /** @description One sink. The webhook of the API when the server config has the same name. No ETag for a sink of the config. */
+        get: operations["getEventSink"];
+        put?: never;
+        post?: never;
+        /** @description Deletes a webhook of the API, its secret and its events that were not sent. 409 for a sink of the server config. */
+        delete: operations["deleteEventSink"];
+        options?: never;
+        head?: never;
+        /** @description Changes url, types or secret. name cannot change. A new url keeps the secret, because the secret is never sent. No secret (or null) changes nothing, and an empty one is 422. An event that waits goes to the new url; new types count only for new events. 409 for a sink of the server config. 412 when the webhook changed since If-Match. */
+        patch: operations["updateEventSink"];
+        trace?: never;
+    };
     "/v1/inventories": {
         parameters: {
             query?: never;
@@ -1131,6 +1187,60 @@ export interface components {
             /** Format: date-time */
             last_seen: string;
         };
+        EventSinkCreate: {
+            name: string;
+            /** @description An http or https url. Each event is one POST to it. */
+            url: string;
+            /** @description Signs each call. Your service needs the same one. */
+            secret: string;
+            types?: components["schemas"]["EventTypes"];
+        };
+        EventSinkUpdate: {
+            url?: string;
+            secret?: string | null;
+            types?: components["schemas"]["EventTypes"];
+        };
+        EventSinkTest: {
+            /** @description The webhook that you edit; leave it out for a new one */
+            name?: string;
+            url: string;
+            secret?: string | null;
+        };
+        EventSinkTestResult: {
+            /** @description The status code that the service answered */
+            status: number;
+        };
+        /** @description Each entry is an event type or the start of one, such as operation.failed or cluster. (with the dot). An empty list means every event. */
+        EventTypes: string[];
+        EventSinkStatus: {
+            name: string;
+            /** @description webhook, or the name of a sink a private build added */
+            type: string;
+            /**
+             * @description config: it is in the server config and cannot change here
+             * @enum {string}
+             */
+            managed_in: "config" | "api";
+            /** @description true: it gets nothing, because the server config has a sink with the same name */
+            hidden: boolean;
+            /** @description Empty for a sink that a private build added */
+            url: string;
+            types: components["schemas"]["EventTypes"];
+            /** @description Events that wait for their first or their next send */
+            pending: number;
+            /** @description Events that were given up 24 hours after they happened */
+            dead: number;
+            /** @description Why the last send of an event that waits or was given up failed. Empty when none failed. */
+            last_error: string;
+            /**
+             * Format: date-time
+             * @description The time of the newest event that was sent
+             */
+            last_delivered: string | null;
+        };
+        EventSinkList: {
+            items: components["schemas"]["EventSinkStatus"][];
+        };
         InventoryCreate: {
             name: string;
             /** @description An http or https url; the service answers GET (url)/clusters. */
@@ -1575,6 +1685,25 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["InventoryList"];
+            };
+        };
+        /** @description Event sink */
+        EventSink: {
+            headers: {
+                ETag: components["headers"]["ETag"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["EventSinkStatus"];
+            };
+        };
+        /** @description Event sinks */
+        EventSinkList: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["EventSinkList"];
             };
         };
         /** @description Catalog source */
@@ -2643,6 +2772,122 @@ export interface operations {
         requestBody?: never;
         responses: {
             200: components["responses"]["OrphanList"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    listEventSinks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["EventSinkList"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    createEventSink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EventSinkCreate"];
+            };
+        };
+        responses: {
+            201: components["responses"]["EventSink"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    testEventSink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EventSinkTest"];
+            };
+        };
+        responses: {
+            /** @description The service took the event */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventSinkTestResult"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getEventSink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                s: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["EventSink"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    deleteEventSink: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The ETag of the object */
+                "If-Match": components["parameters"]["ifMatch"];
+            };
+            path: {
+                s: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateEventSink: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The ETag of the object */
+                "If-Match": components["parameters"]["ifMatch"];
+            };
+            path: {
+                s: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EventSinkUpdate"];
+            };
+        };
+        responses: {
+            200: components["responses"]["EventSink"];
             default: components["responses"]["Problem"];
         };
     };

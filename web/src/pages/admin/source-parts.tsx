@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NAME_PATTERN } from './catalog-dialogs'
 
-// The parts that the dialogs of a catalog source and of an inventory share.
+// The parts that the dialogs of a catalog source, an inventory and an event webhook share.
 
 const INTERVALS: [number, string][] = [
   [60, '1 minute'],
@@ -168,24 +168,27 @@ export function TestBox({
   disabled,
   running,
   error,
-  what,
+  label = 'Test',
+  doing,
   onTest,
   children,
 }: {
   disabled: boolean
   running?: boolean
   error?: unknown
-  what: string
+  label?: string
+  // What the test does, for the time it runs.
+  doing: string
   onTest: () => void
   children: ReactNode
 }) {
   return (
     <div className="flex flex-col items-start gap-2">
       <Button variant="outline" size="sm" disabled={disabled || running} onClick={onTest}>
-        Test
+        {label}
       </Button>
       <div role="status" className="w-full text-sm">
-        {running && `Reading the ${what}...`}
+        {running && `${doing}...`}
         {children}
       </div>
       {error !== undefined && <Problem error={error} />}
