@@ -23,8 +23,7 @@ func writeFile(t *testing.T, body string) string {
 func key(n int) string { return base64.StdEncoding.EncodeToString(make([]byte, n)) }
 
 func TestLoadDefaults(t *testing.T) {
-	t.Setenv("DATABASE_URL", "postgres://x")
-	t.Setenv("RUNTIME_MANAGER_DB_KEY", key(32))
+	baseEnv(t)
 	c, err := Load(writeFile(t, "{}\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -40,30 +39,63 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadMissingEnvSecret(t *testing.T) {
-	t.Setenv("DATABASE_URL", "postgres://x")
-	t.Setenv("RUNTIME_MANAGER_DB_KEY", key(32))
-	_, err := Load(writeFile(t, "auth:\n  static_tokens:\n  - name: ci\n    token_env: X_TOKEN\n    groups: [admins]\n"))
-	if err == nil || !strings.Contains(err.Error(), "X_TOKEN") {
-		t.Fatalf("err = %v, want mention of X_TOKEN", err)
+// goodToken has 32 characters, the fewest that are allowed.
+const goodToken = "0123456789abcdef0123456789abcdef"
+
+func TestAdminToken(t *testing.T) {
+	for _, c := range []struct {
+		name, yaml, env, value string
+		want                   string // the token
+		err                    string // or a part of the error
+	}{
+		{"the default env var", "{}\n", "RM_ADMIN_TOKEN", goodToken, goodToken, ""},
+		{"another env var", "admin_token_env: MY_TOKEN\n", "MY_TOKEN", goodToken + "-mine", goodToken + "-mine", ""},
+		{"a line break at the end", "{}\n", "RM_ADMIN_TOKEN", goodToken + "\n", goodToken, ""},
+		{"not set", "{}\n", "RM_ADMIN_TOKEN", "", "", "RM_ADMIN_TOKEN is not set"},
+		{"another one not set", "admin_token_env: MY_TOKEN\n", "MY_TOKEN", "", "", "MY_TOKEN is not set"},
+		{"31 characters", "{}\n", "RM_ADMIN_TOKEN", goodToken[1:], "", "RM_ADMIN_TOKEN must have at least 32 characters, got 31"},
+		{"31 and a line break", "{}\n", "RM_ADMIN_TOKEN", goodToken[1:] + "\n", "", "got 31"},
+		{"only spaces", "{}\n", "RM_ADMIN_TOKEN", strings.Repeat(" ", 40), "", "got 0"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			baseEnv(t)
+			t.Setenv(c.env, c.value)
+			got, err := Load(writeFile(t, c.yaml))
+			if c.err == "" {
+				if err != nil || got.AdminToken != c.want {
+					t.Fatalf("token = %q, err = %v", got.AdminToken, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Fatalf("err = %v, want %q", err, c.err)
+			}
+			if v := strings.TrimSpace(c.value); v != "" && strings.Contains(err.Error(), v) {
+				t.Errorf("the error shows the token: %v", err)
+			}
+		})
 	}
 }
 
-func TestLoadStaticTokenFromEnv(t *testing.T) {
-	t.Setenv("DATABASE_URL", "postgres://x")
-	t.Setenv("RUNTIME_MANAGER_DB_KEY", key(32))
-	t.Setenv("X_TOKEN", "s3cret")
-	c, err := Load(writeFile(t, "auth:\n  static_tokens:\n  - name: ci\n    token_env: X_TOKEN\n    groups: [admins]\n  roles:\n    admin: [admins]\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(c.Auth.StaticTokens) != 1 || c.Auth.StaticTokens[0].Token != "s3cret" || c.Auth.Roles.Admin[0] != "admins" {
-		t.Errorf("auth = %+v", c.Auth)
+// TestConfigAuthRemoved: an old auth block stops the start, and the error
+// says what to do. To ignore it would hide that SSO and roles are gone.
+func TestConfigAuthRemoved(t *testing.T) {
+	baseEnv(t)
+	for name, body := range map[string]string{
+		"static tokens": "auth:\n  static_tokens:\n  - {name: admin, token_env: RM_ADMIN_TOKEN, groups: [admins]}\n  roles:\n    admin: [admins]\n",
+		"oidc":          "auth:\n  oidc: {issuer: https://idp.example.com, client_id: rm}\n",
+		"empty map":     "auth: {}\n",
+		"no value":      "auth:\n",
+	} {
+		_, err := Load(writeFile(t, body))
+		if err == nil || !strings.Contains(err.Error(), "remove auth") || !strings.Contains(err.Error(), "RM_ADMIN_TOKEN") {
+			t.Errorf("%s: err = %v, want what to do", name, err)
+		}
 	}
 }
 
 func TestLoadDBKeyWrongLength(t *testing.T) {
-	t.Setenv("DATABASE_URL", "postgres://x")
+	baseEnv(t)
 	t.Setenv("RUNTIME_MANAGER_DB_KEY", key(16))
 	_, err := Load(writeFile(t, "{}\n"))
 	if err == nil || !strings.Contains(err.Error(), "32 bytes") {
@@ -72,17 +104,18 @@ func TestLoadDBKeyWrongLength(t *testing.T) {
 }
 
 func TestLoadRejectsUnknownField(t *testing.T) {
-	t.Setenv("DATABASE_URL", "postgres://x")
-	t.Setenv("RUNTIME_MANAGER_DB_KEY", key(32))
+	baseEnv(t)
 	if _, err := Load(writeFile(t, "listn: \":1\"\n")); err == nil {
 		t.Fatal("want error for unknown field")
 	}
 }
 
+// baseEnv sets the 3 env vars that every config needs.
 func baseEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("DATABASE_URL", "postgres://x")
 	t.Setenv("RUNTIME_MANAGER_DB_KEY", key(32))
+	t.Setenv("RM_ADMIN_TOKEN", goodToken)
 }
 
 func TestConfigCredentialStores(t *testing.T) {
@@ -135,13 +168,8 @@ func TestConfigRejectsZeroDuration(t *testing.T) {
 	}
 }
 
-func approvalEnv(t *testing.T) {
-	t.Setenv("DATABASE_URL", "postgres://x")
-	t.Setenv("RUNTIME_MANAGER_DB_KEY", key(32))
-}
-
 func TestConfigApprovalDefaults(t *testing.T) {
-	approvalEnv(t)
+	baseEnv(t)
 	c, err := Load(writeFile(t, "{}\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +189,7 @@ func TestConfigApprovalDefaults(t *testing.T) {
 }
 
 func TestConfigApprovalGates(t *testing.T) {
-	approvalEnv(t)
+	baseEnv(t)
 	t.Setenv("GATE_SECRET", "shh")
 	t.Setenv("GATE_TOKEN", "tok")
 	c, err := Load(writeFile(t, `
@@ -187,7 +215,7 @@ approval:
 }
 
 func TestConfigApprovalGateErrors(t *testing.T) {
-	approvalEnv(t)
+	baseEnv(t)
 	t.Setenv("GATE_SECRET", "shh")
 	for name, c := range map[string]struct{ yaml, want string }{
 		"unset secret env": {"{name: board, type: http, url: u, secret_env: NOT_SET_SECRET}", "NOT_SET_SECRET"},
@@ -206,7 +234,7 @@ func TestConfigApprovalGateErrors(t *testing.T) {
 }
 
 func TestConfigEventsDefaults(t *testing.T) {
-	approvalEnv(t)
+	baseEnv(t)
 	c, err := Load(writeFile(t, "{}\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -223,7 +251,7 @@ func TestConfigEventsDefaults(t *testing.T) {
 }
 
 func TestConfigEventSinks(t *testing.T) {
-	approvalEnv(t)
+	baseEnv(t)
 	t.Setenv("HOOK_SECRET", "shh")
 	c, err := Load(writeFile(t, `
 events:
@@ -249,7 +277,7 @@ events:
 }
 
 func TestConfigEventSinkErrors(t *testing.T) {
-	approvalEnv(t)
+	baseEnv(t)
 	t.Setenv("HOOK_SECRET", "shh")
 	ok := "url: https://h.example.com, secret_env: HOOK_SECRET"
 	for name, c := range map[string]struct{ yaml, want string }{
@@ -280,7 +308,7 @@ func TestConfigEventSinkErrors(t *testing.T) {
 }
 
 func TestConfigInventoriesDefaults(t *testing.T) {
-	approvalEnv(t)
+	baseEnv(t)
 	c, err := Load(writeFile(t, "{}\n"))
 	if err != nil || len(c.Inventories) != 0 {
 		t.Fatalf("inventories = %+v, err = %v", c.Inventories, err)
@@ -308,7 +336,7 @@ inventories:
 }
 
 func TestConfigInventoryErrors(t *testing.T) {
-	approvalEnv(t)
+	baseEnv(t)
 	t.Setenv("INV_TOKEN", "shh")
 	ok := "url: https://inv.example.com, token_env: INV_TOKEN"
 	for name, c := range map[string]struct{ yaml, want string }{
@@ -338,7 +366,7 @@ func TestConfigInventoryErrors(t *testing.T) {
 // Settings that an older version had are refused, so nobody believes that they
 // still work.
 func TestConfigRemovedSettings(t *testing.T) {
-	approvalEnv(t)
+	baseEnv(t)
 	t.Setenv("GATE_SECRET", "shh")
 	for name, c := range map[string]struct{ yaml, want string }{
 		"access providers": {"access_providers:\n- {name: a, type: http, url: https://h.example.com}\n", "access_providers"},
@@ -352,7 +380,7 @@ func TestConfigRemovedSettings(t *testing.T) {
 }
 
 func TestConfigCatalogSources(t *testing.T) {
-	approvalEnv(t)
+	baseEnv(t)
 	c, err := Load(writeFile(t, "{}\n"))
 	if err != nil || len(c.CatalogSources) != 0 {
 		t.Fatalf("catalog sources = %+v, err = %v", c.CatalogSources, err)
@@ -380,7 +408,7 @@ catalog_sources:
 }
 
 func TestConfigHTTPCatalogSources(t *testing.T) {
-	approvalEnv(t)
+	baseEnv(t)
 	t.Setenv("CAT_TOKEN", "shh")
 	for name, c := range map[string]struct {
 		yaml string
@@ -408,7 +436,7 @@ func TestConfigHTTPCatalogSources(t *testing.T) {
 
 // Each error names the source, and never the URL or the token.
 func TestConfigHTTPCatalogSourceErrors(t *testing.T) {
-	approvalEnv(t)
+	baseEnv(t)
 	t.Setenv("CAT_TOKEN", "shh")
 	t.Setenv("NEWLINE_TOKEN", "shh\n")
 	const scheme = "url must start with http:// or https://"
@@ -448,7 +476,7 @@ func TestConfigHTTPCatalogSourceErrors(t *testing.T) {
 }
 
 func TestConfigCatalogSourceErrors(t *testing.T) {
-	approvalEnv(t)
+	baseEnv(t)
 	t.Setenv("CAT_TOKEN", "shh")
 	ok := "url: https://git.example.com/c.git, token_env: CAT_TOKEN"
 	for name, c := range map[string]struct{ yaml, want string }{
@@ -484,81 +512,15 @@ func TestConfigCatalogSourceErrors(t *testing.T) {
 	}
 }
 
-func oidcLoad(t *testing.T, body string) (Config, error) {
-	t.Helper()
+func TestExternalURLErrors(t *testing.T) {
 	baseEnv(t)
-	return Load(writeFile(t, body))
-}
-
-const oidcMin = "external_url: https://rm.example.com/\nauth:\n  oidc:\n    issuer: https://idp.example.com\n    client_id: rm\n"
-
-func TestOIDCDefaults(t *testing.T) {
-	c, err := oidcLoad(t, oidcMin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	o := c.Auth.OIDC
-	if o == nil {
-		t.Fatal("oidc is nil")
-	}
-	if c.ExternalURL != "https://rm.example.com" {
-		t.Errorf("external_url = %q", c.ExternalURL)
-	}
-	if strings.Join(o.Scopes, ",") != "openid,email,profile,groups" || strings.Join(o.Audiences, ",") != "rm" {
-		t.Errorf("scopes = %v audiences = %v", o.Scopes, o.Audiences)
-	}
-	if o.SubjectClaim != "email" || o.GroupsClaim != "groups" {
-		t.Errorf("claims = %q %q", o.SubjectClaim, o.GroupsClaim)
-	}
-	if o.SessionMaxAge != 12*time.Hour || o.SessionIdleTimeout != 2*time.Hour {
-		t.Errorf("session = %s %s", o.SessionMaxAge, o.SessionIdleTimeout)
-	}
-}
-
-func TestOIDCAbsent(t *testing.T) {
-	c, err := oidcLoad(t, "{}\n")
-	if err != nil || c.Auth.OIDC != nil {
-		t.Fatalf("oidc = %v err = %v", c.Auth.OIDC, err)
-	}
-}
-
-func TestOIDCNeedsExternalURL(t *testing.T) {
-	_, err := oidcLoad(t, "auth:\n  oidc:\n    issuer: https://idp.example.com\n    client_id: rm\n")
-	if err == nil || !strings.Contains(err.Error(), "external_url") {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestOIDCSecretFromEnv(t *testing.T) {
-	baseEnv(t)
-	t.Setenv("OIDC_SECRET", "hunter2")
-	c, err := Load(writeFile(t, oidcMin+"    client_secret_env: OIDC_SECRET\n"))
-	if err != nil || c.Auth.OIDC.ClientSecret != "hunter2" {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestOIDCValidation(t *testing.T) {
-	cases := []struct{ name, body, want string }{
-		{"issuer not http", "external_url: https://rm.example.com\nauth:\n  oidc:\n    issuer: ftp://idp\n    client_id: rm\n", "issuer"},
-		{"no issuer", "external_url: https://rm.example.com\nauth:\n  oidc:\n    client_id: rm\n", "issuer"},
-		{"no client_id", "external_url: https://rm.example.com\nauth:\n  oidc:\n    issuer: https://idp.example.com\n", "client_id"},
-		{"no openid", oidcMin + "    scopes: [email]\n", "openid"},
-		{"idle over max", oidcMin + "    session_max_age: 1h\n    session_idle_timeout: 2h\n", "session_idle_timeout"},
-		{"zero max", oidcMin + "    session_max_age: 0s\n", "session_max_age"},
-		{"path in external_url", "external_url: https://rm.example.com/app\nauth:\n  oidc:\n    issuer: https://idp.example.com\n    client_id: rm\n", "external_url"},
-		{"query in external_url", "external_url: https://rm.example.com?x=1\nauth:\n  oidc:\n    issuer: https://idp.example.com\n    client_id: rm\n", "external_url"},
-		{"external_url not http", "external_url: rm.example.com\nauth:\n  oidc:\n    issuer: https://idp.example.com\n    client_id: rm\n", "external_url"},
-		{"secret env empty", oidcMin + "    client_secret_env: OIDC_EMPTY\n", "OIDC_EMPTY"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("OIDC_EMPTY", "")
-			_, err := oidcLoad(t, tc.body)
-			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.HasPrefix(err.Error(), "config: ") {
-				t.Fatalf("err = %v, want mention of %q", err, tc.want)
-			}
-		})
+	for name, v := range map[string]string{
+		"path": "https://rm.example.com/app", "query": "https://rm.example.com?x=1", "no scheme": "rm.example.com",
+	} {
+		_, err := Load(writeFile(t, "external_url: "+v+"\n"))
+		if err == nil || !strings.Contains(err.Error(), "external_url") || !strings.HasPrefix(err.Error(), "config: ") {
+			t.Errorf("%s: err = %v, want mention of external_url", name, err)
+		}
 	}
 }
 
@@ -566,6 +528,7 @@ func TestOIDCValidation(t *testing.T) {
 // and host are lower case, so the value equals the Origin a browser sends
 // and the redirect URI a provider compares exactly.
 func TestExternalURLDropsDefaultPort(t *testing.T) {
+	baseEnv(t)
 	for in, want := range map[string]string{
 		"https://rm.example.com:443/": "https://rm.example.com",
 		"http://rm.example.com:80":    "http://rm.example.com",
@@ -580,7 +543,7 @@ func TestExternalURLDropsDefaultPort(t *testing.T) {
 		"http://127.0.0.1:8080":       "http://127.0.0.1:8080",
 		"https://rm.example.com":      "https://rm.example.com",
 	} {
-		c, err := oidcLoad(t, "external_url: "+in+"\n")
+		c, err := Load(writeFile(t, "external_url: "+in+"\n"))
 		if err != nil {
 			t.Errorf("%s: %v", in, err)
 			continue

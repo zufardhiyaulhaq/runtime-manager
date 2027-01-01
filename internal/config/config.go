@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -26,15 +27,16 @@ type Config struct {
 	Listen    string `yaml:"listen"`
 	OpsListen string `yaml:"ops_listen"`
 	// ExternalURL is how users reach the server: scheme://host[:port], no
-	// path. It builds the login callback and decides the cookie flags.
-	ExternalURL string      `yaml:"external_url"`
-	DatabaseURL string      `yaml:"-"`
+	// path. It decides the cookie flags and the allowed Origin.
+	ExternalURL string `yaml:"external_url"`
+	DatabaseURL string `yaml:"-"`
+	// AdminToken is the one login: who has it can do everything.
+	AdminToken  string      `yaml:"-"`
 	Reconcile   Reconcile   `yaml:"reconcile"`
 	Credentials Credentials `yaml:"-"`
 	// CredentialStores enables extra credential stores. A store is on only
 	// when its section is present.
 	CredentialStores CredentialStores `yaml:"credential_stores"`
-	Auth             Auth             `yaml:"auth"`
 	Approval         Approval         `yaml:"approval"`
 	Events           Events           `yaml:"events"`
 	Inventories      []Inventory      `yaml:"inventories"`
@@ -196,53 +198,18 @@ type Credentials struct {
 	DBKey []byte
 }
 
-// Auth configures static tokens and the group-to-role mapping.
-type Auth struct {
-	StaticTokens []StaticToken `yaml:"static_tokens"`
-	Roles        Roles         `yaml:"roles"`
-	// OIDC turns on browser login. It is nil when the section is absent.
-	OIDC *OIDC `yaml:"oidc"`
-}
-
-// OIDC configures login with an OpenID Connect provider. Issuer is used
-// exactly as written (it must equal the iss claim). The client secret comes
-// from the env var named in ClientSecretEnv.
-type OIDC struct {
-	Issuer          string   `yaml:"issuer"`
-	ClientID        string   `yaml:"client_id"`
-	ClientSecretEnv string   `yaml:"client_secret_env"`
-	Scopes          []string `yaml:"scopes"`
-	Audiences       []string `yaml:"audiences"`
-	SubjectClaim    string   `yaml:"subject_claim"`
-	GroupsClaim     string   `yaml:"groups_claim"`
-	// SessionMaxAgeSet and SessionIdleTimeoutSet are the values as written;
-	// nil means "use the default".
-	SessionMaxAgeSet      *time.Duration `yaml:"session_max_age"`
-	SessionIdleTimeoutSet *time.Duration `yaml:"session_idle_timeout"`
-	ClientSecret          string         `yaml:"-"`
-	SessionMaxAge         time.Duration  `yaml:"-"`
-	SessionIdleTimeout    time.Duration  `yaml:"-"`
-}
-
-// StaticToken is a bearer token for scripts and services.
-type StaticToken struct {
-	Name     string   `yaml:"name"`
-	TokenEnv string   `yaml:"token_env"`
-	Groups   []string `yaml:"groups"`
-	Token    string   `yaml:"-"`
-}
-
-// Roles maps groups to the 3 roles.
-type Roles struct {
-	Admin    []string `yaml:"admin"`
-	Operator []string `yaml:"operator"`
-	Viewer   []string `yaml:"viewer"`
-}
+// minAdminToken is the fewest characters of the admin token. Nothing limits
+// wrong tries, so a short token is easy to guess.
+const minAdminToken = 32
 
 type file struct {
 	Config         `yaml:",inline"`
 	DatabaseURLEnv string `yaml:"database_url_env"`
 	DBKeyEnv       string `yaml:"db_key_env"`
+	AdminTokenEnv  string `yaml:"admin_token_env"`
+	// Auth was the block of roles, static tokens and SSO. It is read only to
+	// say what to do in place of it.
+	Auth yaml.Node `yaml:"auth"`
 }
 
 // Load reads the YAML file at path, applies defaults and reads secrets from env.
@@ -262,11 +229,15 @@ func Load(path string) (Config, error) {
 		},
 		DatabaseURLEnv: "DATABASE_URL",
 		DBKeyEnv:       "RUNTIME_MANAGER_DB_KEY",
+		AdminTokenEnv:  "RM_ADMIN_TOKEN",
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&f); err != nil && !errors.Is(err, io.EOF) {
 		return Config{}, fmt.Errorf("config: %w", err)
+	}
+	if !f.Auth.IsZero() {
+		return Config{}, errors.New("config: roles, static tokens and SSO are gone: remove auth from the config, and put the admin token in the environment variable RM_ADMIN_TOKEN (admin_token_env sets another name)")
 	}
 	c := f.Config
 	for _, d := range []struct {
@@ -329,16 +300,25 @@ func Load(path string) (Config, error) {
 	if err := c.resolveExternalURL(); err != nil {
 		return Config{}, err
 	}
-	if err := c.Auth.resolveOIDC(c.ExternalURL); err != nil {
+	if c.AdminToken, err = adminToken(f.AdminTokenEnv); err != nil {
 		return Config{}, err
 	}
-	for i := range c.Auth.StaticTokens {
-		st := &c.Auth.StaticTokens[i]
-		if st.Token, err = mustEnv(st.TokenEnv); err != nil {
-			return Config{}, fmt.Errorf("config: static token %q: %w", st.Name, err)
-		}
-	}
 	return c, nil
+}
+
+// adminToken reads the admin token from the env var name. Spaces and line
+// breaks around it are not part of it: a Secret made from a file often ends
+// with a line break. An error never holds the token.
+func adminToken(name string) (string, error) {
+	v, err := mustEnv(name)
+	if err != nil {
+		return "", fmt.Errorf("%w; it holds the admin token, at least %d characters, for example from: openssl rand -hex 32", err, minAdminToken)
+	}
+	v = strings.TrimSpace(v)
+	if n := utf8.RuneCountInString(v); n < minAdminToken {
+		return "", fmt.Errorf("config: environment variable %s must have at least %d characters, got %d", name, minAdminToken, n)
+	}
+	return v, nil
 }
 
 func mustEnv(name string) (string, error) {
@@ -637,66 +617,5 @@ func (c *Config) resolveExternalURL() error {
 		host = strings.TrimSuffix(host, ":"+port)
 	}
 	c.ExternalURL = p.Scheme + "://" + host
-	return nil
-}
-
-// resolveOIDC checks auth.oidc, applies the defaults and reads the client
-// secret from the environment. An error never holds the secret.
-func (a *Auth) resolveOIDC(externalURL string) error {
-	o := a.OIDC
-	if o == nil {
-		return nil
-	}
-	if externalURL == "" {
-		return errors.New("config: auth.oidc needs external_url")
-	}
-	if p, err := url.Parse(o.Issuer); err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" {
-		return errors.New("config: auth.oidc.issuer must be an http or https URL with a host")
-	}
-	if o.ClientID == "" {
-		return errors.New("config: auth.oidc.client_id is required")
-	}
-	if len(o.Scopes) == 0 {
-		o.Scopes = []string{"openid", "email", "profile", "groups"}
-	}
-	hasOpenID := false
-	for _, sc := range o.Scopes {
-		hasOpenID = hasOpenID || sc == "openid"
-	}
-	if !hasOpenID {
-		return errors.New(`config: auth.oidc.scopes must include "openid"`)
-	}
-	if len(o.Audiences) == 0 {
-		o.Audiences = []string{o.ClientID}
-	}
-	if o.SubjectClaim == "" {
-		o.SubjectClaim = "email"
-	}
-	if o.GroupsClaim == "" {
-		o.GroupsClaim = "groups"
-	}
-	o.SessionMaxAge, o.SessionIdleTimeout = 12*time.Hour, 2*time.Hour
-	if o.SessionMaxAgeSet != nil {
-		o.SessionMaxAge = *o.SessionMaxAgeSet
-	}
-	if o.SessionIdleTimeoutSet != nil {
-		o.SessionIdleTimeout = *o.SessionIdleTimeoutSet
-	}
-	if o.SessionMaxAge <= 0 {
-		return fmt.Errorf("config: auth.oidc.session_max_age must be greater than 0, got %s", o.SessionMaxAge)
-	}
-	if o.SessionIdleTimeout <= 0 {
-		return fmt.Errorf("config: auth.oidc.session_idle_timeout must be greater than 0, got %s", o.SessionIdleTimeout)
-	}
-	if o.SessionIdleTimeout > o.SessionMaxAge {
-		return fmt.Errorf("config: auth.oidc.session_idle_timeout (%s) must not be longer than session_max_age (%s)", o.SessionIdleTimeout, o.SessionMaxAge)
-	}
-	if o.ClientSecretEnv != "" {
-		sec, err := mustEnv(o.ClientSecretEnv)
-		if err != nil {
-			return fmt.Errorf("config: auth.oidc.client_secret_env: %w", err)
-		}
-		o.ClientSecret = sec
-	}
 	return nil
 }
