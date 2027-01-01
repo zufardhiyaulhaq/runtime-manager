@@ -250,6 +250,7 @@ func TestConfigEventSinkErrors(t *testing.T) {
 		"url without host":  {"- {name: hook, type: webhook, url: https://, secret_env: HOOK_SECRET}", "url"},
 		"no secret_env":     {"- {name: hook, type: webhook, url: https://h.example.com}", "secret_env"},
 		"unset secret env":  {"- {name: hook, type: webhook, url: https://h.example.com, secret_env: NOT_SET_SECRET}", "NOT_SET_SECRET"},
+		"an old type":       {"- {name: hook, type: webhook, types: [operation.cancelled], " + ok + "}", "operation.cancelled"},
 		"url on private":    {"- {name: hook, type: private-bus, url: https://h.example.com}", "webhook"},
 		"secret on private": {"- {name: hook, type: private-bus, secret_env: HOOK_SECRET}", "webhook"},
 	} {

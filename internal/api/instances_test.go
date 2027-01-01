@@ -169,17 +169,13 @@ func TestPutMissingDependency422(t *testing.T) {
 	}
 }
 
-// TestPutFreeform: a value that the schema does not declare is stored, and the
-// instance is marked. The old column of the addon says nothing any more.
+// A value that the schema does not declare is stored, and the instance is marked.
 func TestPutFreeform(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
-	for name, flag := range map[string]string{"a": "false", "b": "true"} {
-		h.exec(`UPDATE addons SET allow_freeform_values = ` + flag + ` WHERE name = 'a'`)
-		r := put(h, name, map[string]any{"addon": "a", "values": map[string]any{"extra": 1}})
-		if r.Code != 201 || r.json(t)["instance"].(map[string]any)["freeform"] != true {
-			t.Errorf("column %s: %d %s", flag, r.Code, r.Body)
-		}
+	r := put(h, "a", map[string]any{"addon": "a", "values": map[string]any{"extra": 1}})
+	if r.Code != 201 || r.json(t)["instance"].(map[string]any)["freeform"] != true {
+		t.Errorf("%d %s", r.Code, r.Body)
 	}
 }
 

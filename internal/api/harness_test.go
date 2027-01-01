@@ -34,6 +34,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/eventsink"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/inventory"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
@@ -205,7 +206,9 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 		Store:  st,
 		Login:  &login.Login{Store: st, Token: "admin-token", Key: []byte("0123456789abcdef0123456789abcdef")},
 		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Adopt: &adoptpkg.Service{Store: st, Registry: reg, NewArgoCD: newArgo, Instances: inst}, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss,
-			Inventory: invSvc, Catalog: catSync},
+			Inventory: invSvc, Catalog: catSync,
+			Events: &eventsink.Service{Store: st, Creds: creds, Config: map[string]eventsink.Configured{
+				"bus": {Type: "webhook", URL: "https://u:p4ss@bus.example.com/in?key=p4ss", Types: []string{"operation."}}}}},
 	}
 	for _, opt := range opts {
 		opt(&deps)

@@ -95,16 +95,22 @@ func (s *Sink) Name() string { return s.o.Name }
 // Send posts the event. It returns nil only for a 2xx answer. An error names
 // the method, the URL (scheme://host/path only) and the status code, never the answer body.
 func (s *Sink) Send(ctx context.Context, e adapter.Event) error {
+	_, err := s.Post(ctx, e)
+	return err
+}
+
+// Post is Send, and gives the status code of a 2xx answer.
+func (s *Sink) Post(ctx context.Context, e adapter.Event) (int, error) {
 	if len(bytes.TrimSpace(e.Data)) == 0 {
 		e.Data = json.RawMessage(`{}`)
 	}
 	body, err := json.Marshal(e)
 	if err != nil {
-		return fmt.Errorf("webhook %q: event %s: %w", s.o.Name, e.ID, err)
+		return 0, fmt.Errorf("webhook %q: event %s: %w", s.o.Name, e.ID, err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.o.URL, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("webhook %q: POST %s: %w", s.o.Name, s.url, err)
+		return 0, fmt.Errorf("webhook %q: POST %s: %w", s.o.Name, s.url, err)
 	}
 	ts, sig := Sign(s.o.Secret, time.Now(), body)
 	req.Header.Set("Content-Type", "application/json")
@@ -119,14 +125,14 @@ func (s *Sink) Send(ctx context.Context, e adapter.Event) error {
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return fmt.Errorf("webhook %q: POST %s: %w", s.o.Name, s.url, err)
+		return 0, fmt.Errorf("webhook %q: POST %s: %w", s.o.Name, s.url, err)
 	}
 	defer resp.Body.Close()
 	// Read a little of the body so the connection can be used again. It is
 	// never put in an error.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("webhook %q: POST %s answered %d", s.o.Name, s.url, resp.StatusCode)
+		return 0, fmt.Errorf("webhook %q: POST %s answered %d", s.o.Name, s.url, resp.StatusCode)
 	}
-	return nil
+	return resp.StatusCode, nil
 }

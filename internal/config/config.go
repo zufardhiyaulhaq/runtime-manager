@@ -16,6 +16,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/eventsink"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/nschart"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	catgit "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/catalog/git"
@@ -338,6 +339,9 @@ func (e *Events) resolveSinks() error {
 		}
 		if s.Type == "" {
 			return fmt.Errorf("config: event sink %q needs a type (the built-in type is webhook)", s.Name)
+		}
+		if err := eventsink.CheckTypes(s.Types); err != nil {
+			return fmt.Errorf("config: event sink %q: %w", s.Name, err)
 		}
 		if s.Type != "webhook" {
 			if s.URL != "" || s.SecretEnv != "" {

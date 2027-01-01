@@ -15,9 +15,12 @@ import (
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/server"
 )
+
+const hookSecret = "hook-secret-0123456789"
 
 // hookReceiver keeps the events whose signature is right.
 type hookReceiver struct {
@@ -28,7 +31,7 @@ type hookReceiver struct {
 
 func (h *hookReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	m := hmac.New(sha256.New, []byte("hook-secret"))
+	m := hmac.New(sha256.New, []byte(hookSecret))
 	m.Write([]byte(r.Header.Get("X-Event-Timestamp") + "."))
 	m.Write(body)
 	h.mu.Lock()
@@ -81,7 +84,7 @@ func TestServerSendsEvents(t *testing.T) {
 	hook := &hookReceiver{}
 	hookSrv := httptest.NewServer(hook)
 	defer hookSrv.Close()
-	t.Setenv("TEST_HOOK_SECRET", "hook-secret")
+	t.Setenv("TEST_HOOK_SECRET", hookSecret)
 	private := &memSink{name: "private-bus"}
 	r := startWith(t, "events:\n  interval: 100ms\n  sinks:\n"+
 		"  - {name: hook, type: webhook, url: "+hookSrv.URL+", secret_env: TEST_HOOK_SECRET}\n"+
@@ -133,5 +136,35 @@ func TestServerSendsEvents(t *testing.T) {
 	resp.Body.Close()
 	if !strings.Contains(string(b), `runtime_manager_event_deliveries_pending{sink="hook"}`) {
 		t.Error("metrics have no pending gauge for sink hook")
+	}
+}
+
+// A webhook that is added through the API gets the next event, with no restart.
+func TestServerSendsEventsToAStoredWebhook(t *testing.T) {
+	hook := &hookReceiver{}
+	hookSrv := httptest.NewServer(hook)
+	defer hookSrv.Close()
+	r := startWith(t, "events:\n  interval: 100ms\n")
+	resp := r.call(t, "POST", "/v1/event-sinks", map[string]any{"name": "alerts", "url": hookSrv.URL, "secret": hookSecret, "types": []string{"cluster."}})
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 201 {
+		t.Fatalf("POST /v1/event-sinks = %d %s", resp.StatusCode, b)
+	}
+	storetest.Exec(t, r.schema, `INSERT INTO events (type, subject_kind, subject_key) VALUES ('catalog.synced', 'catalog_source', 'x'), ('cluster.onboarded', 'cluster', 'c9')`)
+	deadline := time.Now().Add(10 * time.Second)
+	for !hook.has("cluster.onboarded", "c9") {
+		if time.Now().After(deadline) {
+			t.Fatal("the webhook got no event")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	hook.mu.Lock()
+	defer hook.mu.Unlock()
+	if hook.bad != 0 {
+		t.Errorf("%d calls had a wrong signature", hook.bad)
+	}
+	if n := len(hook.events); n != 1 {
+		t.Errorf("the webhook got %d events, want only the one of its types", n)
 	}
 }

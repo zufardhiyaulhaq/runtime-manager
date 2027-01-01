@@ -712,6 +712,73 @@ paths:
       responses:
         "200": {$ref: '#/components/responses/OrphanList'}
         default: {$ref: '#/components/responses/Problem'}
+  /v1/event-sinks:
+    get:
+      operationId: listEventSinks
+      tags: [events]
+      description: >-
+        Where events go: the sinks of the server config (managed_in config) and the webhooks of the API (managed_in
+        api), with what was sent to each. When both have the same name, the one of the config is used and the other
+        is hidden. The leader reads the webhooks before each pass, every 5 seconds by default, so a change needs no
+        restart. Events are deleted after 7 days, so the counts look back at most that long.
+      responses:
+        "200": {$ref: '#/components/responses/EventSinkList'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createEventSink
+      tags: [events]
+      description: >-
+        Adds a webhook. It gets the events that come after it was added. The secret signs each call, is stored
+        encrypted and is never returned. 409 when the name is taken, also by a sink of the server config. 422 when
+        an entry of types matches no event type.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EventSinkCreate'}}}}
+      responses:
+        "201": {$ref: '#/components/responses/EventSink'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/event-sinks:test:
+    post:
+      operationId: testEventSink
+      tags: [events]
+      description: >-
+        Sends one signed event of the type adapter.check to a webhook and answers with the status code of the
+        service. It saves nothing. With a name and no secret (or null), the stored secret of that webhook signs the
+        event. 422 when the service did not take the event. 3 tests run at a time on a replica: the next one is 429.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EventSinkTest'}}}}
+      responses:
+        "200":
+          description: The service took the event
+          content: {application/json: {schema: {$ref: '#/components/schemas/EventSinkTestResult'}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/event-sinks/{s}:
+    parameters: [{name: s, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: getEventSink
+      tags: [events]
+      description: One sink. The webhook of the API when the server config has the same name. No ETag for a sink of the config.
+      responses:
+        "200": {$ref: '#/components/responses/EventSink'}
+        default: {$ref: '#/components/responses/Problem'}
+    patch:
+      operationId: updateEventSink
+      tags: [events]
+      description: >-
+        Changes url, types or secret. name cannot change. A new url keeps the secret, because the secret is never
+        sent. No secret (or null) changes nothing, and an empty one is 422. An event that waits goes to the new url;
+        new types count only for new events. 409 for a sink of the server config. 412 when the webhook changed since
+        If-Match.
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EventSinkUpdate'}}}}
+      responses:
+        "200": {$ref: '#/components/responses/EventSink'}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: deleteEventSink
+      tags: [events]
+      description: Deletes a webhook of the API, its secret and its events that were not sent. 409 for a sink of the server config.
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      responses:
+        "204": {description: Deleted}
+        default: {$ref: '#/components/responses/Problem'}
   /v1/inventories:
     get:
       operationId: listInventories
@@ -1083,6 +1150,13 @@ components:
     InventoryList:
       description: Inventories
       content: {application/json: {schema: {$ref: '#/components/schemas/InventoryList'}}}
+    EventSink:
+      description: Event sink
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/EventSinkStatus'}}}
+    EventSinkList:
+      description: Event sinks
+      content: {application/json: {schema: {$ref: '#/components/schemas/EventSinkList'}}}
     CatalogSource:
       description: Catalog source
       headers: {ETag: {$ref: '#/components/headers/ETag'}}
@@ -1464,6 +1538,55 @@ components:
         name: {type: string, description: The Application name}
         first_seen: {type: string, format: date-time}
         last_seen: {type: string, format: date-time}
+    EventSinkCreate:
+      type: object
+      required: [name, url, secret]
+      properties:
+        name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}
+        url: {type: string, description: An http or https url. Each event is one POST to it.}
+        secret: {type: string, minLength: 16, writeOnly: true, description: Signs each call. Your service needs the same one.}
+        types: {$ref: '#/components/schemas/EventTypes'}
+    EventSinkUpdate:
+      type: object
+      properties:
+        url: {type: string}
+        secret: {type: [string, "null"], minLength: 16, writeOnly: true}
+        types: {$ref: '#/components/schemas/EventTypes'}
+    EventSinkTest:
+      type: object
+      required: [url]
+      properties:
+        name: {type: string, description: The webhook that you edit; leave it out for a new one}
+        url: {type: string}
+        secret: {type: [string, "null"], minLength: 16, writeOnly: true}
+    EventSinkTestResult:
+      type: object
+      required: [status]
+      properties:
+        status: {type: integer, description: The status code that the service answered}
+    EventTypes:
+      type: array
+      description: 'Each entry is an event type or the start of one, such as operation.failed or cluster. (with the dot). An empty list means every event.'
+      items: {type: string}
+    EventSinkStatus:
+      type: object
+      required: [name, type, managed_in, hidden, url, types, pending, dead, last_error, last_delivered]
+      properties:
+        name: {type: string}
+        type: {type: string, description: 'webhook, or the name of a sink a private build added'}
+        managed_in: {type: string, enum: [config, api], description: 'config: it is in the server config and cannot change here'}
+        hidden: {type: boolean, description: 'true: it gets nothing, because the server config has a sink with the same name'}
+        url: {type: string, description: Empty for a sink that a private build added}
+        types: {$ref: '#/components/schemas/EventTypes'}
+        pending: {type: integer, description: Events that wait for their first or their next send}
+        dead: {type: integer, description: Events that were given up 24 hours after they happened}
+        last_error: {type: string, description: Why the last send of an event that waits or was given up failed. Empty when none failed.}
+        last_delivered: {type: [string, "null"], format: date-time, description: The time of the newest event that was sent}
+    EventSinkList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/EventSinkStatus'}}
     InventoryCreate:
       type: object
       required: [name, url]

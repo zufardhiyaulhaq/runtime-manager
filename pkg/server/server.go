@@ -22,6 +22,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/events"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/eventsink"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/inventory"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
@@ -59,7 +60,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if _, err := byName("driver", nil, o.drivers, adapter.Driver.Type); err != nil {
 		return err
 	}
-	if _, _, err := buildSinks(config.Events{}, o.sinks); err != nil {
+	if _, err := buildSinks(config.Events{}, o.sinks); err != nil {
 		return err
 	}
 	if _, err := buildInventories(nil, o.inventories); err != nil {
@@ -88,7 +89,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 			log.Warn("otel: shutdown", "err", err.Error())
 		}
 	}()
-	sinks, filters, err := buildSinks(cfg.Events, o.sinks)
+	sinks, err := buildSinks(cfg.Events, o.sinks)
 	if err != nil {
 		return err
 	}
@@ -176,12 +177,14 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	clusterLogin := clusterlogin.Deps{Strategies: strategies, Creds: creds, Inventory: invs}
 	cats := &catalog.Syncer{Store: st, Sources: catalogs, Types: catTypes, Infos: catInfos, Creds: creds, Log: log}
 	cats.WarnHidden(ctx)
+	evs := &eventsink.Service{Store: st, Config: sinks, Creds: creds, Log: log}
+	evs.WarnHidden(ctx)
 	ob := &onboard.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Instances: inst, Inventory: invs, Log: log}
 	cops := &clusterops.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Log: log, OperationTimeout: cfg.Reconcile.OperationTimeout}
 	nss := &namespaces.Service{Store: st}
 	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Login: lg, ExternalURL: cfg.ExternalURL,
 		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Adopt: &adopt.Service{Store: st, Registry: reg, NewArgoCD: newArgo, Instances: inst}, Onboard: ob, Instances: inst, ClusterOps: cops,
-			Namespaces: nss, Inventory: invs, Catalog: cats}})
+			Namespaces: nss, Inventory: invs, Catalog: cats, Events: evs}})
 	// /v1/ and /auth/ go to the API; every other path is the UI.
 	uiMux := http.NewServeMux()
 	uiMux.Handle("/v1/", apiH)
@@ -216,7 +219,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		AutoInstalls: ob,
 		// The deliverer runs with no sinks too: it marks events fanned out
 		// and deletes old ones, so the outbox does not grow.
-		Events:         &events.Deliverer{Store: st, Sinks: sinks, Filters: filters, Metrics: m, Logger: log},
+		Events:         &events.Deliverer{Store: st, Sinks: evs, Filters: evs.Filters(), Metrics: m, Logger: log},
 		EventsInterval: cfg.Events.Interval,
 		Inventory:      invs, Catalog: cats,
 		Sessions: st, SessionIdle: login.Idle}

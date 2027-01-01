@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercontract"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/eventsink"
 )
 
 // The contract names each event type that the code writes, and no other one.
@@ -76,6 +77,9 @@ func TestEventTypesMatchSource(t *testing.T) {
 	delete(written, "operation.cancelled")
 	// A test sends adapter.check, and no change does.
 	types = slices.DeleteFunc(types, func(typ string) bool { return typ == "adapter.check" })
+	if got := slices.Sorted(slices.Values(types)); !slices.Equal(got, eventsink.Types) {
+		t.Errorf("events.yaml names %v, but a sink can ask for %v", got, eventsink.Types)
+	}
 	for _, typ := range types {
 		if !written[typ] {
 			t.Errorf("events.yaml names the type %s, but nothing writes it", typ)
