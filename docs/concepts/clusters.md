@@ -243,7 +243,7 @@ The list shows a server without its user, password, query and fragment. Correct 
 
 ### Adopt one record
 
-`POST /v1/clusters/<c>:adopt` needs the admin role and has no approval gate. `<c>` is the name of the record. The cluster gets the same name, and its server comes from the record.
+`POST /v1/clusters/<c>:adopt` has no approval gate. `<c>` is the name of the record. The cluster gets the same name, and its server comes from the record.
 
 ```console
 curl -X POST "$RM/v1/clusters/prod-eu-1:adopt" -H "Authorization: Bearer $TOKEN" \

@@ -77,6 +77,16 @@ func TestAdminToken(t *testing.T) {
 	}
 }
 
+// TestAdminTokenInTheWrongPlace: a token in admin_token_env, where its name
+// belongs, is not in the error.
+func TestAdminTokenInTheWrongPlace(t *testing.T) {
+	baseEnv(t)
+	_, err := Load(writeFile(t, "admin_token_env: "+goodToken+"\n"))
+	if err == nil || strings.Contains(err.Error(), goodToken) || !strings.Contains(err.Error(), "admin_token_env must be the name") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 // TestConfigAuthRemoved: an old auth block stops the start, and the error
 // says what to do. To ignore it would hide that SSO and roles are gone.
 func TestConfigAuthRemoved(t *testing.T) {

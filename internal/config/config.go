@@ -311,6 +311,10 @@ func Load(path string) (Config, error) {
 // with a line break. An error never holds the token.
 func adminToken(name string) (string, error) {
 	v, err := mustEnv(name)
+	if err != nil && len(name) >= minAdminToken {
+		// More likely the token itself than a name, so do not show it.
+		return "", errors.New("config: admin_token_env must be the name of an environment variable that is set, not the token")
+	}
 	if err != nil {
 		return "", fmt.Errorf("%w; it holds the admin token, at least %d characters, for example from: openssl rand -hex 32", err, minAdminToken)
 	}

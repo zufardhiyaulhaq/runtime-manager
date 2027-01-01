@@ -16,7 +16,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
-// Errors of the service. The API maps them to 409, 401, 404 and 403.
+// Errors of the service. The API maps them to 409, 401 and 404.
 var (
 	ErrNotWaiting   = errors.New("the operation is not waiting for approval")
 	ErrBadSignature = errors.New("the approval callback is not valid")

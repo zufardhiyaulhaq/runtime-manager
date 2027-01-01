@@ -123,7 +123,7 @@ func TestServerWiresApproval(t *testing.T) {
 	if code != 401 || body["detail"] != "invalid callback signature" || h.Get("WWW-Authenticate") != "" {
 		t.Errorf("unsigned callback = %d %v %v", code, body, h)
 	}
-	// Cancel uses the authorizer.
+	// Cancel needs the login.
 	if code, op, _ := r.do(t, adminToken, "POST", "/v1/operations/"+id+":cancel"); code != 200 || op["state"] != "CANCELLED" {
 		t.Fatalf("cancel = %d %v", code, op)
 	}

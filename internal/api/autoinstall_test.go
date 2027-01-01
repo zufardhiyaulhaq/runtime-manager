@@ -384,7 +384,7 @@ func TestAutoInstallFailureOfDeletedAddon(t *testing.T) {
 	}
 }
 
-// Viewers see the error, so it names the field and never its value.
+// The UI shows the error, so it names the field and never its value.
 func TestAutoInstallErrorHasNoValue(t *testing.T) {
 	for name, values := range map[string]map[string]any{
 		"schema":   {"password": "hunter2"},

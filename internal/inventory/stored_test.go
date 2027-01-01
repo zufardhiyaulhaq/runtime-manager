@@ -205,7 +205,7 @@ func TestStoredStatusesAndLoops(t *testing.T) {
 	if s := list[0]; s.Name != "a-ui" || s.ManagedIn != "api" || s.Type != "http" || s.URL != "https://cmdb.example.com" || s.IntervalSeconds != 60 || !s.HasToken || s.Hidden || s.Errors == nil {
 		t.Errorf("ui = %+v", s)
 	}
-	// Every viewer reads this, so a login in the URL of the config is not in it.
+	// The UI shows this, so a login in the URL of the config is not in it.
 	if s := list[1]; s.Name != "inv1" || s.ManagedIn != "config" || s.URL != "https://c.example.com/rm" || s.IntervalSeconds != 600 || !s.HasToken || s.Hidden || s.LastSuccessAt == nil {
 		t.Errorf("config = %+v", s)
 	}

@@ -21,7 +21,7 @@
 - [Approval](concepts/approval.md): hold changes until they are approved.
 - [Events](concepts/events.md): send changes to a webhook.
 - [Import and adopt](concepts/import-and-adopt.md): take over addons that already run, after you adopt the cluster.
-- [UI](concepts/ui.md): the web UI and what each role sees.
+- [UI](concepts/ui.md): the web UI and its pages.
 - [Adapters](concepts/adapters.md): plug in your own systems.
 
 ## Reference

@@ -2,7 +2,7 @@
 
 There is one login: the **admin token**. Who has it can do everything. Who does not have it sees nothing. There are no users, no roles and no SSO.
 
-So treat the token like the admin password of all your clusters, and do not expose runtime-manager to the internet. Use a port-forward or an internal address. If you want SSO, put a proxy that asks for it in front. runtime-manager then still asks for the token.
+So treat the token like the admin password of all your clusters, and do not expose runtime-manager to the internet. Use a port-forward or an internal address. If you want SSO, put a proxy that asks for it in front. runtime-manager then still asks for the token. The proxy must not send its own `Authorization: Bearer` header to runtime-manager: that header is checked as the admin token, so every request after the login gets `401`.
 
 ## The token
 

@@ -176,7 +176,7 @@ func TestMatchesSelector(t *testing.T) {
 	}
 }
 
-// An error of a build is stored, and viewers read it. It names the field and what the
+// An error of a build is stored, and the UI shows it. It names the field and what the
 // schema wants, never the value.
 func TestBuildErrorHasNoValue(t *testing.T) {
 	for name, tc := range map[string]struct{ schema, values, want string }{

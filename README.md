@@ -56,7 +56,7 @@ Managed Kubernetes services give you an add-on list: pick an addon, pick a versi
 
 **Safety and control**
 
-- 👥 **Roles:** viewer, operator and admin, mapped from your groups.
+- 🔑 **One admin login:** one token for the UI and for scripts. No users and no roles to set up.
 - ✅ **[Approval](docs/concepts/approval.md):** hold an install, upgrade, uninstall or offboard until your change process approves it.
 - 🛑 **[Delete breaker](docs/concepts/clusters.md#argocd-instances):** stops cascade deletes when too many happen at once.
 - 🔍 **Orphans and drift:** finds Applications that no instance owns, and puts back any Application that was changed by hand.

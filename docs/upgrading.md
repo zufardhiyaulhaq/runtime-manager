@@ -51,12 +51,14 @@ Before you upgrade:
 1. Check that the Secret in `existingSecret` has the key `RM_ADMIN_TOKEN` with at least 32 characters. When your token is in another env var, set `config.admin_token_env` to its name. This command prints only the length:
 
    ```console
-   kubectl -n runtime-manager get secret runtime-manager-env -o jsonpath='{.data.RM_ADMIN_TOKEN}' | base64 -d | wc -c
+   kubectl -n runtime-manager get secret runtime-manager-env -o jsonpath='{.data.RM_ADMIN_TOKEN}' | base64 -d | tr -d '\n' | wc -c
    ```
 
 2. Remove `auth` from the config. The chart and the server refuse a config that still has it.
-3. Remove `allow_freeform_values` from your catalog files and from your [HTTP catalog](concepts/http-catalog.md). An addon that still has it gets an error and keeps its last good state.
+3. Remove `allow_freeform_values` from your catalog files from your [HTTP catalog](concepts/http-catalog.md) and from scripts that create or change addons. An addon of a catalog that still has it gets an error and keeps its last good state. The API answers `400`.
 4. Give the admin token to each script that used another token or a JWT. A person who had read-only access has no access now.
+
+Wait until all pods are new, before you log in or change something. An old pod answers `403` to a session that a new pod made, and it can refuse free-form values that wait for an approval.
 
 After the upgrade, log in again when you used SSO.
 
