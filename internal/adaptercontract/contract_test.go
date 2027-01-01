@@ -34,7 +34,7 @@ func TestFilesValid(t *testing.T) {
 		if doc.OpenAPI != "3.1.0" {
 			t.Errorf("%s: openapi = %q, want 3.1.0", name, doc.OpenAPI)
 		}
-		want := map[string]string{"inventory": "2.0.0", "events": "2.0.0", "approval": "1.0.0", "catalog": "1.0.0"}[name]
+		want := map[string]string{"inventory": "2.0.0", "events": "2.0.0", "approval": "1.0.0", "catalog": "2.0.0"}[name]
 		if doc.Info.Version != want {
 			t.Errorf("%s: info.version = %q, want %q", name, doc.Info.Version, want)
 		}
