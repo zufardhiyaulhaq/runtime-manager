@@ -496,3 +496,36 @@ func TestStoredSinkChangesBetweenPasses(t *testing.T) {
 		t.Errorf("pending gauges after the delete = %d, want 1", n)
 	}
 }
+
+// deletedSink is deleted while an event is on its way to it.
+type deletedSink struct{ del func() }
+
+func (deletedSink) Name() string { return "hook" }
+
+func (s deletedSink) Send(context.Context, adapter.Event) error { s.del(); return errors.New("down") }
+
+func TestSinkDeletedDuringSend(t *testing.T) {
+	s, c := storetest.New(t), newClock()
+	var row store.EventSink
+	if err := s.InTx(bg, func(tx *store.Tx) (err error) {
+		row, err = tx.CreateEventSink(store.EventSink{Name: "hook", URL: "https://h.example.com", SecretRef: "db://x"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	addEvents(t, s, 1, "x.y")
+	sink := deletedSink{func() {
+		if err := s.InTx(bg, func(tx *store.Tx) error {
+			if err := tx.DeleteEventSink("hook", row.RV); err != nil {
+				return err
+			}
+			return tx.DeleteDeliveries("hook")
+		}); err != nil {
+			t.Error(err)
+		}
+	}}
+	pass(t, &events.Deliverer{Store: s, Now: c.now, Sinks: fixed{"hook": sink}})
+	if got := deliveries(t, s, "hook"); len(got) != 0 {
+		t.Errorf("deliveries of the deleted webhook = %v", got)
+	}
+}

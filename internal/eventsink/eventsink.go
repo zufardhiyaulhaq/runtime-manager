@@ -78,6 +78,7 @@ type Status struct {
 	Types         []string   `json:"types"`
 	Pending       int        `json:"pending"`
 	Dead          int        `json:"dead"`
+	Failing       bool       `json:"failing"`
 	LastError     string     `json:"last_error"`
 	LastDelivered *time.Time `json:"last_delivered"`
 }
@@ -137,7 +138,7 @@ func (s *Service) build(ctx context.Context, r store.EventSink) adapter.EventSin
 	}
 	if err != nil {
 		s.log().Warn("events: cannot read the stored secret", "sink", r.Name, "err", err)
-		return broken{r.Name, errors.New("cannot read the stored secret; enter it again")} // the UI shows it, so no ref
+		return broken{r.Name, errors.New("cannot read the stored secret; when this stays, enter it again")} // the UI shows it, so no ref
 	}
 	w, err := webhook.New(webhook.Options{Name: r.Name, URL: r.URL, Secret: secret})
 	if err != nil {
@@ -193,7 +194,7 @@ func (s *Service) StatusOf(r store.EventSink, stat store.SinkStat) Status {
 }
 
 func (st Status) with(s store.SinkStat) Status {
-	st.Pending, st.Dead, st.LastDelivered = s.Pending, s.Dead, s.LastDelivered
+	st.Pending, st.Dead, st.Failing, st.LastDelivered = s.Pending, s.Dead, s.Failing, s.LastDelivered
 	st.LastError = noPrefix(st.Name, s.LastError)
 	if st.Types == nil {
 		st.Types = []string{}

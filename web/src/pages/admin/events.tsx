@@ -23,8 +23,7 @@ function Status({ sink }: { sink: Sink }) {
       </span>
     )
   }
-  const failing = sink.pending > 0 && sink.last_error !== ''
-  if (!failing && sink.dead === 0) {
+  if (!sink.failing && sink.dead === 0) {
     return (
       <span className="text-muted-foreground">
         {sink.last_delivered ? 'OK' : 'Nothing sent yet'}
@@ -33,7 +32,7 @@ function Status({ sink }: { sink: Sink }) {
   }
   return (
     <div className="flex max-w-72 min-w-32 flex-col gap-1 break-words whitespace-normal">
-      {failing && <span className="text-destructive font-medium">Failing</span>}
+      {sink.failing && <span className="text-destructive font-medium">Failing</span>}
       {sink.dead > 0 && <span>{sink.dead} not sent: given up after 24 hours</span>}
       {sink.last_error && <span className="text-destructive text-xs">{sink.last_error}</span>}
     </div>

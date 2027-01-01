@@ -62,7 +62,7 @@ What else changed:
 
 **Migration.** One new table, `event_sinks`. The changes that wait or were cancelled become `FAILED`, and no event is sent for them. The migration also removes the table `login_states` and the columns `sessions.groups` and `addons.allow_freeform_values`, which 0.8.0 does not use.
 
-`helm rollback` to 0.8.0 works with no backup. 0.8.0 does not know the webhooks of the UI: it sends them nothing and deletes the events that wait for them. The webhooks are there again after the next upgrade.
+`helm rollback` to 0.8.0 works with no backup. 0.8.0 does not know the webhooks of the UI: it sends them nothing and deletes the events that wait for them. The webhooks are there again after the next upgrade. When 0.8.0 still has approval rules, decide or cancel each waiting change before you upgrade again, and let each running offboard end: the migration does not run a second time.
 
 ## 0.8.0
 

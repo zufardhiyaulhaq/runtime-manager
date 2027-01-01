@@ -1230,6 +1230,8 @@ export interface components {
             pending: number;
             /** @description Events that were given up 24 hours after they happened */
             dead: number;
+            /** @description true: an event waits after a failed send */
+            failing: boolean;
             /** @description Why the last send of an event that waits or was given up failed. Empty when none failed. */
             last_error: string;
             /**

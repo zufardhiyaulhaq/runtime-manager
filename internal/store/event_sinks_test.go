@@ -166,45 +166,45 @@ func TestFanOutKeepsEventsWhenSinksAreUnreadable(t *testing.T) {
 	}
 }
 
-// A delete waits for a fan-out that gives the webhook events, and then takes those
-// rows too.
-func TestDeleteDuringFanOutLeavesNoDelivery(t *testing.T) {
+// A fan-out holds the webhooks until its rows are written. So a delete waits for it,
+// and then also takes the rows that it wrote.
+func TestDeleteWaitsForFanOut(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
 	a := newSink(t, s, "a")
 	addEvent(t, s, "operation.failed")
-	// This transaction stands in for a fan-out that has read the webhooks.
+	// The fan-out stops where it writes its rows.
 	hold, err := s.Pool().Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = hold.Rollback(ctx) }()
-	if _, err := hold.Exec(ctx, `SELECT 1 FROM event_sinks FOR SHARE`); err != nil {
+	if _, err := hold.Exec(ctx, `LOCK TABLE event_deliveries IN SHARE MODE`); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() {
-		done <- s.InTx(ctx, func(tx *store.Tx) error {
-			if err := tx.DeleteEventSink("a", a.RV); err != nil {
-				return err
-			}
-			return tx.DeleteDeliveries("a")
-		})
-	}()
-	select {
-	case err := <-done:
-		t.Fatalf("the delete did not wait: %v", err)
-	case <-time.After(200 * time.Millisecond):
+	go func() { _, err := s.FanOut(ctx, nil); done <- err }()
+	deadline := time.Now().Add(10 * time.Second)
+	for waits := 0; waits == 0; time.Sleep(10 * time.Millisecond) {
+		if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'event_deliveries'::regclass`).Scan(&waits); err != nil || time.Now().After(deadline) {
+			t.Fatalf("the fan-out does not write: %v", err)
+		}
 	}
-	if _, err := hold.Exec(ctx, `INSERT INTO event_deliveries (event_id, sink) SELECT id, 'a' FROM events`); err != nil {
-		t.Fatal(err)
+	if _, err := s.Pool().Exec(ctx, `SELECT 1 FROM event_sinks FOR UPDATE NOWAIT`); err == nil {
+		t.Error("the fan-out does not hold the webhook")
 	}
-	if err := hold.Commit(ctx); err != nil {
+	if err := hold.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	mustTx(t, s, func(tx *store.Tx) error {
+		if err := tx.DeleteEventSink("a", a.RV); err != nil {
+			return err
+		}
+		return tx.DeleteDeliveries("a")
+	})
 	if got := sinksOf(t, s); len(got) != 0 {
 		t.Errorf("deliveries after the delete = %v", got)
 	}
@@ -227,11 +227,16 @@ func TestSinkStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := got["mixed"]
-	if m.Pending != 1 || m.Dead != 1 || m.LastError != "POST https://h: 503" || m.LastDelivered == nil || !m.LastDelivered.Equal(time.Date(2026, 12, 1, 10, 2, 0, 0, time.UTC)) {
+	if !m.Failing || m.Pending != 1 || m.Dead != 1 || m.LastError != "POST https://h: 503" || m.LastDelivered == nil || !m.LastDelivered.Equal(time.Date(2026, 12, 1, 10, 2, 0, 0, time.UTC)) {
 		t.Errorf("mixed = %+v", m)
 	}
-	if n := got["new"]; n.Pending != 1 || n.Dead != 0 || n.LastError != "" || n.LastDelivered != nil {
+	if n := got["new"]; n.Failing || n.Pending != 1 || n.Dead != 0 || n.LastError != "" || n.LastDelivered != nil {
 		t.Errorf("new = %+v", n)
+	}
+	// A new event waits, and only an old one failed: it does not fail now.
+	storetest.Exec(t, s, `UPDATE event_deliveries SET last_error = '' WHERE sink = 'mixed' AND state = 'PENDING'`)
+	if got, err = s.SinkStats(ctx); err != nil || got["mixed"].Failing || got["mixed"].LastError != "old error" {
+		t.Errorf("after an old failure = %+v, %v", got["mixed"], err)
 	}
 	if len(got) != 2 {
 		t.Errorf("stats = %v", got)

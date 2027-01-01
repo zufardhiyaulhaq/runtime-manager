@@ -1570,7 +1570,7 @@ components:
       items: {type: string}
     EventSinkStatus:
       type: object
-      required: [name, type, managed_in, hidden, url, types, pending, dead, last_error, last_delivered]
+      required: [name, type, managed_in, hidden, url, types, pending, dead, failing, last_error, last_delivered]
       properties:
         name: {type: string}
         type: {type: string, description: 'webhook, or the name of a sink a private build added'}
@@ -1580,6 +1580,7 @@ components:
         types: {$ref: '#/components/schemas/EventTypes'}
         pending: {type: integer, description: Events that wait for their first or their next send}
         dead: {type: integer, description: Events that were given up 24 hours after they happened}
+        failing: {type: boolean, description: 'true: an event waits after a failed send'}
         last_error: {type: string, description: Why the last send of an event that waits or was given up failed. Empty when none failed.}
         last_delivered: {type: [string, "null"], format: date-time, description: The time of the newest event that was sent}
     EventSinkList:

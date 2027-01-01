@@ -79,6 +79,8 @@ type SinkStat struct {
 	// Pending events wait for their first or their next send. Dead ones were given up.
 	Pending int
 	Dead    int
+	// Failing is true when an event waits after a failed send.
+	Failing bool
 	// LastError is the error of an event that waits, or else of a dead one. It is ""
 	// when no send failed.
 	LastError string
@@ -91,6 +93,7 @@ func (s *Store) SinkStats(ctx context.Context) (map[string]SinkStat, error) {
 	rows, err := s.pool.Query(ctx, `SELECT d.sink,
 			count(*) FILTER (WHERE d.state = 'PENDING'),
 			count(*) FILTER (WHERE d.state = 'DEAD'),
+			count(*) FILTER (WHERE d.state = 'PENDING' AND d.last_error <> '') > 0,
 			coalesce((array_agg(d.last_error ORDER BY d.state = 'PENDING' DESC, d.next_at DESC, e.seq DESC)
 				FILTER (WHERE d.state <> 'DELIVERED' AND d.last_error <> ''))[1], ''),
 			max(e.at) FILTER (WHERE d.state = 'DELIVERED')
@@ -101,7 +104,7 @@ func (s *Store) SinkStats(ctx context.Context) (map[string]SinkStat, error) {
 	out := map[string]SinkStat{}
 	var name string
 	var st SinkStat
-	_, err = pgx.ForEachRow(rows, []any{&name, &st.Pending, &st.Dead, &st.LastError, &st.LastDelivered}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&name, &st.Pending, &st.Dead, &st.Failing, &st.LastError, &st.LastDelivered}, func() error {
 		out[name] = st
 		st.LastDelivered = nil
 		return nil

@@ -41,8 +41,8 @@ info:
     Events can come in another order than they happened. Use `time` for the
     order.
 
-    The type `adapter.check` is a test event. It comes from the **Test** button in
-    the UI and from the command `runtime-manager adapter-check`. Your service can
+    The type `adapter.check` is a test event. It comes from **Send a test event**
+    in the UI and from the command `runtime-manager adapter-check`. Your service can
     drop it, but it must answer with a `2xx`.
   license: {name: Apache-2.0, identifier: Apache-2.0}
 paths:

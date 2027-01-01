@@ -113,7 +113,7 @@ func TestEventSinkCreate(t *testing.T) {
 	r := h.do("POST", eventSinks, newEventSink(map[string]any{"url": "https://hooks.example.com/rm/", "types": []string{"operation.failed", "breaker."}}))
 	h.wantCode(t, r, 201, "")
 	want := map[string]any{"name": "alerts", "type": "webhook", "managed_in": "api", "hidden": false, "url": "https://hooks.example.com/rm",
-		"types": []any{"operation.failed", "breaker."}, "pending": 0.0, "dead": 0.0, "last_error": "", "last_delivered": nil}
+		"types": []any{"operation.failed", "breaker."}, "pending": 0.0, "dead": 0.0, "failing": false, "last_error": "", "last_delivered": nil}
 	if got := r.json(t); !reflect.DeepEqual(got, want) {
 		t.Errorf("created = %v, want %v", got, want)
 	}
@@ -227,7 +227,7 @@ func TestEventSinkOfTheConfig(t *testing.T) {
 	h.wantCode(t, g, 200, "")
 	got := g.json(t)
 	last, _ := time.Parse(time.RFC3339, fmt.Sprint(got["last_delivered"]))
-	if etag(g) != "" || got["managed_in"] != "config" || got["url"] != "https://bus.example.com/in" || got["pending"] != 1.0 ||
+	if etag(g) != "" || got["managed_in"] != "config" || got["url"] != "https://bus.example.com/in" || got["pending"] != 1.0 || got["failing"] != true ||
 		!last.Equal(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)) || !reflect.DeepEqual(got["types"], []any{"operation."}) {
 		t.Errorf("config sink = %q %v", etag(g), got)
 	}

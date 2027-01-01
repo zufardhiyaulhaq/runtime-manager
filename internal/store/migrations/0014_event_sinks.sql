@@ -32,3 +32,7 @@ CREATE TABLE event_sinks (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Whose delivery it is: of a webhook of event_sinks, or of a sink of the config. Both can
+-- have the same name. Version 0.8.0 knows only the config, so the default is right for it.
+ALTER TABLE event_deliveries ADD COLUMN stored boolean NOT NULL DEFAULT false;

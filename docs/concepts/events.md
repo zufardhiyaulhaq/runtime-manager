@@ -36,7 +36,7 @@ events:
     - {name: audit-bus, type: webhook, url: https://bus.example.com/in, secret_env: RM_BUS_SECRET}   # no types: every event
 ```
 
-The UI shows these too, and they are read only there. When the config and the UI have the same name, the one of the config is used and the other gets nothing.
+The UI shows these too, and they are read only there. When the config and the UI have the same name, the one of the config is used and the other gets nothing. They never get each other's events, also when you remove one of them.
 
 A sink name is a DNS label and is used once; `builtin`, `inline` and `api` are reserved. `types` is a list of prefixes: `operation.` matches every operation event, and an empty list matches all of them. A prefix that matches no event type stops the start. A `webhook` sink needs an `http` or `https` `url` and a `secret_env` that is set. A private build can add its own sink with `server.WithEventSink`; a config entry uses it by putting the sink's `Name()` in `type` (with no `url` or `secret_env`). An added sink that no entry names gets nothing.
 

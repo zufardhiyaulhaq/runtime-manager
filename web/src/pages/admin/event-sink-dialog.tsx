@@ -10,16 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { MutationError, RELOAD } from '../cluster-actions'
-import {
-  bareUrl,
-  nameBad,
-  NameField,
-  plural,
-  SaveError,
-  TestBox,
-  urlOk,
-  useTest,
-} from './source-parts'
+import { bareUrl, nameBad, NameField, SaveError, TestBox, urlOk, useTest } from './source-parts'
 
 type Sink = components['schemas']['EventSinkStatus']
 type Result = components['schemas']['EventSinkTestResult']
@@ -264,7 +255,10 @@ function SecretField({
       {bad && <p className="text-destructive text-sm">Use at least {MIN_SECRET} characters.</p>}
       {form.made && (
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          <p role="status">Copy it now. After you save, it is never shown again.</p>
+          <p role="status">
+            {copied === form.secret ? 'Copied.' : 'Copy it now.'} After you save, it is never shown
+            again.
+          </p>
           {navigator.clipboard && (
             <Button
               type="button"
@@ -277,7 +271,7 @@ function SecretField({
                 )
               }
             >
-              {copied === form.secret ? 'Copied' : 'Copy secret'}
+              Copy secret
             </Button>
           )}
         </div>
@@ -360,7 +354,11 @@ export function DeleteEventSinkDialog({ sink, onClose }: { sink: Sink; onClose: 
     },
   })
   const waiting =
-    sink.pending === 0 ? '' : ` ${plural(sink.pending, 'event')} that wait for it are not sent.`
+    sink.pending === 0
+      ? ''
+      : sink.pending === 1
+        ? ' 1 event that waits for it is not sent.'
+        : ` ${sink.pending} events that wait for it are not sent.`
   return (
     <ConfirmDialog
       open

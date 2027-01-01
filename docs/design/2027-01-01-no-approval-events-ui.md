@@ -111,7 +111,7 @@ Add webhook
 | `GET`, `PATCH`, `DELETE /v1/event-sinks/{s}` | One sink. `PATCH` and `DELETE` need `If-Match` |
 | `POST /v1/event-sinks:test` | Sends one test event and saves nothing |
 
-- A sink has `name`, `type`, `managed_in`, `hidden`, `url`, `types`, `pending`, `dead`, `last_error` and `last_delivered`. There is no `has_secret`, because a webhook always has one.
+- A sink has `name`, `type`, `managed_in`, `hidden`, `url`, `types`, `pending`, `dead`, `failing`, `last_error` and `last_delivered`. There is no `has_secret`, because a webhook always has one.
 - **`secret`** has at least 16 characters. It is write-only. `PATCH` without it keeps the stored one.
 - **A new URL keeps the secret.** This differs from a catalog source and an inventory. Their token is sent to the URL. This secret is never sent, only a signature made with it.
 - **`types`** is a list of prefixes, and an empty list means every event. Each entry must match a known type, or the answer is `422`. The config gets the same check, so a config that still names `operation.cancelled` stops the start and does not quietly send nothing.
@@ -134,6 +134,8 @@ The column `operations.approval_ref`, the 2 old states in the check and their in
 - **When the sinks cannot be read, the pass stops before it gives out new events.** They stay in the outbox for the next pass. So a short database error never skips a webhook.
 - **The list of sinks and the new delivery rows are in one transaction,** and the sink rows are locked in it. So a deleted webhook gets no new rows.
 - **Delete** removes the webhook and its unsent events in one transaction, and then its secret. Today the leader drops the events of unknown sinks once, at its start. It now keeps the ones of both lists.
+
+Each delivery row also says if it is of a webhook of the UI or of a config sink, because both can have the same name. When the config changes, the leader drops the rows of the one that gets no events any more.
 
 When the secret of one webhook cannot be read, its events wait and count as a failed send. The other webhooks go on.
 

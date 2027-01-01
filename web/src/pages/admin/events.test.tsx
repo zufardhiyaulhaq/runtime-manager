@@ -17,6 +17,7 @@ const alerts = {
   types: ['operation.failed', 'breaker.'],
   pending: 0,
   dead: 0,
+  failing: false,
   last_error: '',
   last_delivered: '2026-12-01T10:00:00Z' as string | null,
 }
@@ -82,9 +83,11 @@ describe('Events', () => {
         types: [],
         pending: 14,
         dead: 2,
+        failing: true,
         last_error: 'POST https://bus.example.com/in answered 503',
       },
       { name: 'new', last_delivered: null },
+      { name: 'back', pending: 1, dead: 2, last_error: 'an old error' },
       { name: 'twin', hidden: true },
     )
     expect(row('alerts')).toHaveTextContent('operation.failed')
@@ -95,6 +98,9 @@ describe('Events', () => {
     expect(audit).toHaveTextContent('2 not sent: given up after 24 hours')
     // One of the config cannot change here.
     expect(within(audit).queryByRole('button')).not.toBeInTheDocument()
+    // It works again: only an old event failed.
+    expect(row('back')).not.toHaveTextContent('Failing')
+    expect(row('back')).toHaveTextContent('an old error')
     expect(row('new')).toHaveTextContent('Nothing sent yet')
     expect(row('twin')).toHaveTextContent('Not used')
     expect(within(row('twin')).queryByRole('button', { name: /Edit/ })).not.toBeInTheDocument()
@@ -154,12 +160,12 @@ describe('Add webhook', () => {
     expect(secret).toMatch(/^[0-9a-f]{64}$/)
     expect(box('Secret')).toHaveAttribute('type', 'text')
     await user.click(button('Copy secret'))
-    expect(await screen.findByText('Copied')).toBeVisible()
+    expect(await screen.findByText(/^Copied\./)).toBeVisible()
     expect(await navigator.clipboard.readText()).toBe(secret)
     await user.click(button('Make one'))
     const second = (box('Secret') as HTMLInputElement).value
     expect(second).not.toBe(secret)
-    expect(screen.queryByText('Copied')).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Copied\./)).not.toBeInTheDocument()
     await user.type(box('Name'), 'alerts')
     await user.type(box('URL'), 'http://hooks.internal')
     expect(screen.getByRole('note')).toHaveTextContent('plain text')

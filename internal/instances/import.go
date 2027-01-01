@@ -74,7 +74,7 @@ func (s *Service) Import(ctx context.Context, actor, cluster, name string, req I
 			if *ifMatch != cur.RV {
 				return store.ErrConflict
 			}
-			// A waiting or running change (an adopt) was for the old spec.
+			// A running change (an adopt) was for the old spec.
 			if err := tx.SupersedeRunning(cluster, name); err != nil {
 				return err
 			}

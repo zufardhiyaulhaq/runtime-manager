@@ -36,6 +36,8 @@ const (
 type SinkFilter struct {
 	Name  string
 	Types []string
+	// stored is true for a webhook of the table event_sinks.
+	stored bool
 }
 
 func (f SinkFilter) wants(typ string) bool {
@@ -82,10 +84,10 @@ const fanOutBatch = 500
 // batch. The sinks are the ones of config and the webhooks of the table
 // event_sinks; config wins when both have a name. Each transaction reads the table
 // and holds its rows, so a webhook that is deleted gets no row after that, and
-// when the table cannot be read no event is marked. It uses the fanned_out flag, not a seq cursor, so an event whose
-// transaction commits late is still picked up by a later call. A sink that
-// is added later gets only events fanned out after that. It returns how many
-// events it fanned out.
+// when the table cannot be read no event is marked. It uses the fanned_out flag, not a
+// seq cursor, so an event whose transaction commits late is still picked up by a later
+// call. A sink that is added later gets only events fanned out after that. It returns
+// how many events it fanned out.
 func (s *Store) FanOut(ctx context.Context, config []SinkFilter) (int, error) {
 	total := 0
 	for {
@@ -109,6 +111,7 @@ func (s *Store) fanOutOnce(ctx context.Context, config []SinkFilter) (n int, err
 			return err
 		}
 		var ids, dIDs, dSinks []string
+		var dStored []bool
 		for rows.Next() {
 			var id, typ string
 			if err := rows.Scan(&id, &typ); err != nil {
@@ -120,6 +123,7 @@ func (s *Store) fanOutOnce(ctx context.Context, config []SinkFilter) (n int, err
 				if f.wants(typ) {
 					dIDs = append(dIDs, id)
 					dSinks = append(dSinks, f.Name)
+					dStored = append(dStored, f.stored)
 				}
 			}
 		}
@@ -131,8 +135,8 @@ func (s *Store) fanOutOnce(ctx context.Context, config []SinkFilter) (n int, err
 			return nil
 		}
 		if len(dIDs) > 0 {
-			if err := tx.Exec(`INSERT INTO event_deliveries (event_id, sink)
-				SELECT * FROM unnest($1::uuid[], $2::text[]) ON CONFLICT DO NOTHING`, dIDs, dSinks); err != nil {
+			if err := tx.Exec(`INSERT INTO event_deliveries (event_id, sink, stored)
+				SELECT * FROM unnest($1::uuid[], $2::text[], $3::boolean[]) ON CONFLICT DO NOTHING`, dIDs, dSinks, dStored); err != nil {
 				return err
 			}
 		}
@@ -153,7 +157,7 @@ func (t *Tx) sinkFilters(config []SinkFilter) ([]SinkFilter, error) {
 	if err != nil {
 		return nil, err
 	}
-	var f SinkFilter
+	f := SinkFilter{stored: true}
 	_, err = pgx.ForEachRow(rows, []any{&f.Name, &f.Types}, func() error {
 		if !slices.ContainsFunc(config, func(c SinkFilter) bool { return c.Name == f.Name }) {
 			out = append(out, f)
@@ -210,11 +214,12 @@ func (s *Store) MarkFailed(ctx context.Context, eventID, sink, msg string, next 
 	return err
 }
 
-// DropUnknownDeliveries deletes every delivery of a sink that is neither in config nor
-// in the table event_sinks: it was removed from the config.
+// DropUnknownDeliveries deletes every delivery of a sink that gets no events any more: a
+// sink that was removed from config, and a webhook of the table event_sinks that is
+// hidden now or is gone. So a sink never gets the events of another one with its name.
 func (s *Store) DropUnknownDeliveries(ctx context.Context, config []string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM event_deliveries d WHERE sink <> ALL($1::text[])
-		AND NOT EXISTS (SELECT 1 FROM event_sinks s WHERE s.name = d.sink)`, noNil(config))
+	_, err := s.pool.Exec(ctx, `DELETE FROM event_deliveries d WHERE d.stored = (d.sink = ANY($1::text[]))
+		OR (d.stored AND NOT EXISTS (SELECT 1 FROM event_sinks s WHERE s.name = d.sink))`, noNil(config))
 	return err
 }
 
