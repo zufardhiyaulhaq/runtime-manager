@@ -749,8 +749,7 @@ function Editor({
         },
         body: b,
       })
-      // 200/201 give { instance, operation }; 202 (waits for approval) gives
-      // the waiting Operation. operation is null when nothing changed.
+      // operation is null when nothing changed.
       return data?.operation?.id ?? ''
     },
     onSuccess: async (id) => {

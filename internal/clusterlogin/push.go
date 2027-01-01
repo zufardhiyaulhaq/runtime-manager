@@ -473,9 +473,6 @@ func ShownServers(servers []string) string {
 	return strings.Join(out, ", ")
 }
 
-// approvalNote follows a text that tells the user to send an endpoint change.
-const approvalNote = " (an endpoint change that needs an approval does it only after the approval)"
-
 // Unused are the servers, sorted, at which runtime-manager made or may have made a
 // record of a cluster that the cluster does not use. A move whose answer got lost, or
 // a crash, leaves them.
@@ -546,16 +543,16 @@ func (u Unused) Message(name, own string, rotates bool) string {
 		if !u.OwnThere {
 			what = fmt.Sprintf("ArgoCD shows a record named %s at %s and none at %s, the server of the cluster", name, ShownServers(u.Records), own)
 		}
-		records = fmt.Sprintf("%s%s; send the endpoint change again (PATCH argocd-endpoint), or %s to stay at %s: each of them deletes the record that is not used%s",
-			store.RecordErrorPrefix, what, login, own, approvalNote)
+		records = fmt.Sprintf("%s%s; send the endpoint change again (PATCH argocd-endpoint), or %s to stay at %s: each of them deletes the record that is not used",
+			store.RecordErrorPrefix, what, login, own)
 	}
 	if len(u.Reserved) > 0 {
 		hidden := ""
 		if !u.OwnThere { // the list does not show the record in use either
 			hidden = ", or the ArgoCD token may not read it"
 		}
-		reserved = fmt.Sprintf("%san endpoint change to %s did not finish, and ArgoCD shows no record there%s; the server stays reserved for this cluster, because ArgoCD can still save a record there; to free it, send PATCH argocd-endpoint (an empty argocd_endpoint is fine), or %s%s",
-			store.RecordErrorPrefix, ShownServers(u.Reserved), hidden, login, approvalNote)
+		reserved = fmt.Sprintf("%san endpoint change to %s did not finish, and ArgoCD shows no record there%s; the server stays reserved for this cluster, because ArgoCD can still save a record there; to free it, send PATCH argocd-endpoint (an empty argocd_endpoint is fine), or %s",
+			store.RecordErrorPrefix, ShownServers(u.Reserved), hidden, login)
 	}
 	return JoinRecordMessages(records, reserved)
 }
@@ -585,7 +582,7 @@ func ForeignMessage(name string, servers []string) string {
 // when nothing was left. Callers keep it on the cluster until a later push
 // cleans up.
 func LeftoverMessage(stale []string, err error) string {
-	const remedy = "; PATCH argocd-endpoint (an empty argocd_endpoint is fine) to delete it" + approvalNote
+	const remedy = "; PATCH argocd-endpoint (an empty argocd_endpoint is fine) to delete it"
 	switch {
 	case len(stale) > 0:
 		return fmt.Sprintf("new endpoint is live; old record at %s was not deleted; Applications report a duplicate name until it is gone", ShownServers(stale)) + remedy

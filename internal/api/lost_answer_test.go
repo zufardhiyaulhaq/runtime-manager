@@ -12,7 +12,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 // behindRedirect returns an address that answers every request with a 301 to the
@@ -74,12 +73,9 @@ func TestMoveAnswerLost(t *testing.T) {
 const twoRecordsMsg = "cluster record: there are 2 records named c1 in ArgoCD, at " + argoServer + " and " + newServer +
 	"; ArgoCD can refuse Applications of the cluster until only one is left; send the endpoint change again (PATCH argocd-endpoint), or "
 
-// approvalNote makes the texts true with an approval rule too.
-const approvalNote = " (an endpoint change that needs an approval does it only after the approval)"
-
 const (
-	rotateStep = "rotate the token to stay at " + argoServer + ": each of them deletes the record that is not used" + approvalNote
-	authStep   = "send the login again with PUT argocd-auth to stay at " + argoServer + ": each of them deletes the record that is not used" + approvalNote
+	rotateStep = "rotate the token to stay at " + argoServer + ": each of them deletes the record that is not used"
+	authStep   = "send the login again with PUT argocd-auth to stay at " + argoServer + ": each of them deletes the record that is not used"
 )
 
 func (h *harness) waitLastError(want string) {
@@ -145,8 +141,8 @@ func TestMoveAnswerAndListLost(t *testing.T) {
 	}
 }
 
-// directMove stores the RUNNING Operation of a move to newServer that had no
-// approval, as a crash leaves it.
+// directMove stores the RUNNING Operation of a move to newServer, as a crash leaves
+// it.
 func (h *harness) directMove() string {
 	h.t.Helper()
 	op := store.Operation{Kind: "update-endpoint", Cluster: "c1", Actor: "token:admin",
@@ -185,7 +181,7 @@ func TestCrashDuringMove(t *testing.T) {
 				}
 				h.startReconciler(config.Reconcile{CredentialRefresh: time.Hour})
 				op := h.waitOp(id, store.OpFailed)
-				if !strings.HasPrefix(op.Message, "this change did not finish, because runtime-manager stopped") || !strings.Contains(op.Message, "send the change again") || strings.Contains(op.Message, "approval") {
+				if !strings.HasPrefix(op.Message, "this change did not finish, because runtime-manager stopped") || !strings.Contains(op.Message, "send the change again") {
 					t.Errorf("message = %q", op.Message)
 				}
 				h.waitLastError(tc.want)
@@ -300,7 +296,7 @@ func TestLateSaveIsReported(t *testing.T) {
 }
 
 func reservedMsg(login string) string {
-	return "cluster record: an endpoint change to " + newServer + " did not finish, and ArgoCD shows no record there; the server stays reserved for this cluster, because ArgoCD can still save a record there; to free it, send PATCH argocd-endpoint (an empty argocd_endpoint is fine), or " + login + approvalNote
+	return "cluster record: an endpoint change to " + newServer + " did not finish, and ArgoCD shows no record there; the server stays reserved for this cluster, because ArgoCD can still save a record there; to free it, send PATCH argocd-endpoint (an empty argocd_endpoint is fine), or " + login
 }
 
 const reservedHint = "; it is not the current server of c1, but c1 can have an ArgoCD record there: to free it, send PATCH /v1/clusters/c1/argocd-endpoint with an empty argocd_endpoint; if that answers 409, docs/upgrading.md has the repair (record_servers)"
@@ -366,29 +362,6 @@ func TestReservedServer(t *testing.T) {
 			}
 		})
 	}
-}
-
-// With an approval rule the change frees the server only after the approval, as the
-// text says.
-func TestReservedServerWithApproval(t *testing.T) {
-	h := gatedCluster(t)
-	h.startReconciler(config.Reconcile{CredentialRefresh: time.Hour})
-	op := h.requestEndpoint()
-	h.argo.LoseNextClusterCreateAndList(502)
-	h.decide(adapter.ApprovalApproved, "")
-	h.waitOp(op.ID, store.OpFailed)
-	h.waitLastError(reservedMsg("send the login again with PUT argocd-auth"))
-
-	r := h.do("PATCH", "/v1/clusters/c1/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{}}, "If-Match", etag(h.do("GET", "/v1/clusters/c1", nil)))
-	if r.Code != 202 {
-		t.Fatalf("patch: %d %s", r.Code, r.Body)
-	}
-	h.passes(2)
-	h.wantRecordServers(argoServer, newServer)
-	h.decide(adapter.ApprovalApproved, "")
-	h.waitOp(opOf(t, r)["id"].(string), store.OpSucceeded)
-	h.passes(2)
-	h.wantOneRecord(argoServer)
 }
 
 // repairSQL is the statement in docs/upgrading.md for a list of servers that an

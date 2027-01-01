@@ -16,7 +16,6 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adopt"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
@@ -60,9 +59,6 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	if _, err := byName("driver", nil, o.drivers, adapter.Driver.Type); err != nil {
 		return err
 	}
-	if _, err := byName("approval gate", nil, o.gates, adapter.ApprovalGate.Name); err != nil {
-		return err
-	}
 	if _, _, err := buildSinks(config.Events{}, o.sinks); err != nil {
 		return err
 	}
@@ -92,14 +88,6 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 			log.Warn("otel: shutdown", "err", err.Error())
 		}
 	}()
-	gates, err := buildGates(cfg.Approval, o.gates)
-	if err != nil {
-		return err
-	}
-	policy, err := approval.NewPolicy(cfg.Approval.Rules, gates)
-	if err != nil {
-		return err
-	}
 	sinks, filters, err := buildSinks(cfg.Events, o.sinks)
 	if err != nil {
 		return err
@@ -191,19 +179,9 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	ob := &onboard.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Instances: inst, Inventory: invs, Log: log}
 	cops := &clusterops.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Log: log, OperationTimeout: cfg.Reconcile.OperationTimeout}
 	nss := &namespaces.Service{Store: st}
-	// With no rules the policy gates nothing, so every write runs as before.
-	appr := &approval.Service{Store: st, Policy: policy, Gates: gates,
-		CallbackBase: cfg.Approval.CallbackBaseURL, Log: log,
-		Appliers: map[string]approval.Applier{
-			approval.KindInstall: inst.Apply, approval.KindUpdate: inst.Apply, approval.KindUninstall: inst.Apply, approval.KindAdopt: inst.Apply,
-			approval.KindOffboard: cops.ApplyOffboard, approval.KindUpdateEndpoint: cops.ApplyEndpoint,
-			approval.KindNamespaceDelete: nss.ApplyDelete,
-		}}
-	inst.Approval, cops.Approval, nss.Approval = appr, appr, appr
-
 	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Login: lg, ExternalURL: cfg.ExternalURL,
 		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Adopt: &adopt.Service{Store: st, Registry: reg, NewArgoCD: newArgo, Instances: inst}, Onboard: ob, Instances: inst, ClusterOps: cops,
-			Namespaces: nss, Approval: appr, Inventory: invs, Catalog: cats}})
+			Namespaces: nss, Inventory: invs, Catalog: cats}})
 	// /v1/ and /auth/ go to the API; every other path is the UI.
 	uiMux := http.NewServeMux()
 	uiMux.Handle("/v1/", apiH)
@@ -234,7 +212,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 
 	rctx, rcancel := context.WithCancel(context.Background())
 	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: clusterLogin, NewArgoCD: newArgo,
-		Config: cfg.Reconcile, Metrics: m, Logger: log, Approval: appr, ApprovalInterval: cfg.Approval.PollInterval,
+		Config: cfg.Reconcile, Metrics: m, Logger: log,
 		AutoInstalls: ob,
 		// The deliverer runs with no sinks too: it marks events fanned out
 		// and deletes old ones, so the outbox does not grow.

@@ -13,7 +13,6 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
@@ -122,7 +121,7 @@ func (m *Manager) pass(ctx context.Context, name string) (err error) {
 	}
 	// ArgoCD works, so the time of these offboards counts.
 	for _, name := range offboards {
-		op, err := m.d.Store.RunningClusterOperation(ctx, name, approval.KindOffboard)
+		op, err := m.d.Store.RunningClusterOperation(ctx, name, store.KindOffboard)
 		if err == nil && op != nil {
 			err = m.progress(ctx, op, op.Message, "")
 		}
@@ -149,7 +148,7 @@ type passWork struct {
 func (m *Manager) clusterPass(ctx context.Context, p *passWork, cl store.Cluster) (did bool, err error) {
 	switch cl.State {
 	case store.ClusterOffboarding:
-		op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, approval.KindOffboard)
+		op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, store.KindOffboard)
 		if err == nil && op != nil {
 			did = true
 			err = m.offboard(ctx, p.c, p.inst, cl, op)
@@ -180,7 +179,7 @@ func (m *Manager) clusterPass(ctx context.Context, p *passWork, cl store.Cluster
 	if isClusterError(err) {
 		_ = m.d.Store.SetInstancesUnknown(ctx, []string{cl.Name})
 	}
-	if err := m.endpoint(ctx, cl, p.slots); err != nil && ctx.Err() == nil {
+	if err := m.endpoint(ctx, cl); err != nil && ctx.Err() == nil {
 		m.d.Logger.Warn("reconciler: endpoint change", "cluster", cl.Name, "err", err)
 	}
 	if isNotOurs(err) || isClusterError(err) {
@@ -476,7 +475,7 @@ func (m *Manager) writeApp(ctx context.Context, c *argocd.Client, inst adapter.A
 // uninstall Operation runs: an Application is never deleted otherwise. One
 // without our label is never deleted.
 func (m *Manager) uninstall(ctx context.Context, c *argocd.Client, inst adapter.ArgoCDInstance, cl store.Cluster, i store.Instance, op *store.Operation, apps map[string]api.Application, appName, project string) error {
-	if op == nil || op.Kind != approval.KindUninstall {
+	if op == nil || op.Kind != store.KindUninstall {
 		return m.d.Store.SetInstanceStatus(ctx, cl.Name, i.Instance, store.InstanceStatus{State: store.StateDisabled, Warnings: []string{}})
 	}
 	app, found := apps[appName]
@@ -536,7 +535,7 @@ func (m *Manager) count(ctx context.Context, op *store.Operation, msg, cause str
 	if err != nil || active <= m.d.Config.OperationTimeout {
 		return err
 	}
-	if op.Kind == approval.KindOffboard && clusterops.OffboardMode(op.Params) == clusterops.ModeUninstall {
+	if op.Kind == store.KindOffboard && clusterops.OffboardMode(op.Params) == clusterops.ModeUninstall {
 		msg += "; if the cluster does not exist any more, " + clusterops.GoneRemedy(op.Cluster)
 	}
 	return m.d.Store.FinishOperation(ctx, op.ID, store.OpFailed, fmt.Sprintf("timed out after %s: %s", m.d.Config.OperationTimeout, msg))

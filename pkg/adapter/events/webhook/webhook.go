@@ -3,26 +3,28 @@
 //
 // Body: the event as JSON, {id, type, time, subject: {kind, key}, data}.
 // Headers: X-Event-Id, X-Event-Type, X-Event-Timestamp (Unix seconds) and
-// X-Event-Signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<body>">, the
-// same scheme as the http approval gate. Any 2xx answer means the event was
+// X-Event-Signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<body>">. Any 2xx answer means the event was
 // taken; anything else is an error and the core sends the event again later.
 package webhook
 
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/internal/hmacsig"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/internal/safeurl"
 )
 
@@ -77,6 +79,16 @@ func New(o Options) (*Sink, error) {
 	return &Sink{o: o, url: safeurl.Shown(u)}, nil
 }
 
+// Sign returns the values of TimestampHeader and SignatureHeader for a body that is
+// sent at the time at.
+func Sign(secret []byte, at time.Time, body []byte) (timestamp, signature string) {
+	timestamp = strconv.FormatInt(at.Unix(), 10)
+	m := hmac.New(sha256.New, secret)
+	m.Write([]byte(timestamp + "."))
+	m.Write(body)
+	return timestamp, "sha256=" + hex.EncodeToString(m.Sum(nil))
+}
+
 // Name is the configured name.
 func (s *Sink) Name() string { return s.o.Name }
 
@@ -94,7 +106,7 @@ func (s *Sink) Send(ctx context.Context, e adapter.Event) error {
 	if err != nil {
 		return fmt.Errorf("webhook %q: POST %s: %w", s.o.Name, s.url, err)
 	}
-	ts, sig := hmacsig.Sign(s.o.Secret, time.Now(), body)
+	ts, sig := Sign(s.o.Secret, time.Now(), body)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(IDHeader, e.ID)
 	req.Header.Set(TypeHeader, e.Type)

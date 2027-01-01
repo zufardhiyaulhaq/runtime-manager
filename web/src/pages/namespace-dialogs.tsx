@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useId, useState } from 'react'
-import { Link } from 'react-router'
 import { api } from '@/api/client'
 import { ApiError } from '@/api/errors'
 import type { components } from '@/api/schema'
@@ -8,14 +7,6 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { KeyValueRows, toMap, toRows, type KeyValue } from '@/components/key-value-rows'
 import { Problem } from '@/components/problem'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { AMBER, cn } from '@/lib/utils'
@@ -255,11 +246,8 @@ export function NamespaceDialog({
   )
 }
 
-const opHref = (id: string) => `/operations/${encodeURIComponent(id)}`
-
 // StopManagingDialog stops the management of a namespace. The namespace stays
-// on the cluster. An approval rule can hold the change; the dialog then links
-// to the Operation that waits.
+// on the cluster.
 export function StopManagingDialog({
   cluster,
   name,
@@ -275,43 +263,15 @@ export function StopManagingDialog({
   const mutation = useMutation({
     mutationFn: async () => {
       if (!etag) throw new Error(RELOAD)
-      const { data } = await api.DELETE('/v1/clusters/{c}/namespaces/{ns}', {
+      await api.DELETE('/v1/clusters/{c}/namespaces/{ns}', {
         params: { path: { c: cluster, ns: name }, header: { 'If-Match': etag } },
       })
-      // 204 has no body. 202 gives the Operation that waits for approval.
-      return (data as { operation?: { id?: string } } | undefined)?.operation?.id ?? ''
     },
-    onSuccess: async (id) => {
+    onSuccess: async () => {
       await reloadList()
-      if (!id) onClose()
+      onClose()
     },
   })
-  const held = mutation.data
-
-  if (held) {
-    return (
-      <Dialog open onOpenChange={(o) => !o && onClose()}>
-        <DialogContent showCloseButton={false}>
-          <DialogHeader>
-            <DialogTitle>{`Stop managing ${name}`}</DialogTitle>
-            <DialogDescription>
-              An approval rule holds this change. runtime-manager manages the namespace until the
-              change is approved.
-            </DialogDescription>
-          </DialogHeader>
-          <p className="text-sm">
-            <Link to={opHref(held)} className="font-medium underline underline-offset-4">
-              Open the operation
-            </Link>
-          </p>
-          <DialogFooter>
-            <Button onClick={onClose}>Close</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    )
-  }
-
   const noRv = q.data !== undefined && !etag
   return (
     <ConfirmDialog

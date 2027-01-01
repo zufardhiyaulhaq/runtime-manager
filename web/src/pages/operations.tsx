@@ -15,14 +15,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 
 type Operation = components['schemas']['Operation']
 
-export const STATES = [
-  'RUNNING',
-  'WAITING_APPROVAL',
-  'SUCCEEDED',
-  'FAILED',
-  'SUPERSEDED',
-  'CANCELLED',
-] as const
+export const STATES = ['RUNNING', 'SUCCEEDED', 'FAILED', 'SUPERSEDED'] as const
 
 const columns: Column<Operation>[] = [
   {

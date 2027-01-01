@@ -16,7 +16,7 @@ A sink name is a DNS label and is used once; `builtin`, `inline` and `api` are r
 
 | Type | Subject | When |
 |---|---|---|
-| `operation.waiting_approval`, `.running`, `.succeeded`, `.failed`, `.superseded`, `.cancelled` | `operation`, the id | an Operation is created or changes state. A rejected change is `operation.failed` with "rejected by ..." in `message`. |
+| `operation.running`, `.succeeded`, `.failed`, `.superseded` | `operation`, the id | an Operation is created or changes state. |
 | `cluster.onboarded` | `cluster`, the name | an onboarded cluster goes from `ONBOARDING` to `READY` |
 | `cluster.offboarded` | `cluster`, the name | an onboarded cluster becomes `OFFBOARDED`. It can come with no `cluster.onboarded` before it, when the onboarding did not finish. |
 | `cluster.adopted` | `cluster`, the name | an [adopted](clusters.md#adopt-a-cluster-argocd-already-has) cluster goes from `ONBOARDING` to `READY` |
@@ -47,7 +47,7 @@ The call has 4 headers:
 - `X-Event-Id`: the event id. The same event can come more than once, so drop an id you already have.
 - `X-Event-Type`: the event type.
 - `X-Event-Timestamp`: Unix seconds when the call was signed.
-- `X-Event-Signature`: `sha256=<hex>`, the HMAC-SHA256 of `"<timestamp>.<body>"` with the sink secret. It is the same scheme as the `http` approval gate.
+- `X-Event-Signature`: `sha256=<hex>`, the HMAC-SHA256 of `"<timestamp>.<body>"` with the sink secret.
 
 To check a call, use the raw body as it came, before you parse it:
 

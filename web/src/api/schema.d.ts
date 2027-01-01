@@ -236,7 +236,7 @@ export interface paths {
         get: operations["getCluster"];
         put?: never;
         post?: never;
-        /** @description Offboards an onboarded cluster, or releases an adopted one, as an Operation of kind offboard. A READY cluster becomes OFFBOARDING and its instances are disabled; the reconciler then deletes the Applications, the AppProject and the ArgoCD cluster records that runtime-manager made (a record of someone else with the cluster's name stays, and the final message says where it is), removes the ServiceAccount when a stored kubeconfig_ref or the inventory gives a kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default) deletes every Application without cascade, so the objects stay on the cluster. Objects that an uninstall before it already deleted, or marked for deletion, do not come back. An addon uninstall that runs when the offboard starts is cut, so a part of that addon can stay. mode=uninstall removes each instance with its addon's uninstall_policy, dependents first; the Application of an IMPORTED instance goes without cascade in both modes. When the cluster does not exist any more, use mode=orphan: an uninstall cannot end. mode=orphan also ends the deletes that an uninstall before it left in ArgoCD. Namespaces always stay. The AppProject is deleted only when it has runtime-manager's label; a project without it stays, and the final message says so. On an OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts a new one when the last one failed. An ONBOARDING cluster can be removed too, with no approval: it is the way out of an onboarding or an adopt that cannot be finished. When the onboarding made no ArgoCD record, the call does not use ArgoCD, and the Operation in the answer is SUCCEEDED already. The same is true when a new url of the ArgoCD instance made runtime-manager forget the records; the message then says where to look for them. While an onboard call for the cluster runs, the answer is 409. Other states return 409. Applications that no instance owns, or that have no runtime-manager label, are never deleted; when the project has the label, the offboard waits until they are gone. When an approval rule matches a READY cluster, the cluster does not change: the 202 Operation is WAITING_APPROVAL, and the offboard starts only when the gate approves it. A release does the same steps, but it never reads, changes or deletes an ArgoCD cluster record, and it touches nothing that the login uses on the cluster: both belong to the record's owner, and the final message says so. The release of an ONBOARDING cluster needs no record in ArgoCD. After a release the name can be adopted again. It can be onboarded only after the owner deletes the record in ArgoCD. */
+        /** @description Offboards an onboarded cluster, or releases an adopted one, as an Operation of kind offboard. A READY cluster becomes OFFBOARDING and its instances are disabled; the reconciler then deletes the Applications, the AppProject and the ArgoCD cluster records that runtime-manager made (a record of someone else with the cluster's name stays, and the final message says where it is), removes the ServiceAccount when a stored kubeconfig_ref or the inventory gives a kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default) deletes every Application without cascade, so the objects stay on the cluster. Objects that an uninstall before it already deleted, or marked for deletion, do not come back. An addon uninstall that runs when the offboard starts is cut, so a part of that addon can stay. mode=uninstall removes each instance with its addon's uninstall_policy, dependents first; the Application of an IMPORTED instance goes without cascade in both modes. When the cluster does not exist any more, use mode=orphan: an uninstall cannot end. mode=orphan also ends the deletes that an uninstall before it left in ArgoCD. Namespaces always stay. The AppProject is deleted only when it has runtime-manager's label; a project without it stays, and the final message says so. On an OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts a new one when the last one failed. An ONBOARDING cluster can be removed too: it is the way out of an onboarding or an adopt that cannot be finished. When the onboarding made no ArgoCD record, the call does not use ArgoCD, and the Operation in the answer is SUCCEEDED already. The same is true when a new url of the ArgoCD instance made runtime-manager forget the records; the message then says where to look for them. While an onboard call for the cluster runs, the answer is 409. Other states return 409. Applications that no instance owns, or that have no runtime-manager label, are never deleted; when the project has the label, the offboard waits until they are gone. A release does the same steps, but it never reads, changes or deletes an ArgoCD cluster record, and it touches nothing that the login uses on the cluster: both belong to the record's owner, and the final message says so. The release of an ONBOARDING cluster needs no record in ArgoCD. After a release the name can be adopted again. It can be onboarded only after the owner deletes the record in ArgoCD. */
         delete: operations["offboardCluster"];
         options?: never;
         head?: never;
@@ -277,7 +277,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** @description Changes the server URL, CA, TLS server name or proxy of a READY cluster, as an Operation of kind update-endpoint. Each field named in argocd_endpoint replaces the current one; an empty object changes nothing and still runs the whole flow. ArgoCD checks the new server before it saves, so a server it cannot reach changes nothing (502, the Operation ends FAILED). A server that another live cluster uses, or moves to now, is 409 and no Operation is made. This is checked again when a gated change is approved and when it runs: then the Operation ends FAILED. A server that has an ArgoCD record with another name, or one with this cluster's name that runtime-manager did not make, is 409, and the Operation ends FAILED. A record with this cluster's name that someone else has at any other server stays: the Operation is SUCCEEDED, and last_error says where the record is. An adopted cluster is 409 too, and no Operation is made: its ArgoCD record belongs to someone else. When the new record is saved but an old one that runtime-manager made could not be deleted, the cluster moves to the new endpoint, the Operation ends FAILED, and the call returns 502 with operation_id: send the same PATCH again to finish the cleanup. Material and kubeconfig are used in memory only. A trailing '/' on server is removed, as ArgoCD does. When an approval rule matches, the answer is 202 with the cluster, unchanged, and the WAITING_APPROVAL Operation; the reconciler runs the change once the gate approves it. A gated change runs later, so it must log in from refs only: material or access.kubeconfig in the body is 422. */
+        /** @description Changes the server URL, CA, TLS server name or proxy of a READY cluster, as an Operation of kind update-endpoint. Each field named in argocd_endpoint replaces the current one; an empty object changes nothing and still runs the whole flow. ArgoCD checks the new server before it saves, so a server it cannot reach changes nothing (502, the Operation ends FAILED). A server that another live cluster uses, or moves to now, is 409 and no Operation is made. A server that has an ArgoCD record with another name, or one with this cluster's name that runtime-manager did not make, is 409, and the Operation ends FAILED. A record with this cluster's name that someone else has at any other server stays: the Operation is SUCCEEDED, and last_error says where the record is. An adopted cluster is 409 too, and no Operation is made: its ArgoCD record belongs to someone else. When the new record is saved but an old one that runtime-manager made could not be deleted, the cluster moves to the new endpoint, the Operation ends FAILED, and the call returns 502 with operation_id: send the same PATCH again to finish the cleanup. Material and kubeconfig are used in memory only. A trailing '/' on server is removed, as ArgoCD does. */
         patch: operations["patchArgoCDEndpoint"];
         trace?: never;
     };
@@ -362,7 +362,7 @@ export interface paths {
          */
         put: operations["putNamespace"];
         post?: never;
-        /** @description Stops managing the namespace (desired becomes false). The row stays, and the namespace stays on the cluster. When an approval rule matches, the answer is 202 with the WAITING_APPROVAL Operation and the row does not change until the gate approves it. */
+        /** @description Stops managing the namespace (desired becomes false). The row stays, and the namespace stays on the cluster. */
         delete: operations["deleteNamespace"];
         options?: never;
         head?: never;
@@ -417,10 +417,10 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getInstance"];
-        /** @description Creates or changes an instance. A changed spec returns an Operation; the same spec returns 200 with no Operation. When an approval rule matches, the answer is 202: the instance row does not change and the Operation is WAITING_APPROVAL until the gate decides. */
+        /** @description Creates or changes an instance. A changed spec returns an Operation; the same spec returns 200 with no Operation. */
         put: operations["putInstance"];
         post?: never;
-        /** @description Disables an instance and starts its uninstall Operation (202 with the Operation). When an approval rule matches, the 202 body is the current instance row, unchanged, and the WAITING_APPROVAL Operation. */
+        /** @description Disables an instance and starts its uninstall Operation (202 with the Operation). */
         delete: operations["deleteInstance"];
         options?: never;
         head?: never;
@@ -479,7 +479,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Takes over an IMPORTED instance. Runs the PUT rules on the imported spec (the version must be in the catalog and take installs, plus the Kubernetes range, depends_on, the schema and the free-form rule), moves the generation on and starts an Operation of kind adopt. The reconciler creates the Application with auto-sync off, waits until ArgoCD has compared it with the current source, and compares each live object with the chart, ignoring the tracking label and annotation. Only when they match does it turn auto-sync on and make the instance MANAGED. Any difference, a missing object or a SharedResourceWarning ends the Operation FAILED ("adopt stopped: ..."); the instance stays IMPORTED and the Application stays with auto-sync off. Fix it by a new import with the right values, then adopt again. A MANAGED instance is 409. When an approval rule matches, the Operation is WAITING_APPROVAL and the instance does not change until the gate approves it. An Application deleted with cascade=false leaves its tracking-id on the objects, so ArgoCD reports a SharedResourceWarning; name it in previous_applications and a warning is accounted for when every live object is tracked by the new Application or by one in the list. An Application in the list that can still be read stops the adopt ("Application <name> still exists; delete it first"); a 404 or 403 counts as removed. The list is kept in the Operation params. */
+        /** @description Takes over an IMPORTED instance. Runs the PUT rules on the imported spec (the version must be in the catalog and take installs, plus the Kubernetes range, depends_on, the schema and the free-form rule), moves the generation on and starts an Operation of kind adopt. The reconciler creates the Application with auto-sync off, waits until ArgoCD has compared it with the current source, and compares each live object with the chart, ignoring the tracking label and annotation. Only when they match does it turn auto-sync on and make the instance MANAGED. Any difference, a missing object or a SharedResourceWarning ends the Operation FAILED ("adopt stopped: ..."); the instance stays IMPORTED and the Application stays with auto-sync off. Fix it by a new import with the right values, then adopt again. A MANAGED instance is 409. An Application deleted with cascade=false leaves its tracking-id on the objects, so ArgoCD reports a SharedResourceWarning; name it in previous_applications and a warning is accounted for when every live object is tracked by the new Application or by one in the list. An Application in the list that can still be read stops the adopt ("Application <name> still exists; delete it first"); a 404 or 403 counts as removed. The list is kept in the Operation params. */
         post: operations["adoptInstance"];
         delete?: never;
         options?: never;
@@ -515,44 +515,6 @@ export interface paths {
         get: operations["getOperation"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/operations/{id}:cancel": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Ends a WAITING_APPROVAL Operation CANCELLED, so the change it holds is never applied. An Operation that is not waiting is 409; to undo a running change, PUT the older version. Answers the cancelled Operation. */
-        post: operations["cancelOperation"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/operations/{id}:approval-callback": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description An approval gate sends its decision here. It needs no bearer token: the gate of the Operation checks the signature, and the ref in the body must be the Operation's gate ref. The headers and body below are those of the built-in http gate; another gate may check other headers. The body is at most 64 KiB (413). A bad or missing signature is 401 with a fixed message. An unknown Operation is 404. An Operation that is no longer waiting (approved, rejected, cancelled or superseded) is 409. A pending decision changes nothing and is 204. When the decision cannot be applied now (too many decisions at once, a busy cluster, a database error) the answer is 503 with Retry-After; send the callback again. */
-        post: operations["approvalCallback"];
         delete?: never;
         options?: never;
         head?: never;
@@ -749,7 +711,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Counts for the overview page. clusters counts every cluster by state (OFFBOARDED too). instances counts the instances of every cluster by health. An instance in state UNKNOWN counts as "unknown", whatever its last health was, and so does an empty health. An instance whose uninstall ended does not count. operations counts the Operations in state RUNNING and WAITING_APPROVAL, and the FAILED ones that finished in the last 24 hours (database clock). Both maps are {} when there is nothing to count. */
+        /** @description Counts for the overview page. clusters counts every cluster by state (OFFBOARDED too). instances counts the instances of every cluster by health. An instance in state UNKNOWN counts as "unknown", whatever its last health was, and so does an empty health. An instance whose uninstall ended does not count. operations counts the Operations in state RUNNING, and the FAILED ones that finished in the last 24 hours (database clock). Both maps are {} when there is nothing to count. */
         get: operations["getSummary"];
         put?: never;
         post?: never;
@@ -829,8 +791,6 @@ export interface components {
             operations: {
                 /** Format: int64 */
                 running: number;
-                /** Format: int64 */
-                waiting_approval: number;
                 /** Format: int64 */
                 failed_24h: number;
             };
@@ -1051,7 +1011,6 @@ export interface components {
             /** @description Defaults to the addon's target namespace */
             namespace?: string;
             values?: components["schemas"]["Values"];
-            approval_ref?: string;
         };
         InstanceImport: {
             /** @description A catalog addon */
@@ -1111,10 +1070,6 @@ export interface components {
             instance?: components["schemas"]["Instance"];
             operation?: components["schemas"]["Operation"] | null;
         };
-        InstanceWaiting: {
-            instance?: components["schemas"]["Instance"];
-            operation: components["schemas"]["Operation"];
-        };
         Preview: {
             values?: components["schemas"]["Values"];
             application?: Record<string, never>;
@@ -1124,17 +1079,19 @@ export interface components {
             values_error?: string;
         };
         /** @enum {string} */
-        OperationState: "RUNNING" | "WAITING_APPROVAL" | "SUCCEEDED" | "FAILED" | "SUPERSEDED" | "CANCELLED";
+        OperationState: "RUNNING" | "SUCCEEDED" | "FAILED" | "SUPERSEDED";
         Operation: {
             /** Format: uuid */
             id?: string;
-            /** @enum {string} */
+            /**
+             * @description namespace-delete is only on an Operation that a version before 0.9.0 made
+             * @enum {string}
+             */
             kind?: "install" | "update" | "uninstall" | "update-endpoint" | "offboard" | "adopt" | "namespace-delete";
             cluster?: string;
             instance?: string;
             target_generation?: number;
             state?: components["schemas"]["OperationState"];
-            approval_ref?: string;
             message?: string;
             actor?: string;
             params?: {
@@ -1148,13 +1105,9 @@ export interface components {
             finished_at?: string | null;
             /**
              * Format: date-time
-             * @description When the Operation began to run; null while it waits for approval
+             * @description When the Operation began to run
              */
             started_at?: string | null;
-            /** @description The approval gate that holds the Operation, empty when none */
-            gate?: string;
-            /** @description The approval system reference, empty when none */
-            gate_ref?: string;
         };
         AuditEntry: {
             id?: number;
@@ -1548,16 +1501,6 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["InstanceWrite"];
-            };
-        };
-        /** @description The write waits for approval. The instance is the current row, unchanged; it is absent for a new install. */
-        InstanceWaiting: {
-            headers: {
-                ETag: components["headers"]["ETag"];
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["InstanceWaiting"];
             };
         };
         /** @description Instances */
@@ -2202,7 +2145,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The offboard Operation. The status is 202 when the offboard runs, when it waits for approval, and when it ended in this call: read operation.state, RUNNING, WAITING_APPROVAL or SUCCEEDED, to tell them apart. */
+            /** @description The offboard Operation. The status is 202 when the offboard runs and when it ended in this call: read state, RUNNING or SUCCEEDED, to tell them apart. */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -2278,7 +2221,6 @@ export interface operations {
         };
         responses: {
             200: components["responses"]["ClusterOperation"];
-            202: components["responses"]["ClusterOperation"];
             422: components["responses"]["Problem"];
             default: components["responses"]["Problem"];
         };
@@ -2419,17 +2361,6 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The delete waits for approval */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        operation: components["schemas"]["Operation"];
-                    };
-                };
-            };
             /** @description Done */
             204: {
                 headers: {
@@ -2527,7 +2458,6 @@ export interface operations {
         responses: {
             200: components["responses"]["InstanceWrite"];
             201: components["responses"]["InstanceWrite"];
-            202: components["responses"]["InstanceWaiting"];
             default: components["responses"]["Problem"];
         };
     };
@@ -2546,14 +2476,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The status is 202 both when the uninstall runs and when it waits for approval, and the body has 2 shapes. Not gated: the uninstall Operation itself, with state RUNNING. Gated: an object with the current instance row, unchanged, and the Operation, with state WAITING_APPROVAL. Read the state of the Operation to tell them apart. */
+            /** @description The uninstall Operation */
             202: {
                 headers: {
                     ETag: components["headers"]["ETag"];
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Operation"] | components["schemas"]["InstanceWaiting"];
+                    "application/json": components["schemas"]["Operation"];
                 };
             };
             default: components["responses"]["Problem"];
@@ -2632,7 +2562,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The adopt Operation. The status is 202 both when the adopt runs and when it waits for approval: read operation.state, RUNNING or WAITING_APPROVAL, to tell them apart. */
+            /** @description The adopt Operation */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -2676,68 +2606,6 @@ export interface operations {
         requestBody?: never;
         responses: {
             200: components["responses"]["Operation"];
-            default: components["responses"]["Problem"];
-        };
-    };
-    cancelOperation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: components["responses"]["Operation"];
-            default: components["responses"]["Problem"];
-        };
-    };
-    approvalCallback: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description Unix seconds; at most 5 minutes from the server clock */
-                "X-Approval-Timestamp"?: string;
-                /** @description sha256=<hex HMAC-SHA256 of "<timestamp>.<body>" with the gate secret> */
-                "X-Approval-Signature"?: string;
-            };
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    /** @description The ref the gate returned for the request */
-                    ref: string;
-                    /** @enum {string} */
-                    state: "pending" | "approved" | "rejected";
-                    message?: string | null;
-                };
-            };
-        };
-        responses: {
-            /** @description The decision is taken */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description The decision could not be applied now; send it again */
-            503: {
-                headers: {
-                    /** @description Seconds to wait */
-                    "Retry-After"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
             default: components["responses"]["Problem"];
         };
     };

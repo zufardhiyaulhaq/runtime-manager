@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
@@ -30,7 +29,7 @@ type Deps struct {
 	Store     *store.Store
 	Registry  adapter.ArgoCDRegistry
 	Instances *instances.Service
-	// ClusterOps runs approved endpoint changes (optional).
+	// ClusterOps ends endpoint changes that a crash left RUNNING (optional).
 	ClusterOps  *clusterops.Service
 	Login       clusterlogin.Deps
 	NewArgoCD   func(adapter.ArgoCDInstance) *argocd.Client
@@ -39,10 +38,6 @@ type Deps struct {
 	Logger      *slog.Logger
 	Now         func() time.Time
 	LeaderRetry time.Duration
-	// Approval, when set, is polled by the leader every ApprovalInterval
-	// (0 means 2 minutes) for the decisions of waiting Operations.
-	Approval         *approval.Service
-	ApprovalInterval time.Duration
 	// AutoInstalls, when set, finishes the automatic installs of onboard calls that
 	// ended too early. The leader runs it every AutoInstallsInterval (0 means 1
 	// minute).
@@ -160,9 +155,6 @@ func New(d Deps) *Manager {
 	}
 	if d.LeaderRetry == 0 {
 		d.LeaderRetry = 5 * time.Second
-	}
-	if d.ApprovalInterval <= 0 {
-		d.ApprovalInterval = 2 * time.Minute
 	}
 	if d.AutoInstallsInterval <= 0 {
 		d.AutoInstallsInterval = time.Minute
@@ -289,10 +281,6 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 		}
 	}()
 
-	if m.d.Approval != nil {
-		wg.Add(1)
-		go func() { defer wg.Done(); m.pollApprovals(lctx) }()
-	}
 	if m.d.AutoInstalls != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); m.finishAutoInstalls(lctx) }()
@@ -390,23 +378,6 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 				_ = m.Housekeep(lctx)
 				lastHK = m.d.Now()
 			}
-		}
-	}
-}
-
-// pollApprovals asks the gates for the decisions of waiting Operations, once
-// at the start and then every ApprovalInterval, until ctx ends.
-func (m *Manager) pollApprovals(ctx context.Context) {
-	tick := time.NewTicker(m.d.ApprovalInterval)
-	defer tick.Stop()
-	for {
-		if err := m.d.Approval.Poll(ctx); err != nil && ctx.Err() == nil {
-			m.d.Logger.Error("reconciler: approval poll failed", "err", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
 		}
 	}
 }
@@ -578,7 +549,7 @@ func (m *Manager) Housekeep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, s := range []string{store.OpRunning, store.OpWaitingApproval, store.OpSucceeded, store.OpFailed, store.OpSuperseded, store.OpCancelled} {
+	for _, s := range []string{store.OpRunning, store.OpSucceeded, store.OpFailed, store.OpSuperseded} {
 		m.d.Metrics.Operations.WithLabelValues(s).Set(float64(counts[s]))
 	}
 	return m.setOrphanGauge(ctx)

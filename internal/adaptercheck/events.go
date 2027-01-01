@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	gatehttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/approval/http"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/events/webhook"
 )
 
@@ -116,8 +115,7 @@ func (s *signedAt) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	r = r.Clone(r.Context())
-	// The event webhook uses the scheme of the approval callback.
-	ts, sig := gatehttp.Sign(s.secret, s.at, body)
+	ts, sig := webhook.Sign(s.secret, s.at, body)
 	r.Header.Set(webhook.TimestampHeader, ts)
 	r.Header.Set(webhook.SignatureHeader, sig)
 	return s.base.RoundTrip(r)

@@ -106,7 +106,7 @@ func ServerUsed(uses []ServerUse, name, instance, server string) error {
 // stays taken until it is, and after a clean move only the new one is. A server
 // can be there twice. It is one statement, so a move that ends at the same time
 // is seen either as RUNNING or in its cluster row. The params of an endpoint
-// change are {"to": ...}, or {"request": {"to": ...}} when it was gated.
+// change are {"from": ..., "to": ...}.
 const serverUsesSQL = `
 	SELECT rtrim(argocd_endpoint->>'server', '/') AS server, name AS cluster, argocd_instance,
 		state = 'ONBOARDING' AND origin = 'onboarded' AND record_servers = '{}' AS no_record,
@@ -116,10 +116,10 @@ const serverUsesSQL = `
 	SELECT rtrim(r, '/'), name, argocd_instance, false, state, 'record'
 	FROM clusters, unnest(record_servers) AS r WHERE state <> 'OFFBOARDED'
 	UNION ALL
-	SELECT rtrim(coalesce(o.params#>>'{request,to,server}', o.params#>>'{to,server}'), '/'), c.name, c.argocd_instance, false, c.state, 'move'
+	SELECT rtrim(o.params#>>'{to,server}', '/'), c.name, c.argocd_instance, false, c.state, 'move'
 	FROM operations o JOIN clusters c ON c.name = o.cluster
 	WHERE o.kind = 'update-endpoint' AND o.state = 'RUNNING' AND c.state <> 'OFFBOARDED'
-		AND coalesce(o.params#>>'{request,to,server}', o.params#>>'{to,server}') <> ''
+		AND o.params#>>'{to,server}' <> ''
 	ORDER BY cluster, server`
 
 // ServerUses lists the servers that clusters use now, for ServerUsed.

@@ -12,12 +12,10 @@ const TONES: Record<string, Tone> = {
   // The state of a connection, as ArgoCD names it.
   successful: 'green',
   healthy: 'green',
-  waiting_approval: 'amber',
   degraded: 'amber',
   deprecated: 'amber',
   failed: 'red',
   blocked: 'red',
-  cancelled: 'grey',
   superseded: 'grey',
   offboarded: 'grey',
   missing: 'grey',
@@ -37,7 +35,7 @@ export function toneOf(value: string): Tone {
   return TONES[value.toLowerCase()] ?? 'grey'
 }
 
-// label turns WAITING_APPROVAL into "Waiting approval".
+// labelOf turns SOMETHING_NEW into "Something new".
 export function labelOf(value: string): string {
   const text = value.replace(/_/g, ' ').trim()
   if (text === '') return 'Unknown'

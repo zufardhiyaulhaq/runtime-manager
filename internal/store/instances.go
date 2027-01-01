@@ -172,7 +172,7 @@ func (t *Tx) DisableClusterInstances(cluster, msg string) ([]Instance, error) {
 		return nil, err
 	}
 	err = t.Exec(`UPDATE operations SET state = 'SUPERSEDED', message = $2, finished_at = now(), updated_at = now()
-		WHERE cluster = $1 AND instance <> '' AND state IN ('RUNNING', 'WAITING_APPROVAL')`, cluster, msg)
+		WHERE cluster = $1 AND instance <> '' AND state = 'RUNNING'`, cluster, msg)
 	return out, err
 }
 

@@ -490,35 +490,6 @@ func TestReconcilerWaitsForToken(t *testing.T) {
 	}
 }
 
-// An approved move that meets an instance without a token stays RUNNING. It stops
-// before the login: here that would fail, and end the Operation.
-func TestApprovedMoveWaitsForToken(t *testing.T) {
-	h := gatedCluster(t)
-	op := h.approveEndpoint()
-	h.moveArgoCD("a1", h.argo.URL()+"/argo")
-	if err := h.creds.Delete(t.Context(), "db://t1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.cops.RunEndpoint(t.Context(), h.op(op.ID)); err == nil || !strings.Contains(err.Error(), noTokenMsg) {
-		t.Errorf("err = %v", err)
-	}
-	if got := h.op(op.ID); got.State != store.OpRunning {
-		t.Errorf("operation = %+v, want RUNNING", got)
-	}
-	if err := h.creds.Put(t.Context(), "db://t1", []byte("tok-1")); err != nil {
-		t.Fatal(err)
-	}
-	// A new request is refused at once.
-	wantError(t, h.gatedPatch(map[string]any{"argocd_endpoint": map[string]any{"server": "https://10.0.0.60:6443"}}), 422, noTokenMsg)
-
-	h.moveArgoCD("a1", h.argo.URL())
-	if r := h.putToken("a1", "argo-token"); r.Code != 204 {
-		t.Fatalf("credentials: %d %s", r.Code, r.Body)
-	}
-	h.startReconciler(config.Reconcile{})
-	h.waitOp(op.ID, store.OpSucceeded)
-}
-
 // An onboarding that was running when the url changed wrote to the old ArgoCD, so
 // it does not make the cluster READY on the new one.
 func TestOnboardWhileURLChanges(t *testing.T) {
@@ -806,37 +777,17 @@ func TestRotateWhileURLChanges(t *testing.T) {
 }
 
 func TestEndpointChangeWhileURLChanges(t *testing.T) {
-	h := gatedClusterWith(t, map[string]string{"env": "prod"}) // no rule matches
+	h := tokenCluster(t)
 	h.cops.Login.Creds = &getCreds{CredentialStore: h.creds, onGet: h.moveAndSetToken}
 	n := h.upserts()
-	r := h.gatedPatch(map[string]any{"argocd_endpoint": map[string]any{"server": newServer}})
+	cur := h.do("GET", "/v1/clusters/c1", nil)
+	r := h.do("PATCH", "/v1/clusters/c1/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{"server": newServer}}, "If-Match", etag(cur))
 	wantError(t, r, 409, urlChanged)
 	if op := h.op(r.json(t)["operation_id"].(string)); op.State != store.OpFailed || !strings.Contains(op.Message, urlChanged) {
 		t.Errorf("operation = %+v", op)
 	}
 	if h.upserts() != n || h.cluster("c1").Endpoint.Server != argoServer {
 		t.Errorf("the endpoint changed")
-	}
-}
-
-// Nobody can send an approved change again, so it stays RUNNING and the next pass
-// does it.
-func TestApprovedMoveWhileURLChanges(t *testing.T) {
-	h := gatedCluster(t)
-	op := h.approveEndpoint()
-	h.cops.Login.Creds = &getCreds{CredentialStore: h.creds, onGet: h.moveAndSetToken}
-	n := h.upserts()
-	if err := h.cops.RunEndpoint(t.Context(), h.op(op.ID)); err == nil || !strings.Contains(err.Error(), urlChanged) {
-		t.Errorf("err = %v", err)
-	}
-	if got := h.op(op.ID); got.State != store.OpRunning || h.upserts() != n {
-		t.Errorf("operation = %+v, %d new writes", got, h.upserts()-n)
-	}
-	if err := h.cops.RunEndpoint(t.Context(), h.op(op.ID)); err != nil {
-		t.Error(err)
-	}
-	if got := h.op(op.ID); got.State != store.OpSucceeded || h.cluster("c1").Endpoint.Server != newServer {
-		t.Errorf("operation = %+v", got)
 	}
 }
 

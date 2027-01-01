@@ -18,7 +18,6 @@ import (
 
 	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	approvalhttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/approval/http"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/events/webhook"
 	inventoryhttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/inventory/http"
 )
@@ -381,10 +380,6 @@ func TestOutboundTraceparent(t *testing.T) {
 	// Each adapter calls a path that starts with its own name.
 	from := func(name string) string { return srv.URL + "/" + name }
 	calls := map[string]func(ctx context.Context) error{
-		"approval": func(ctx context.Context) error {
-			_, err := approvalhttp.New(approvalhttp.Options{Name: "g", URL: from("approval")}).Request(ctx, adapter.ApprovalRequest{OperationID: "op1"})
-			return err
-		},
 		"inventory": func(ctx context.Context) error {
 			i, err := inventoryhttp.New(inventoryhttp.Options{Name: "i", URL: from("inventory")})
 			if err != nil {
@@ -433,18 +428,21 @@ func TestNoBaggageForwarded(t *testing.T) {
 
 	var mu sync.Mutex
 	var gotTP, gotBaggage string
-	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		gotTP, gotBaggage = r.Header.Get("traceparent"), r.Header.Get("baggage")
 		mu.Unlock()
 		w.WriteHeader(http.StatusNotFound)
 	}))
-	defer gate.Close()
+	defer target.Close()
 	// Built after Setup, as server.Run builds them.
-	g := approvalhttp.New(approvalhttp.Options{Name: "g", URL: gate.URL})
+	inv, err := inventoryhttp.New(inventoryhttp.Options{Name: "i", URL: target.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /auth/callback", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = g.Status(r.Context(), "ref")
+		_, _ = inv.List(r.Context())
 		w.WriteHeader(http.StatusNoContent)
 	})
 	srv := httptest.NewServer(rmotel.Handler(rmotel.Route(mux)))

@@ -62,9 +62,6 @@ var routes = []route{
 	{"DELETE", "/v1/clusters/{c}/namespaces/{ns}", "deleteNamespace", false},
 	{"GET", "/v1/operations", "listOperations", false},
 	{"GET", "/v1/operations/{id}", "getOperation", false},
-	{"POST", "/v1/operations/{id}:cancel", "cancelOperation", false},
-	// The gate of the Operation checks its signature.
-	{"POST", "/v1/operations/{id}:approval-callback", "approvalCallback", open},
 	{"GET", "/v1/audit", "listAudit", false},
 	{"GET", "/v1/orphans", "listOrphans", false},
 	{"GET", "/v1/inventories", "listInventories", false},

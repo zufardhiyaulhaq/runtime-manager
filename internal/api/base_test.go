@@ -60,7 +60,7 @@ func TestEveryOperationHasRoute(t *testing.T) {
 		}
 	}
 	sort.Strings(anon)
-	if want := []string{"approvalCallback", "authTokenLogin", "syncCatalogSource"}; !slices.Equal(anon, want) {
+	if want := []string{"authTokenLogin", "syncCatalogSource"}; !slices.Equal(anon, want) {
 		t.Errorf("open routes = %v, want %v", anon, want)
 	}
 	for path, item := range doc.Paths.Map() {
@@ -106,21 +106,13 @@ func TestEveryRouteNeedsLogin(t *testing.T) {
 	}
 }
 
-// TestAnonymousOnlyOnDeclaredRoutes checks that only the callback and the
+// TestAnonymousOnlyOnDeclaredRoutes checks that only the login and the
 // catalog sync routes skip the login, whatever the path or method looks like.
 func TestAnonymousOnlyOnDeclaredRoutes(t *testing.T) {
 	h := baseHandler(t, nil)
 	for _, req := range []string{
 		"POST /v1/operations/" + "00000000-0000-4000-8000-000000000000" + ":cancel",
-		"GET /v1/operations/x:approval-callback",
-		"PUT /v1/operations/x:approval-callback",
-		"POST /v1/operations/x:approval-callbacks",
-		"POST /v1/operations/x:approval-callback:cancel",
-		"POST /v1/clusters/c1:approval-callback",
-		"POST /v1/clusters/c1/instances/x:approval-callback",
-		"POST /v1/operations/x:approval-callback/",
-		"POST /v1/operations//x:approval-callback",
-		"POST /v1/operations/../clusters/c1:approval-callback",
+		"POST /v1/operations/x:approval-callback",
 		"GET /v1/operations",
 		"GET /v1/catalog-sources",
 		"POST /v1/catalog-sources",
@@ -139,15 +131,9 @@ func TestAnonymousOnlyOnDeclaredRoutes(t *testing.T) {
 			t.Errorf("%s with no login = %d, want 401", req, rec.Code)
 		}
 	}
-	// The callback route itself gets past the login. This handler has no
-	// approval service, so it cannot take the callback.
+	// The catalog sync route itself gets past the login; this handler has no
+	// sources, so 404.
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/operations/x:approval-callback", strings.NewReader("{}")))
-	if rec.Code == 401 {
-		t.Errorf("callback with no login = 401, want it past the login")
-	}
-	// So does the catalog sync route; this handler has no sources, so 404.
-	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/catalog-sources/git1:sync", strings.NewReader("{}")))
 	if rec.Code != 404 {
 		t.Errorf("catalog sync with no login = %d, want 404 past the login", rec.Code)

@@ -1,7 +1,6 @@
 package store_test
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -11,12 +10,12 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 )
 
-func waitingOp(t *testing.T, s *store.Store, state string) store.Operation {
+func runningOp(t *testing.T, s *store.Store) store.Operation {
 	t.Helper()
 	seedLifecycleCluster(t, s, "c1")
 	var op store.Operation
 	mustTx(t, s, func(tx *store.Tx) (err error) {
-		op, err = tx.CreateOperation(store.Operation{Kind: "install", Cluster: "c1", Instance: "i", Actor: "a", State: state,
+		op, err = tx.CreateOperation(store.Operation{Kind: "install", Cluster: "c1", Instance: "i", Actor: "a",
 			Params: json.RawMessage(`{"x":1}`)})
 		return err
 	})
@@ -47,145 +46,10 @@ func TestMigrate0003Idempotent(t *testing.T) {
 func TestCreateOperationSetsStartedAtWhenRunning(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
-	run := waitingOp(t, s, store.OpRunning)
+	run := runningOp(t, s)
 	if run.StartedAt == nil {
 		t.Error("RUNNING op has no started_at")
 	}
-	var wait store.Operation
-	mustTx(t, s, func(tx *store.Tx) (err error) {
-		wait, err = tx.CreateOperation(store.Operation{Kind: "update", Cluster: "c1", Instance: "j", State: store.OpWaitingApproval, Gate: "http", GateRef: "r1"})
-		return err
-	})
-	if wait.StartedAt != nil || wait.Gate != "http" || wait.GateRef != "r1" {
-		t.Errorf("waiting op = %+v", wait)
-	}
-}
-
-func TestStartWaitingOnce(t *testing.T) {
-	t.Parallel()
-	s := storetest.New(t)
-	op := waitingOp(t, s, store.OpWaitingApproval)
-	var ok bool
-	mustTx(t, s, func(tx *store.Tx) (err error) { ok, err = tx.StartWaitingOperation(op.ID, 7); return err })
-	if !ok {
-		t.Fatal("first start = false")
-	}
-	got, _ := s.GetOperation(ctx, op.ID)
-	if got.State != store.OpRunning || got.StartedAt == nil || got.TargetGeneration != 7 {
-		t.Errorf("op = %+v", got)
-	}
-	mustTx(t, s, func(tx *store.Tx) (err error) { ok, err = tx.StartWaitingOperation(op.ID, 8); return err })
-	if ok {
-		t.Error("second start = true")
-	}
-	if got, _ := s.GetOperation(ctx, op.ID); got.TargetGeneration != 7 {
-		t.Errorf("target_generation = %d", got.TargetGeneration)
-	}
-}
-
-func TestFinishWaitingIgnoresRunning(t *testing.T) {
-	t.Parallel()
-	s := storetest.New(t)
-	op := waitingOp(t, s, store.OpRunning)
-	ok, err := s.FinishWaitingOperation(ctx, op.ID, store.OpCancelled, "no")
-	if err != nil || ok {
-		t.Fatalf("ok = %v, err %v", ok, err)
-	}
-	if got, _ := s.GetOperation(ctx, op.ID); got.State != store.OpRunning {
-		t.Errorf("state = %s", got.State)
-	}
-	w := waitingOp2(t, s)
-	var txok bool
-	mustTx(t, s, func(tx *store.Tx) (err error) {
-		got, err := tx.GetOperationForUpdate(w.ID)
-		if err != nil || got.ID != w.ID {
-			t.Errorf("GetOperationForUpdate: %+v, %v", got, err)
-		}
-		txok, err = tx.FinishWaitingOperation(w.ID, store.OpFailed, "check failed")
-		return err
-	})
-	if got, _ := s.GetOperation(ctx, w.ID); !txok || got.State != store.OpFailed || got.FinishedAt == nil || got.Message != "check failed" {
-		t.Errorf("tx finish: ok %v, op %+v", txok, got)
-	}
-}
-
-func waitingOp2(t *testing.T, s *store.Store) store.Operation {
-	t.Helper()
-	var op store.Operation
-	mustTx(t, s, func(tx *store.Tx) (err error) {
-		op, err = tx.CreateOperation(store.Operation{Kind: "update", Cluster: "c1", Instance: "w", State: store.OpWaitingApproval})
-		return err
-	})
-	return op
-}
-
-func TestWaitingOperationsList(t *testing.T) {
-	t.Parallel()
-	s := storetest.New(t)
-	run := waitingOp(t, s, store.OpRunning)
-	w1 := waitingOp2(t, s)
-	got, err := s.WaitingOperations(ctx)
-	if err != nil || len(got) != 1 || got[0].ID != w1.ID {
-		t.Fatalf("waiting = %+v, err %v", got, err)
-	}
-	if ok, err := s.SetOperationGateRef(ctx, w1.ID, "ref-9"); err != nil || !ok {
-		t.Fatalf("first set: ok %v, err %v", ok, err)
-	}
-	if o, _ := s.GetOperation(ctx, w1.ID); o.GateRef != "ref-9" {
-		t.Errorf("gate_ref = %q", o.GateRef)
-	}
-	// A ref that is already set is never overwritten.
-	if ok, err := s.SetOperationGateRef(ctx, w1.ID, "ref-10"); err != nil || ok {
-		t.Errorf("second set: ok %v, err %v, want false", ok, err)
-	}
-	if o, _ := s.GetOperation(ctx, w1.ID); o.GateRef != "ref-9" {
-		t.Errorf("gate_ref after second set = %q, want ref-9", o.GateRef)
-	}
-	// An Operation that is not waiting gets no ref.
-	if ok, err := s.SetOperationGateRef(ctx, run.ID, "ref-11"); err != nil || ok {
-		t.Errorf("set on a RUNNING op: ok %v, err %v, want false", ok, err)
-	}
-	if o, _ := s.GetOperation(ctx, run.ID); o.GateRef != "" {
-		t.Errorf("RUNNING op gate_ref = %q, want empty", o.GateRef)
-	}
-}
-
-func TestApprovalWakesWorker(t *testing.T) {
-	t.Parallel()
-	s := storetest.New(t)
-	op := waitingOp2Seeded(t, s)
-	conn, err := s.Pool().Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
-	if _, err := conn.Exec(ctx, `LISTEN runtime_manager`); err != nil {
-		t.Fatal(err)
-	}
-	mustTx(t, s, func(tx *store.Tx) error { _, err := tx.StartWaitingOperation(op.ID, 1); return err })
-	wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	// The channel is shared by every test schema, so skip payloads of other
-	// workers and wait for the "*" this approval sends.
-	for {
-		n, err := conn.Conn().WaitForNotification(wctx)
-		if err != nil {
-			t.Fatalf("no '*' notification: %v", err)
-		}
-		if n.Payload == "*" {
-			break
-		}
-	}
-	var trig int
-	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM pg_trigger WHERE tgname = 'operations_started' AND tgrelid = 'operations'::regclass`).Scan(&trig); err != nil || trig != 1 {
-		t.Errorf("operations_started trigger count = %d, err %v", trig, err)
-	}
-}
-
-func waitingOp2Seeded(t *testing.T, s *store.Store) store.Operation {
-	t.Helper()
-	seedLifecycleCluster(t, s, "c1")
-	return waitingOp2(t, s)
 }
 
 func TestReleaseNameRoundTrip(t *testing.T) {
@@ -331,38 +195,20 @@ func TestReplaceOrphansLeavesOthersAlone(t *testing.T) {
 	}
 }
 
-func TestSupersedeOthersKeepsOne(t *testing.T) {
+func TestSupersedeRunningEndsOnlyThisInstance(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
-	keep := waitingOp(t, s, store.OpWaitingApproval)
-	run := waitingOp(t, s, store.OpRunning)
-	other := waitingOp(t, s, store.OpWaitingApproval)
+	run := runningOp(t, s)
 	var elsewhere store.Operation
 	mustTx(t, s, func(tx *store.Tx) (err error) {
 		elsewhere, err = tx.CreateOperation(store.Operation{Kind: "install", Cluster: "c1", Instance: "j", Actor: "a"})
 		return err
 	})
-	mustTx(t, s, func(tx *store.Tx) error { return tx.SupersedeOthers("c1", "i", keep.ID) })
-	for _, c := range []struct {
-		op   store.Operation
-		want string
-	}{{keep, store.OpWaitingApproval}, {run, store.OpSuperseded}, {other, store.OpSuperseded}, {elsewhere, store.OpRunning}} {
-		if got, _ := s.GetOperation(ctx, c.op.ID); got.State != c.want {
-			t.Errorf("op %s %s: state = %s, want %s", c.op.Kind, c.op.Instance, got.State, c.want)
-		}
+	mustTx(t, s, func(tx *store.Tx) error { return tx.SupersedeRunning("c1", "i") })
+	if got, _ := s.GetOperation(ctx, run.ID); got.State != store.OpSuperseded || got.FinishedAt == nil {
+		t.Errorf("op of the instance = %+v", got)
 	}
-}
-
-func TestSupersedeWaitingLeavesRunning(t *testing.T) {
-	t.Parallel()
-	s := storetest.New(t)
-	run := waitingOp(t, s, store.OpRunning)
-	wait := waitingOp(t, s, store.OpWaitingApproval)
-	mustTx(t, s, func(tx *store.Tx) error { return tx.SupersedeWaiting("c1", "i") })
-	if got, _ := s.GetOperation(ctx, run.ID); got.State != store.OpRunning {
-		t.Errorf("running op = %s", got.State)
-	}
-	if got, _ := s.GetOperation(ctx, wait.ID); got.State != store.OpSuperseded || got.FinishedAt == nil {
-		t.Errorf("waiting op = %+v", got)
+	if got, _ := s.GetOperation(ctx, elsewhere.ID); got.State != store.OpRunning {
+		t.Errorf("op of another instance = %s", got.State)
 	}
 }

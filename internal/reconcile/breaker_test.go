@@ -27,7 +27,7 @@ func (e *env) uninstallAll(names ...string) map[string]*store.Operation {
 		if err != nil {
 			e.t.Fatal(err)
 		}
-		_, op, err := e.svc.Delete(bg, admin, "c1", n, i.RV)
+		op, err := e.svc.Delete(bg, admin, "c1", n, i.RV)
 		if err != nil {
 			e.t.Fatal(err)
 		}

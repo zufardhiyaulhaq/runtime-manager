@@ -369,7 +369,7 @@ func TestLeftoverMessageNamesRemedy(t *testing.T) {
 		clusterlogin.LeftoverMessage([]string{oldServer}, nil),
 		clusterlogin.LeftoverMessage(nil, clusterlogin.ErrCleanup),
 	} {
-		if !strings.Contains(msg, "PATCH argocd-endpoint (an empty argocd_endpoint is fine) to delete it (an endpoint change that needs an approval does it only after the approval)") {
+		if !strings.Contains(msg, "PATCH argocd-endpoint (an empty argocd_endpoint is fine) to delete it") {
 			t.Errorf("message = %q, want the remedy", msg)
 		}
 	}

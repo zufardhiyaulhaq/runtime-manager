@@ -37,7 +37,6 @@ type Config struct {
 	// CredentialStores enables extra credential stores. A store is on only
 	// when its section is present.
 	CredentialStores CredentialStores `yaml:"credential_stores"`
-	Approval         Approval         `yaml:"approval"`
 	Events           Events           `yaml:"events"`
 	Inventories      []Inventory      `yaml:"inventories"`
 	CatalogSources   []CatalogSource  `yaml:"catalog_sources"`
@@ -87,39 +86,6 @@ type Reconcile struct {
 	// ClusterConcurrency is how many clusters of one ArgoCD instance the
 	// reconciler works on at the same time. A small database pool lowers it.
 	ClusterConcurrency int `yaml:"cluster_concurrency"`
-}
-
-// Approval configures the approval gates and which changes need one.
-type Approval struct {
-	// PollInterval is how often a waiting Operation asks its gate for a decision.
-	PollInterval time.Duration `yaml:"poll_interval"`
-	// CallbackBaseURL builds the callback_url sent to a gate. Empty means no
-	// callback_url is sent.
-	CallbackBaseURL string         `yaml:"callback_base_url"`
-	Gates           []ApprovalGate `yaml:"gates"`
-	Rules           []ApprovalRule `yaml:"rules"`
-}
-
-// ApprovalGate is one outside approval system. Type "http" is the only
-// built-in type. Secrets come from the named env vars, never from the file.
-type ApprovalGate struct {
-	Name      string `yaml:"name"`
-	Type      string `yaml:"type"`
-	URL       string `yaml:"url"`
-	SecretEnv string `yaml:"secret_env"`
-	TokenEnv  string `yaml:"token_env"`
-	Secret    []byte `yaml:"-"`
-	Token     string `yaml:"-"`
-}
-
-// ApprovalRule says which changes go to which gate. An empty list matches all.
-// The first rule that matches wins. Gate "none" means "not gated".
-type ApprovalRule struct {
-	Kinds           []string          `yaml:"kinds"`
-	ClusterSelector map[string]string `yaml:"cluster_selector"`
-	Addons          []string          `yaml:"addons"`
-	Categories      []string          `yaml:"categories"`
-	Gate            string            `yaml:"gate"`
 }
 
 // Events configures where events are sent.
@@ -224,8 +190,7 @@ func Load(path string) (Config, error) {
 			OpsListen: ":9090",
 			Reconcile: Reconcile{Interval: 60 * time.Second, OperationTimeout: 15 * time.Minute, MaxBackoff: 5 * time.Minute, CredentialRefresh: time.Hour,
 				MaxCascadeDeletesPerMinute: 10, OrphanScanInterval: time.Hour, ClusterConcurrency: 10},
-			Approval: Approval{PollInterval: 2 * time.Minute},
-			Events:   Events{Interval: 5 * time.Second},
+			Events: Events{Interval: 5 * time.Second},
 		},
 		DatabaseURLEnv: "DATABASE_URL",
 		DBKeyEnv:       "RUNTIME_MANAGER_DB_KEY",
@@ -259,12 +224,6 @@ func Load(path string) (Config, error) {
 	}
 	if c.Reconcile.ClusterConcurrency < 1 {
 		return Config{}, fmt.Errorf("config: reconcile.cluster_concurrency must be at least 1, got %d", c.Reconcile.ClusterConcurrency)
-	}
-	if c.Approval.PollInterval <= 0 {
-		return Config{}, fmt.Errorf("config: approval.poll_interval must be greater than 0, got %s", c.Approval.PollInterval)
-	}
-	if err := c.Approval.resolveGates(); err != nil {
-		return Config{}, err
 	}
 	if c.Events.Interval <= 0 {
 		return Config{}, fmt.Errorf("config: events.interval must be greater than 0, got %s", c.Events.Interval)
@@ -331,45 +290,6 @@ func mustEnv(name string) (string, error) {
 		return "", fmt.Errorf("config: environment variable %s is not set", name)
 	}
 	return v, nil
-}
-
-// resolveGates checks each gate and reads its secrets from the environment.
-// An error names the gate and the env var, never the secret.
-func (a *Approval) resolveGates() error {
-	seen := map[string]bool{}
-	for i := range a.Gates {
-		g := &a.Gates[i]
-		if g.Name == "" {
-			return fmt.Errorf("config: approval.gates[%d] needs a name", i)
-		}
-		if g.Name == "none" {
-			return errors.New(`config: approval gate name "none" is reserved`)
-		}
-		if seen[g.Name] {
-			return fmt.Errorf("config: approval gate %q is defined twice", g.Name)
-		}
-		seen[g.Name] = true
-		if g.Type != "http" {
-			return fmt.Errorf("config: approval gate %q has unknown type %q (the built-in type is http)", g.Name, g.Type)
-		}
-		if g.URL == "" {
-			return fmt.Errorf("config: approval gate %q needs a url", g.Name)
-		}
-		if g.SecretEnv == "" {
-			return fmt.Errorf("config: approval gate %q needs secret_env", g.Name)
-		}
-		sec, err := mustEnv(g.SecretEnv)
-		if err != nil {
-			return fmt.Errorf("config: approval gate %q: %w", g.Name, err)
-		}
-		g.Secret = []byte(sec)
-		if g.TokenEnv != "" {
-			if g.Token, err = mustEnv(g.TokenEnv); err != nil {
-				return fmt.Errorf("config: approval gate %q: %w", g.Name, err)
-			}
-		}
-	}
-	return nil
 }
 
 // reserved are names no configured source or sink may take.

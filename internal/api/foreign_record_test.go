@@ -9,7 +9,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 // teamServer has a record of another team that is also named c1.
@@ -319,23 +318,5 @@ func TestPermissionsLostForAWhile(t *testing.T) {
 				t.Errorf("%d records, want 1", n)
 			}
 		})
-	}
-}
-
-// A gated move runs the same check after the approval.
-func TestGatedMoveForeignRecordAtTarget(t *testing.T) {
-	h := gatedCluster(t)
-	h.startReconciler(config.Reconcile{})
-	op := h.requestEndpoint()
-	h.argo.PutCluster(owned("c1", newServer, nil))
-	h.decide(adapter.ApprovalApproved, "")
-	done := h.waitOp(op.ID, store.OpFailed)
-	if !strings.Contains(done.Message, "name already registered") || !strings.Contains(done.Message, newServer) || !strings.Contains(done.Message, "cannot prove") {
-		t.Errorf("message = %q", done.Message)
-	}
-	h.wantTeamRecord(newServer)
-	h.wantRecordServers(argoServer)
-	if c := h.cluster("c1"); c.Endpoint.Server != argoServer {
-		t.Errorf("the cluster moved to %s", c.Endpoint.Server)
 	}
 }

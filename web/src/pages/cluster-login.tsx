@@ -2,7 +2,6 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { api } from '@/api/client'
-import { ApiError } from '@/api/errors'
 import type { components } from '@/api/schema'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { EMPTY_KUBECONFIG, KubeconfigField, pickedContext } from '@/components/kubeconfig-field'
@@ -122,7 +121,6 @@ export function AddressDialog({ cluster, etag, open, onOpenChange, onPartlySaved
     onSuccess: (id) => void navigate(opHref(id)),
     onError: (e) => (partlySaved(e) ? onPartlySaved() : undefined),
   })
-  const refused = mutation.error instanceof ApiError && mutation.error.status === 422
 
   return (
     <ConfirmDialog
@@ -187,9 +185,6 @@ export function AddressDialog({ cluster, etag, open, onOpenChange, onPartlySaved
           </p>
         )}
         {mutation.error && <MutationError error={mutation.error} />}
-        {refused && (material !== undefined || found !== null) && (
-          <p className="text-sm">Use refs when an approval rule holds this change.</p>
-        )}
       </div>
     </ConfirmDialog>
   )

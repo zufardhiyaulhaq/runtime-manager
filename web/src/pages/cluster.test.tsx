@@ -266,24 +266,6 @@ describe('Uninstall', () => {
     expect(ifMatch).toBe('"3"')
   })
 
-  it('goes to the waiting Operation when the answer holds the instance and the Operation', async () => {
-    show()
-    server.use(
-      http.delete('/v1/clusters/c1/instances/cm-a', () =>
-        HttpResponse.json(
-          { instance: instance('cm-a'), operation: { id: 'op-w', state: 'WAITING_APPROVAL' } },
-          { status: 202 },
-        ),
-      ),
-    )
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: 'Uninstall cm-a' }))
-    const dialog = await screen.findByRole('dialog')
-    await within(dialog).findByText(/deletes the objects/i)
-    await user.click(within(dialog).getByRole('button', { name: 'Uninstall' }))
-    expect(await screen.findByText('operation page')).toBeInTheDocument()
-  })
-
   it('says someone else changed it on a 412', async () => {
     show()
     server.use(
@@ -358,7 +340,7 @@ describe('Offboard', () => {
     server.use(
       http.delete('/v1/clusters/c1', ({ request }) => {
         mode = new URL(request.url).searchParams.get('mode')
-        return HttpResponse.json({ id: 'op-off', state: 'WAITING_APPROVAL' }, { status: 202 })
+        return HttpResponse.json({ id: 'op-off', state: 'RUNNING' }, { status: 202 })
       }),
     )
     const user = userEvent.setup()
@@ -842,27 +824,6 @@ describe('Change address', () => {
     show({ cluster: withLogin('exec') })
     const t = await openDialog('Change address')
     expect(t.dialog.getByText(/Nothing changed yet/)).toBeInTheDocument()
-  })
-
-  it('names refs when the server refuses pasted login text', async () => {
-    show({ cluster: withLogin('serviceaccount-token') })
-    record(() =>
-      HttpResponse.json(
-        {
-          title: 'x',
-          status: 422,
-          detail: 'a gated endpoint change needs a login built from refs',
-        },
-        { status: 422 },
-      ),
-    )
-    const t = await openDialog('Change address')
-    await t.paste('Kubeconfig', KUBECONFIG)
-    await t.click('Change address')
-    expect(await t.dialog.findByText(/needs a login built from refs/)).toBeInTheDocument()
-    expect(
-      t.dialog.getByText('Use refs when an approval rule holds this change.'),
-    ).toBeInTheDocument()
   })
 })
 

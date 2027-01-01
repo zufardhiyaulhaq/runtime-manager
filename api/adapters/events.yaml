@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: runtime-manager event receiver
-  version: 2.0.0
+  version: 3.0.0
   description: |
     The service that you build to receive events from a sink of type `webhook`.
     runtime-manager sends one call for each event.
@@ -41,9 +41,9 @@ info:
     Events can come in another order than they happened. Use `time` for the
     order.
 
-    The type `adapter.check` comes only from the command
-    `runtime-manager adapter-check`. Your service can drop it, but it must
-    answer with a `2xx`.
+    The type `adapter.check` is a test event. It comes from the **Test** button in
+    the UI and from the command `runtime-manager adapter-check`. Your service can
+    drop it, but it must answer with a `2xx`.
   license: {name: Apache-2.0, identifier: Apache-2.0}
 paths:
   /:
@@ -174,7 +174,7 @@ paths:
                   subject: {kind: catalog_source, key: main}
                   data: {source: main, error: '', addons_with_errors: [web]}
               adapter.check:
-                summary: A test event from adapter-check
+                summary: A test event
                 value:
                   id: 8defda9e-9b1f-42dc-9fae-fc9fdbe06eb8
                   type: adapter.check
@@ -193,12 +193,10 @@ components:
         `2xx` and drop the event.
       anyOf:
         - enum:
-            - operation.waiting_approval
             - operation.running
             - operation.succeeded
             - operation.failed
             - operation.superseded
-            - operation.cancelled
             - cluster.onboarded
             - cluster.offboarded
             - cluster.adopted

@@ -1,5 +1,4 @@
 import { act, screen, waitFor } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -16,7 +15,6 @@ const base = {
   instance: 'cm-a',
   target_generation: 3,
   state: 'SUCCEEDED',
-  approval_ref: '',
   message: 'all done',
   actor: 'user:a@example.com',
   params: { version: '1.2.0', nested: { a: 1 } },
@@ -24,18 +22,7 @@ const base = {
   updated_at: '2026-12-01T10:05:00Z',
   started_at: '2026-12-01T10:01:00Z',
   finished_at: '2026-12-01T10:05:00Z',
-  gate: '',
-  gate_ref: '',
 }
-const waiting = {
-  ...base,
-  state: 'WAITING_APPROVAL',
-  started_at: null,
-  finished_at: null,
-  gate: 'change-board',
-  gate_ref: 'CR-42',
-}
-
 function show(first: Record<string, unknown> = base) {
   loggedIn()
   let gets = 0
@@ -176,82 +163,5 @@ describe('Operation polling', () => {
     setHidden(false)
     await act(() => vi.advanceTimersByTimeAsync(2100))
     await waitFor(() => expect(n).toBeGreaterThan(before))
-  })
-})
-
-describe('Waiting for approval', () => {
-  it('shows the gate, its ref and since, and Cancel', async () => {
-    show(waiting)
-    expect(await screen.findByText('change-board')).toBeInTheDocument()
-    expect(screen.getByText('CR-42')).toBeInTheDocument()
-    expect(screen.getByText(/Waiting since/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Cancel operation' })).toBeInTheDocument()
-  })
-
-  it.each(['offboard', 'update-endpoint'])('has Cancel for %s too', async (kind) => {
-    show({ ...waiting, kind })
-    expect(await screen.findByRole('button', { name: 'Cancel operation' })).toBeInTheDocument()
-  })
-
-  it('cancels after the dialog and shows the new state', async () => {
-    let posted = 0
-    server.use(
-      http.post('/v1/operations/op-1\\:cancel', () => {
-        posted++
-        return HttpResponse.json({ ...waiting, state: 'CANCELLED' })
-      }),
-    )
-    show(waiting)
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: 'Cancel operation' }))
-    const dialog = await screen.findByRole('dialog')
-    expect(posted).toBe(0)
-    await user.click(screen.getByRole('button', { name: 'Cancel it' }))
-    expect(await screen.findByText('Cancelled')).toBeInTheDocument()
-    expect(posted).toBe(1)
-    await waitFor(() => expect(dialog).not.toBeInTheDocument())
-    expect(screen.queryByRole('button', { name: 'Cancel operation' })).toBeNull()
-  })
-
-  it('says so on a 409 and refetches', async () => {
-    loggedIn()
-    let gets = 0
-    server.use(
-      http.get('/v1/operations/op-1', () => {
-        gets++
-        return HttpResponse.json(gets === 1 ? waiting : { ...waiting, state: 'RUNNING' })
-      }),
-      http.post('/v1/operations/op-1\\:cancel', () =>
-        HttpResponse.json({ title: 'Conflict', detail: 'not waiting' }, { status: 409 }),
-      ),
-    )
-    renderWithProviders(
-      <Routes>
-        <Route path="/operations/:id" element={<Operation />} />
-      </Routes>,
-      '/operations/op-1',
-    )
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: 'Cancel operation' }))
-    await user.click(await screen.findByRole('button', { name: 'Cancel it' }))
-    expect(await screen.findByText('This Operation is not waiting any more.')).toBeInTheDocument()
-    await waitFor(() => expect(gets).toBeGreaterThan(1))
-    expect(await screen.findByText('Running')).toBeInTheDocument()
-  })
-
-  it('shows the problem on a 403', async () => {
-    server.use(
-      http.post('/v1/operations/op-1\\:cancel', () =>
-        HttpResponse.json(
-          { title: 'Forbidden', detail: 'cross-origin request refused' },
-          { status: 403 },
-        ),
-      ),
-    )
-    show(waiting)
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: 'Cancel operation' }))
-    await user.click(await screen.findByRole('button', { name: 'Cancel it' }))
-    expect(await screen.findByText('cross-origin request refused')).toBeInTheDocument()
   })
 })

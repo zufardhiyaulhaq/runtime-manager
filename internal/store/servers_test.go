@@ -44,15 +44,13 @@ func usedByCluster(t *testing.T, err error) string {
 	return used.Cluster
 }
 
-// Both shapes of the params of an endpoint change name the server it goes to.
-// An Operation that waits or ended takes nothing.
+// The params of an endpoint change name the server it goes to. An Operation that
+// ended takes nothing.
 func TestCheckServerSeesRunningMoves(t *testing.T) {
 	for name, tc := range map[string]struct {
 		state, params, want string
 	}{
-		"not gated":     {store.OpRunning, `{"from": {"server": "https://10.0.0.1:6443"}, "to": {"server": "` + srv + `"}}`, "c1"},
-		"gated":         {store.OpRunning, `{"request": {"from": {}, "to": {"server": "` + srv + `/"}}, "rv": 1}`, "c1"},
-		"waiting":       {store.OpWaitingApproval, `{"request": {"to": {"server": "` + srv + `"}}, "rv": 1}`, ""},
+		"running":       {store.OpRunning, `{"from": {"server": "https://10.0.0.1:6443"}, "to": {"server": "` + srv + `"}}`, "c1"},
 		"ended":         {store.OpFailed, `{"to": {"server": "` + srv + `"}}`, ""},
 		"other server":  {store.OpRunning, `{"to": {"server": "https://10.0.0.2:6443"}}`, ""},
 		"no server set": {store.OpRunning, `{}`, ""},

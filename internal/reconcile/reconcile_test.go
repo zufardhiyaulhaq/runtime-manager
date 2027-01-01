@@ -298,7 +298,7 @@ func TestUninstallCascadeAndOrphan(t *testing.T) {
 	var ops []*store.Operation
 	for _, n := range []string{"a", "o"} {
 		i, _ := e.store.GetInstance(bg, "c1", n)
-		_, op, err := e.svc.Delete(bg, admin, "c1", n, i.RV)
+		op, err := e.svc.Delete(bg, admin, "c1", n, i.RV)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -337,7 +337,7 @@ func TestUninstallWaitsForProxy404(t *testing.T) {
 
 			e.argo.ProxyNotFound(tc.prefix)
 			i, _ := e.store.GetInstance(bg, "c1", "a")
-			_, op, err := e.svc.Delete(bg, admin, "c1", "a", i.RV)
+			op, err := e.svc.Delete(bg, admin, "c1", "a", i.RV)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -68,7 +68,7 @@ func TestSlowConnectionsAreClosed(t *testing.T) {
 			limit         time.Duration
 			answer        bool // the request is complete, so it gets an answer first
 		}{
-			{"unfinished body", "POST /v1/operations/x:approval-callback HTTP/1.1\r\nHost: h\r\nContent-Length: 1000\r\n\r\n{}", read, false},
+			{"unfinished body", "POST /v1/catalog-sources/x:sync HTTP/1.1\r\nHost: h\r\nContent-Length: 1000\r\n\r\n{}", read, false},
 			{"idle", "GET /healthz HTTP/1.1\r\nHost: h\r\n\r\n", idle, true},
 		} {
 			t.Run(name+"/"+c.name, func(t *testing.T) {

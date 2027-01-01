@@ -70,7 +70,11 @@ func TestEventTypesMatchSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Only the command adapter-check sends adapter.check.
+	// The table still allows 2 states of the old approval, so that an older version
+	// can run on it. Nothing writes them.
+	delete(written, "operation.waiting_approval")
+	delete(written, "operation.cancelled")
+	// A test sends adapter.check, and no change does.
 	types = slices.DeleteFunc(types, func(typ string) bool { return typ == "adapter.check" })
 	for _, typ := range types {
 		if !written[typ] {

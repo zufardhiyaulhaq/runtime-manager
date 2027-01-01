@@ -10,7 +10,6 @@ import (
 	"strconv"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adopt"
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
@@ -43,7 +42,6 @@ type Services struct {
 	Instances  *instances.Service
 	ClusterOps *clusterops.Service
 	Namespaces *namespaces.Service
-	Approval   *approval.Service
 	Inventory  *inventory.Service
 	// Catalog lists the catalog sources; the leader runs their syncs.
 	Catalog *catalog.Syncer
@@ -99,8 +97,6 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"deleteNamespace":       s.deleteNamespace,
 		"listOperations":        s.listOperations,
 		"getOperation":          s.getOperation,
-		"cancelOperation":       s.cancelOperation,
-		"approvalCallback":      s.approvalCallback,
 		"listInventories":       s.listInventories,
 		"createInventory":       s.createInventory,
 		"testInventory":         s.testInventory,

@@ -1,7 +1,6 @@
 package adaptercheck_test
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/hmac"
@@ -18,12 +17,10 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,11 +84,11 @@ func run(t *testing.T, kind string, s *service, o adaptercheck.Options) (out str
 // --kubeconfig-of.
 var noKubeconfig = []string{"PASS no-kubeconfig", "SKIP kubeconfig: give --kubeconfig-of with the name of a cluster"}
 
-var kinds = []string{"approval", "catalog", "events", "inventory"}
+var kinds = []string{"catalog", "events", "inventory"}
 
 // options has what each kind needs to run.
 func options(token string) adaptercheck.Options {
-	return adaptercheck.Options{Token: token, Secret: []byte(secret), KubeconfigOf: "a", CreateTicket: true}
+	return adaptercheck.Options{Token: token, Secret: []byte(secret), KubeconfigOf: "a"}
 }
 
 // expect compares the whole output, so that a test also sees the other checks.
@@ -583,7 +580,6 @@ func TestOutputHoldsNoSecret(t *testing.T) {
 	quoted, _ := json.Marshal(full)
 	tok := `"` + token + `"`
 	entry := `{"name":` + tok + `,"labels":{` + tok + `:` + tok + `},"endpoint":{"server":"https://10.0.0.1"}}`
-	var refs atomic.Int64
 	fakes := map[string]http.HandlerFunc{
 		"a failing status": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500); _, _ = io.WriteString(w, token+full) },
 		"not JSON":         func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, full) },
@@ -596,9 +592,6 @@ func TestOutputHoldsNoSecret(t *testing.T) {
 		},
 		"a broken addon": func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, `{"revision":`+tok+`,"addons":[{"name":`+tok+`,"versions":[],"overlays":[{"name":`+tok+`,`+tok+`:`+string(quoted)+`}]}]}`)
-		},
-		"a new ref each time": func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = fmt.Fprintf(w, `{"ref":"%d-%s","state":"pending"}`, refs.Add(1), token)
 		},
 		"a bad Location": func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Location", "://"+token)
@@ -666,8 +659,7 @@ func TestRunErrors(t *testing.T) {
 		kind, want string
 		o          adaptercheck.Options
 	}{
-		"unknown kind":         {"CANARY", "unknown kind, use one of: approval, catalog, events, inventory", adaptercheck.Options{URL: ts.URL}},
-		"approval without url": {"approval", "url must be an http or https URL with a host", adaptercheck.Options{CreateTicket: true}},
+		"unknown kind":         {"CANARY", "unknown kind, use one of: catalog, events, inventory", adaptercheck.Options{URL: ts.URL}},
 		"events without url":   {"events", "url must be an http or https URL with a host", adaptercheck.Options{Secret: []byte("CANARY")}},
 		"no url":               {"inventory", "url must be an http or https URL with a host", adaptercheck.Options{}},
 		"catalog with user":    {"catalog", "url must not hold a user or password", adaptercheck.Options{URL: withUser}},
@@ -736,294 +728,9 @@ func TestContractExamplesPass(t *testing.T) {
 		out, failed := run(t, "inventory", withKubeconfig(answer{200, string(ex)}), adaptercheck.Options{KubeconfigOf: "a"})
 		expect(t, out, failed, append(goodInventory, "PASS kubeconfig")...)
 	}
-
-	tickets, err := adaptercontract.Examples("approval", "POST", "/", 200)
-	if err != nil || len(tickets) == 0 {
-		t.Fatal(len(tickets), err)
-	}
-	decisions, err := adaptercontract.Examples("approval", "GET", "/{ref}", 200)
-	if err != nil || len(decisions) == 0 {
-		t.Fatal(len(decisions), err)
-	}
-	for _, d := range decisions {
-		s := &service{handle: func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write(map[string][]byte{"POST": tickets[0], "GET": d}[r.Method])
-		}}
-		out, failed := run(t, "approval", s, adaptercheck.Options{CreateTicket: true})
-		expect(t, out, failed, "PASS request", "PASS same-ref", "PASS status", "SKIP decision: --wait not set")
-	}
-}
-
-// gate is a good approval service. It keeps one ticket for each operation_id,
-// and state gives the answer to the nth GET of a ticket, from 1.
-func gate(state func(n int) answer) *service {
-	var mu sync.Mutex
-	tickets, gets := map[string]string{}, 0
-	return &service{handle: func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		a := answer{404, ""}
-		switch {
-		case r.Method == "POST" && r.URL.Path == "/rm":
-			var in struct {
-				ID string `json:"operation_id"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&in)
-			if tickets[in.ID] == "" {
-				tickets[in.ID] = fmt.Sprintf("T/%d", len(tickets)+1)
-			}
-			a = answer{200, `{"ref":"` + tickets[in.ID] + `"}`}
-		case r.Method == "GET" && r.URL.EscapedPath() == "/rm/T%2F1" && len(tickets) == 1:
-			gets++
-			a = state(gets)
-		}
-		w.WriteHeader(a.status)
-		_, _ = io.WriteString(w, a.body)
-	}}
-}
-
-// states gives each of these states once, and then the last one again.
-func states(list ...string) func(int) answer {
-	return func(n int) answer { return answer{200, `{"state":"` + list[min(n, len(list))-1] + `"}`} }
 }
 
 var uuidV4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-
-func TestApprovalNeedsCreateTicket(t *testing.T) {
-	s := &service{}
-	ts := httptest.NewServer(s)
-	defer ts.Close()
-	var out strings.Builder
-	failed, err := adaptercheck.Run(t.Context(), "approval", adaptercheck.Options{URL: ts.URL}, &out)
-	if err == nil || !strings.Contains(err.Error(), "--create-ticket") || failed || out.Len() != 0 {
-		t.Errorf("failed = %v, err = %v, output %q", failed, err, out.String())
-	}
-	if len(s.calls) != 0 {
-		t.Errorf("calls = %q", s.calls)
-	}
-}
-
-func TestApprovalGood(t *testing.T) {
-	s := gate(states("pending"))
-	out, failed := run(t, "approval", s, adaptercheck.Options{Token: "tok-1", CreateTicket: true})
-	expect(t, out, failed, "PASS request", "PASS same-ref", "PASS status", "SKIP decision: --wait not set")
-
-	if len(s.calls) != 3 || s.calls[0].line != "POST /rm" || s.calls[1] != s.calls[0] || s.calls[2].line != "GET /rm/T%2F1" {
-		t.Fatalf("calls = %q", s.calls)
-	}
-	for _, c := range s.calls {
-		if c.auth != "Bearer tok-1" {
-			t.Errorf("%s: Authorization = %q", c.line, c.auth)
-		}
-	}
-	var got map[string]string
-	if err := json.Unmarshal([]byte(s.calls[0].body), &got); err != nil {
-		t.Fatal(err)
-	}
-	id := got["operation_id"]
-	if !uuidV4.MatchString(id) {
-		t.Errorf("operation_id = %q, want a UUID as the server sends", id)
-	}
-	if ref := got["approval_ref"]; !strings.HasPrefix(ref, "adapter-check-") || len(ref) < len("adapter-check-")+16 {
-		t.Errorf("approval_ref = %q", ref)
-	}
-	if !strings.Contains(got["summary"], "test") {
-		t.Errorf("summary = %q", got["summary"])
-	}
-	want := map[string]string{"operation_id": id, "kind": "install", "cluster": "adapter-check", "instance": "adapter-check",
-		"actor": "adapter-check", "approval_ref": got["approval_ref"], "summary": got["summary"], "callback_url": ""}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("body = %v\nwant %v", got, want)
-	}
-
-	// The next run opens its own ticket.
-	s2 := gate(states("pending"))
-	run(t, "approval", s2, adaptercheck.Options{CreateTicket: true})
-	if s2.calls[0].body == s.calls[0].body {
-		t.Error("2 runs have the same operation_id")
-	}
-}
-
-// What works with runtime-manager today must not fail.
-func TestApprovalTolerant(t *testing.T) {
-	s := &service{handle: func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain")
-		w.WriteHeader(201)
-		_, _ = io.WriteString(w, map[string]string{"POST": `{"ref":"T-1","more":1}`, "GET": `{"state":"approved","message":null,"by":"bob"}`}[r.Method])
-	}}
-	out, failed := run(t, "approval", s, adaptercheck.Options{CreateTicket: true})
-	expect(t, out, failed, "PASS request", "PASS same-ref", "PASS status", "SKIP decision: --wait not set")
-}
-
-func TestApprovalNewRefEachTime(t *testing.T) {
-	n := 0
-	s := &service{handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "GET" {
-			_, _ = io.WriteString(w, `{"state":"pending"}`)
-			return
-		}
-		n++
-		_, _ = fmt.Fprintf(w, `{"ref":"T-%d\nPASS decision"}`, n)
-	}}
-	out, failed := run(t, "approval", s, adaptercheck.Options{CreateTicket: true})
-	expect(t, out, failed, "PASS request",
-		`FAIL same-ref: the same request got another ref: first "T-1\nPASS decision", then "T-2\nPASS decision"`,
-		"PASS status", "SKIP decision: --wait not set")
-}
-
-func TestApprovalBad(t *testing.T) {
-	// post answers the nth POST, from 1.
-	fake := func(post func(n int) answer, get answer) *service {
-		n := 0
-		return &service{handle: func(w http.ResponseWriter, r *http.Request) {
-			a := get
-			if r.Method == "POST" {
-				n++
-				a = post(n)
-			}
-			w.WriteHeader(a.status)
-			_, _ = io.WriteString(w, a.body)
-		}}
-	}
-	always := func(a answer) func(int) answer { return func(int) answer { return a } }
-	good, pending := answer{200, `{"ref":"T-1"}`}, answer{200, `{"state":"pending"}`}
-	request := func(reason string) []string {
-		return []string{"FAIL request: " + reason, "SKIP same-ref: needs request", "SKIP status: needs request", "SKIP decision: needs request"}
-	}
-	status := func(reason string) []string {
-		return []string{"PASS request", "PASS same-ref", "FAIL status: " + reason, "SKIP decision: needs status"}
-	}
-	for name, c := range map[string]struct {
-		s     *service
-		want  []string
-		calls int
-	}{
-		"request is an error": {fake(always(answer{500, "CANARY"}), pending), request("POST URL answered 500"), 1},
-		"request not JSON":    {fake(always(answer{200, "<CANARY>"}), pending), request("POST URL: the answer is not valid JSON"), 1},
-		// The gate reads the whole answer as one JSON value.
-		"text after the JSON": {fake(always(answer{200, `{"ref":"T-1"} CANARY`}), pending), request("POST URL: the answer is not valid JSON"), 1},
-		"request no body":     {fake(always(answer{204, ""}), pending), request("POST URL: the answer is not valid JSON"), 1},
-		"too large":           {fake(always(answer{200, `{"ref":"T-1","x":"` + strings.Repeat("x", 1<<20) + `"}`}), pending), request("POST URL: the answer is larger than 1 MiB"), 1},
-		"no ref":              {fake(always(answer{200, `{"CANARY":"CANARY"}`}), pending), request("/ref: required"), 1},
-		"empty ref":           {fake(always(answer{200, `{"ref":""}`}), pending), request("/ref: minLength"), 1},
-		"ref is a number":     {fake(always(answer{200, `{"ref":7}`}), pending), request("/ref: type"), 1},
-		"ref with a NUL":      {fake(always(answer{200, `{"ref":"CANARY\u0000"}`}), pending), request("/ref: it holds a NUL character, which runtime-manager cannot store"), 1},
-		"the second request is an error": {fake(func(n int) answer {
-			if n > 1 {
-				return answer{409, "CANARY"}
-			}
-			return good
-		}, pending), []string{"PASS request", "FAIL same-ref: POST URL answered 409", "PASS status", "SKIP decision: --wait not set"}, 3},
-		"status is an error":   {fake(always(good), answer{404, "CANARY"}), status("GET URL/<ref> answered 404"), 3},
-		"unknown state":        {fake(always(good), answer{200, `{"state":"CANARY"}`}), status("/state: enum"), 3},
-		"no state":             {fake(always(good), answer{200, `{}`}), status("/state: required"), 3},
-		"message is an object": {fake(always(good), answer{200, `{"state":"pending","message":{"CANARY":1}}`}), status("/message: type"), 3},
-		"message with a NUL": {fake(always(good), answer{200, `{"state":"rejected","message":"CANARY\u0000"}`}),
-			status("/message: it holds a NUL character, which runtime-manager cannot store"), 3},
-		"a redirect": {&service{handle: func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/CANARY", 302) }},
-			request("POST URL answered 302, a redirect: the service must answer itself, or the token and the ticket go to another address"), 1},
-		"a closed connection": {&service{handle: func(w http.ResponseWriter, r *http.Request) { raw(w, "") }},
-			request("POST URL: the connection closed before the end of the answer"), 1},
-	} {
-		t.Run(name, func(t *testing.T) {
-			out, failed := run(t, "approval", c.s, adaptercheck.Options{CreateTicket: true})
-			expect(t, out, failed, c.want...)
-			if strings.Contains(out, "CANARY") {
-				t.Errorf("the output shows a value: %s", out)
-			}
-			if len(c.s.calls) != c.calls {
-				t.Errorf("%d calls, want %d", len(c.s.calls), c.calls)
-			}
-		})
-	}
-}
-
-func TestApprovalWait(t *testing.T) {
-	adaptercheck.SetPollInterval(t, 10*time.Millisecond)
-	down := func(n int, at ...int) bool {
-		for _, i := range at {
-			if i == n {
-				return true
-			}
-		}
-		return false
-	}
-	for name, c := range map[string]struct {
-		wait  time.Duration
-		state func(n int) answer
-		gets  int // 0 means that it depends on the time
-		want  string
-	}{
-		"approved after 2 polls": {time.Minute, states("pending", "pending", "approved"), 4, "PASS decision"},
-		"rejected":               {time.Minute, states("pending", "rejected"), 3, "PASS decision"},
-		"decided already":        {time.Minute, states("approved"), 2, "PASS decision"},
-		// The server asks again after a failure, so one is no mistake.
-		"an error in between": {time.Minute, func(n int) answer {
-			if down(n, 2) {
-				return answer{503, "CANARY"}
-			}
-			return states("pending", "pending", "approved")(n)
-		}, 4, "PASS decision"},
-		"stays pending": {50 * time.Millisecond, states("pending"), 0, "FAIL decision: no decision within 50ms"},
-		"errors until the end": {50 * time.Millisecond, func(n int) answer {
-			if n > 1 {
-				return answer{503, "CANARY"}
-			}
-			return states("pending")(n)
-		}, 0, "FAIL decision: no decision within 50ms; the last call: GET URL/<ref> answered 503"},
-		"back to pending": {time.Minute, states("pending", "approved", "pending"), 3,
-			"FAIL decision: the state was approved, and the next call gave pending: a decision must stay"},
-		"another decision": {time.Minute, states("rejected", "approved"), 2,
-			"FAIL decision: the state was rejected, and the next call gave approved: a decision must stay"},
-		"gone after the decision": {time.Minute, func(n int) answer {
-			if n > 1 {
-				return answer{404, "CANARY"}
-			}
-			return states("approved")(n)
-		}, 2, "FAIL decision: after the decision: GET URL/<ref> answered 404"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := gate(c.state)
-			out, failed := run(t, "approval", s, adaptercheck.Options{CreateTicket: true, Wait: c.wait})
-			expect(t, out, failed, "PASS request", "PASS same-ref", "PASS status", c.want)
-			if gets := len(s.calls) - 2; c.gets != 0 && gets != c.gets {
-				t.Errorf("%d GET calls, want %d", gets, c.gets)
-			}
-		})
-	}
-}
-
-// A cancelled run does not wait for the next poll.
-func TestApprovalWaitIsCancelled(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	s := gate(func(int) answer {
-		time.AfterFunc(50*time.Millisecond, cancel)
-		return states("pending")(1)
-	})
-	ts := httptest.NewServer(s)
-	defer ts.Close()
-	start := time.Now()
-	var out strings.Builder
-	failed, err := adaptercheck.Run(ctx, "approval", adaptercheck.Options{URL: ts.URL + "/rm", CreateTicket: true, Wait: time.Hour}, &out)
-	if err != nil || !failed || !strings.HasSuffix(out.String(), "FAIL decision: the run was stopped before a decision\n") {
-		t.Errorf("failed = %v, err = %v, output:\n%s", failed, err, out.String())
-	}
-	if d := time.Since(start); d > 3*time.Second {
-		t.Errorf("it took %s", d)
-	}
-}
-
-// The service knows the secret of the callback, and can send it back in a ref.
-func TestApprovalShowsNoSecretOfTheService(t *testing.T) {
-	n := 0
-	s := &service{handle: func(w http.ResponseWriter, _ *http.Request) {
-		n++
-		_, _ = fmt.Fprintf(w, `{"ref":"%d %s","state":"pending"}`, n, secret)
-	}}
-	out, failed := run(t, "approval", s, adaptercheck.Options{Secret: []byte(secret), CreateTicket: true})
-	expect(t, out, failed, "PASS request", `FAIL same-ref: the same request got another ref: first "1 ***", then "2 ***"`,
-		"PASS status", "SKIP decision: --wait not set")
-}
 
 // A long name is cut. No part of a token may stay when the cut goes through it.
 func TestOutputHoldsNoPartOfACutToken(t *testing.T) {
@@ -1034,7 +741,6 @@ func TestOutputHoldsNoPartOfACutToken(t *testing.T) {
 			name := strings.Repeat("x", pad) + token
 			n := 0
 			for kind, body := range map[string]string{
-				"approval":  `{"ref":"%d` + name[1:] + `","state":"pending"}`,
 				"inventory": `{"clusters":[{"name":"` + name + `","endpoint":{"server":"https://10.0.0.1"}}]}`,
 				"catalog":   `{"revision":"r","addons":[{"name":"` + name + `","versions":[]}]}`,
 				"files":     catalogBody("r", strings.Replace(addon, `"name":"ingress"`, `"more":1,"name":"`+name+`"`, 1)),
@@ -1051,22 +757,6 @@ func TestOutputHoldsNoPartOfACutToken(t *testing.T) {
 					t.Errorf("%s token, %s, %d characters before it:\n%s", what, kind, pad, out)
 				}
 			}
-		}
-	}
-}
-
-// The gate takes a URL with a user and a query, so the checker does too. The
-// output does not show them.
-func TestApprovalShowsNoSecretOfTheURL(t *testing.T) {
-	s := &service{}
-	ts := httptest.NewServer(s)
-	defer ts.Close()
-	for _, url := range []string{ts.URL, "http://127.0.0.1:1"} {
-		var out strings.Builder
-		_, err := adaptercheck.Run(t.Context(), "approval", adaptercheck.Options{
-			URL: strings.Replace(url, "://", "://u:CANARY@", 1) + "/a?t=CANARY", CreateTicket: true}, &out)
-		if err != nil || strings.Contains(out.String(), "CANARY") || !strings.Contains(out.String(), "FAIL request: POST "+url+"/a") {
-			t.Errorf("err = %v, output:\n%s", err, out.String())
 		}
 	}
 }

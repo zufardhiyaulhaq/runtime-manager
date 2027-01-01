@@ -521,7 +521,7 @@ function DeleteRow<T>({
 // SOON is when a new or changed overlay reaches running addons: the reconciler
 // builds their values again in its next pass, and ArgoCD prunes what they do not
 // turn on any more.
-const SOON = 'within about a minute, with no approval and no preview'
+const SOON = 'within about a minute, with no preview'
 
 function OverlayForm({
   addon,

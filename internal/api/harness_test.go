@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,7 +28,6 @@ import (
 	apispec "github.com/zufardhiyaulhaq/runtime-manager/api"
 	adoptpkg "github.com/zufardhiyaulhaq/runtime-manager/internal/adopt"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd/argocdfake"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
@@ -47,7 +45,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	httpgate "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/approval/http"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/providedtoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/satoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential"
@@ -120,73 +117,12 @@ type harness struct {
 	rlogs *syncBuffer
 	// cops is the cluster operations service, for tests that tune it.
 	cops *clusterops.Service
-	// approval gates every write of addon "gated" with gate.
-	approval *approval.Service
-	gate     *testGate
 	// inv is inventory "inv1" (type "test"); invSvc reads it.
 	inv    *testInventory
 	invSvc *inventory.Service
 	// cat is catalog source "git1" (type "git"); catSync syncs it.
 	cat     *testCatalog
 	catSync *catalog.Syncer
-}
-
-// gatedAddon is the addon the harness policy sends to testGateName.
-const (
-	gatedAddon   = "gated"
-	testGateName = "test-gate"
-)
-
-// testGate is the harness approval gate. Its refs are ref-1, ref-2, ...
-// and its decision is the test's to set; it starts pending.
-type testGate struct {
-	mu       sync.Mutex
-	requests []adapter.ApprovalRequest
-	decision adapter.ApprovalDecision
-}
-
-func (g *testGate) Name() string { return testGateName }
-
-func (g *testGate) Request(_ context.Context, r adapter.ApprovalRequest) (string, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.requests = append(g.requests, r)
-	return "ref-" + strconv.Itoa(len(g.requests)), nil
-}
-
-func (g *testGate) Status(context.Context, string) (adapter.ApprovalDecision, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.decision.State == "" {
-		return adapter.ApprovalDecision{State: adapter.ApprovalPending}, nil
-	}
-	return g.decision, nil
-}
-
-// testGateSecret signs the harness gate's callbacks.
-var testGateSecret = []byte("test-gate-secret")
-
-// VerifyCallback checks a callback the way the built-in http gate does, with
-// testGateSecret.
-func (g *testGate) VerifyCallback(h http.Header, body []byte, now time.Time) (string, adapter.ApprovalDecision, error) {
-	return httpgate.New(httpgate.Options{Name: testGateName, URL: "http://gate.invalid", Secret: testGateSecret}).VerifyCallback(h, body, now)
-}
-
-func (g *testGate) seen() []adapter.ApprovalRequest {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return append([]adapter.ApprovalRequest(nil), g.requests...)
-}
-
-// decide sets the gate's answer for every ref and runs one approval poll.
-func (h *harness) decide(state adapter.ApprovalState, msg string) {
-	h.t.Helper()
-	h.gate.mu.Lock()
-	h.gate.decision = adapter.ApprovalDecision{State: state, Message: msg}
-	h.gate.mu.Unlock()
-	if err := h.approval.Poll(context.Background()); err != nil {
-		h.t.Fatal(err)
-	}
 }
 
 // fillTokens plays the token controller: it fills every token Secret on get.
@@ -264,28 +200,11 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 	ob.Instances = inst
 	nss := &namespaces.Service{Store: st}
 	logs := &syncBuffer{}
-	gate := &testGate{}
-	gates := map[string]adapter.ApprovalGate{testGateName: gate}
-	policy, err := approval.NewPolicy([]config.ApprovalRule{
-		{Addons: []string{gatedAddon}, Gate: testGateName},
-		{Kinds: []string{"offboard", "update-endpoint", "namespace-delete"}, ClusterSelector: map[string]string{"approval": "required"}, Gate: testGateName},
-		{Kinds: []string{"update-endpoint", "namespace-delete"}, ClusterSelector: map[string]string{"approval": "partial"}, Gate: testGateName},
-	}, gates)
-	if err != nil {
-		t.Fatal(err)
-	}
-	appr := &approval.Service{Store: st, Policy: policy, Gates: gates,
-		Appliers: map[string]approval.Applier{"install": inst.Apply, "update": inst.Apply, "uninstall": inst.Apply, "adopt": inst.Apply,
-			"offboard": cops.ApplyOffboard, "update-endpoint": cops.ApplyEndpoint, "namespace-delete": nss.ApplyDelete},
-		Log: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
-	inst.Approval = appr
-	cops.Approval = appr
-	nss.Approval = appr
 	deps := api.Deps{
 		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Store:  st,
 		Login:  &login.Login{Store: st, Token: "admin-token", Key: []byte("0123456789abcdef0123456789abcdef")},
-		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Adopt: &adoptpkg.Service{Store: st, Registry: reg, NewArgoCD: newArgo, Instances: inst}, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss, Approval: appr,
+		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Adopt: &adoptpkg.Service{Store: st, Registry: reg, NewArgoCD: newArgo, Instances: inst}, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss,
 			Inventory: invSvc, Catalog: catSync},
 	}
 	for _, opt := range opts {
@@ -296,10 +215,8 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 	rlogs := &syncBuffer{}
 	rdeps := reconcile.Deps{Store: st, Registry: reg, Instances: inst, ClusterOps: cops, Login: ob.Login, NewArgoCD: newArgo,
 		Logger: slog.New(slog.NewTextHandler(rlogs, nil)), LeaderRetry: 100 * time.Millisecond,
-		// A test that wants the approval poller sets rdeps.Approval.
-		ApprovalInterval: 50 * time.Millisecond,
-		AutoInstalls:     ob, AutoInstallsInterval: 50 * time.Millisecond}
-	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops, approval: appr, gate: gate, inv: inv, invSvc: invSvc, cat: cat, catSync: catSync}
+		AutoInstalls: ob, AutoInstallsInterval: 50 * time.Millisecond}
+	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops, inv: inv, invSvc: invSvc, cat: cat, catSync: catSync}
 }
 
 // startReconciler runs the reconciler against the harness until the test

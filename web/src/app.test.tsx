@@ -28,7 +28,7 @@ function overviewData() {
       HttpResponse.json({
         clusters: {},
         instances: {},
-        operations: { running: 0, waiting_approval: 0, failed_24h: 0 },
+        operations: { running: 0, failed_24h: 0 },
       }),
     ),
     http.get('/v1/operations', () => HttpResponse.json({ items: [], next_cursor: '' })),

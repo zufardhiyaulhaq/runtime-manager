@@ -68,8 +68,8 @@ function Stats() {
   if (q.error) return <Problem error={q.error} onRetry={() => void q.refetch()} />
   if (!q.data) {
     return (
-      <div aria-busy="true" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        {[0, 1, 2, 3, 4].map((i) => (
+      <div aria-busy="true" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
           <Skeleton key={i} className="h-32" />
         ))}
       </div>
@@ -77,11 +77,10 @@ function Stats() {
   }
   const s = q.data
   return (
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <StatCard title="Clusters" value={sum(s.clusters)} breakdown={s.clusters} />
       <StatCard title="Instances" value={sum(s.instances)} breakdown={s.instances} />
       <StatCard title="Running operations" value={s.operations.running} />
-      <StatCard title="Waiting for approval" value={s.operations.waiting_approval} />
       <StatCard title="Failed in 24 hours" value={s.operations.failed_24h} />
     </div>
   )

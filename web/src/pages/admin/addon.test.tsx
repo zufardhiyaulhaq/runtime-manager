@@ -106,7 +106,7 @@ function show(opts: Opts = {}, route = '/admin/addons/web') {
 }
 
 const saveEffect = (clusters: string) =>
-  `The values of every instance of web on ${clusters} change within about a minute, with no approval and no preview. Objects that the new values turn off are deleted.`
+  `The values of every instance of web on ${clusters} change within about a minute, with no preview. Objects that the new values turn off are deleted.`
 
 const row = (table: HTMLElement, text: RegExp) => within(table).getByRole('row', { name: text })
 
@@ -410,7 +410,7 @@ describe('Addon page, an addon of the API', () => {
     await user.click(await screen.findByRole('button', { name: 'Delete prod' }))
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveAccessibleDescription(
-      'This deletes overlay prod of web. The server refuses it while the overlay matches a cluster with an instance of web. To take it away from running addons, first edit its selector: their values then change within about a minute, with no approval and no preview, and objects that only this overlay turned on are deleted.',
+      'This deletes overlay prod of web. The server refuses it while the overlay matches a cluster with an instance of web. To take it away from running addons, first edit its selector: their values then change within about a minute, with no preview, and objects that only this overlay turned on are deleted.',
     )
     const del = within(dialog).getByRole('button', { name: 'Delete overlay' })
     const typed = within(dialog).getByLabelText('Type prod to confirm')

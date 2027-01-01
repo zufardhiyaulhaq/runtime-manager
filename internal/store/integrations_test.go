@@ -117,21 +117,9 @@ func TestEventTriggers(t *testing.T) {
 		}
 	}
 	t.Run("operation.running on insert", opCase(store.OpRunning, "operation.running", nil))
-	t.Run("operation.waiting_approval", opCase(store.OpWaitingApproval, "operation.waiting_approval", nil))
-	t.Run("operation.running on approve", opCase(store.OpWaitingApproval, "operation.running", func(t *testing.T, s *store.Store, op store.Operation) {
-		mustTx(t, s, func(tx *store.Tx) error { _, err := tx.StartWaitingOperation(op.ID, 4); return err })
-	}))
 	t.Run("operation.succeeded", opCase(store.OpRunning, "operation.succeeded", func(t *testing.T, s *store.Store, op store.Operation) {
 		if err := s.FinishOperation(ctx, op.ID, store.OpSucceeded, "done"); err != nil {
 			t.Fatal(err)
-		}
-	}))
-	t.Run("operation.failed on reject", opCase(store.OpWaitingApproval, "operation.failed", func(t *testing.T, s *store.Store, op store.Operation) {
-		if _, err := s.FinishWaitingOperation(ctx, op.ID, store.OpFailed, "rejected by bob"); err != nil {
-			t.Fatal(err)
-		}
-		if m := oneEvent(t, s, "operation.failed", "operation", op.ID, opKeys...)["message"]; m != "rejected by bob" {
-			t.Errorf("message = %v", m)
 		}
 	}))
 	t.Run("operation.failed message is cut to 1000 characters", opCase(store.OpRunning, "operation.failed", func(t *testing.T, s *store.Store, op store.Operation) {
@@ -152,11 +140,6 @@ func TestEventTriggers(t *testing.T) {
 	}))
 	t.Run("operation.superseded", opCase(store.OpRunning, "operation.superseded", func(t *testing.T, s *store.Store, op store.Operation) {
 		mustTx(t, s, func(tx *store.Tx) error { return tx.SupersedeRunning("c1", "i") })
-	}))
-	t.Run("operation.cancelled", opCase(store.OpWaitingApproval, "operation.cancelled", func(t *testing.T, s *store.Store, op store.Operation) {
-		if _, err := s.FinishWaitingOperation(ctx, op.ID, store.OpCancelled, "cancelled by bob"); err != nil {
-			t.Fatal(err)
-		}
 	}))
 
 	t.Run("cluster.onboarded", func(t *testing.T) {

@@ -70,7 +70,7 @@ async function waitForOperation(page: Page, kind: string) {
     })
   })
   await expect(header(page).getByRole('heading', { level: 1 })).toHaveText(kind)
-  const final = header(page).getByText(/^(Succeeded|Failed|Cancelled|Superseded)$/)
+  const final = header(page).getByText(/^(Succeeded|Failed|Superseded)$/)
   await expect(final).toBeVisible({ timeout: OPERATION_TIMEOUT })
   const state = await final.textContent()
   if (state !== 'Succeeded') {
@@ -104,13 +104,7 @@ test('log in, adopt, release, install, uninstall and log out', async ({ page, ba
 
   await test.step('Overview shows the stat cards', async () => {
     const main = page.getByRole('main')
-    for (const title of [
-      'Clusters',
-      'Instances',
-      'Running operations',
-      'Waiting for approval',
-      'Failed in 24 hours',
-    ]) {
+    for (const title of ['Clusters', 'Instances', 'Running operations', 'Failed in 24 hours']) {
       await expect(main.getByText(title, { exact: true })).toBeVisible()
     }
     await expect(page.getByRole('region', { name: 'Recent operations' })).toBeVisible()

@@ -28,12 +28,6 @@ func TestMalformedOperationIDIsNotFound(t *testing.T) {
 		if _, err := s.GetOperation(ctx, id); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("GetOperation(%q): %v, want ErrNotFound", id, err)
 		}
-		if ok, err := s.FinishWaitingOperation(ctx, id, store.OpCancelled, "m"); ok || err != nil {
-			t.Errorf("FinishWaitingOperation(%q) = %v, %v", id, ok, err)
-		}
-		if ok, err := s.SetOperationGateRef(ctx, id, "ref"); ok || err != nil {
-			t.Errorf("SetOperationGateRef(%q) = %v, %v", id, ok, err)
-		}
 		if err := s.FinishOperation(ctx, id, store.OpFailed, "m"); err != nil {
 			t.Errorf("FinishOperation(%q): %v", id, err)
 		}
@@ -47,17 +41,11 @@ func TestMalformedOperationIDIsNotFound(t *testing.T) {
 func TestMalformedOperationIDInTx(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
-	op := waitingOp(t, s, store.OpWaitingApproval)
+	op := runningOp(t, s)
 	for _, id := range malformedOpIDs {
 		err := s.InTx(ctx, func(tx *store.Tx) error {
 			if _, err := tx.GetOperationForUpdate(id); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("GetOperationForUpdate(%q): %v, want ErrNotFound", id, err)
-			}
-			if ok, err := tx.StartWaitingOperation(id, 2); ok || err != nil {
-				t.Errorf("StartWaitingOperation(%q) = %v, %v", id, ok, err)
-			}
-			if ok, err := tx.FinishWaitingOperation(id, store.OpCancelled, "m"); ok || err != nil {
-				t.Errorf("FinishWaitingOperation(%q) = %v, %v", id, ok, err)
 			}
 			if err := tx.FinishOperation(id, store.OpFailed, "m"); err != nil {
 				t.Errorf("tx.FinishOperation(%q): %v", id, err)
@@ -73,9 +61,8 @@ func TestMalformedOperationIDInTx(t *testing.T) {
 	if err != nil || got.ID != op.ID {
 		t.Fatalf("GetOperation(upper) = %v, %v", got.ID, err)
 	}
-	// SupersedeOthers with keep = "" ends every unfinished operation.
-	mustTx(t, s, func(tx *store.Tx) error { return tx.SupersedeOthers(op.Cluster, op.Instance, "") })
+	mustTx(t, s, func(tx *store.Tx) error { return tx.SupersedeRunning(op.Cluster, op.Instance) })
 	if got, _ := s.GetOperation(ctx, op.ID); got.State != store.OpSuperseded {
-		t.Errorf("state after SupersedeOthers(keep='') = %s", got.State)
+		t.Errorf("state after SupersedeRunning = %s", got.State)
 	}
 }

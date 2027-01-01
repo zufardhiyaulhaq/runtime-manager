@@ -18,7 +18,6 @@ type options struct {
 	creds       []adapter.CredentialStore
 	strategies  []adapter.ClusterAuthStrategy
 	drivers     []adapter.Driver
-	gates       []adapter.ApprovalGate
 	sinks       []adapter.EventSink
 	inventories []adapter.ClusterInventory
 	catalogs    []adapter.CatalogSource
@@ -44,12 +43,6 @@ func WithAuthStrategy(s adapter.ClusterAuthStrategy) Option {
 // WithDriver adds a Driver (by Type).
 func WithDriver(d adapter.Driver) Option {
 	return func(o *options) { o.drivers = append(o.drivers, d) }
-}
-
-// WithApprovalGate adds an ApprovalGate (by Name). A gate with the name of a
-// built-in or configured gate replaces it.
-func WithApprovalGate(g adapter.ApprovalGate) Option {
-	return func(o *options) { o.gates = append(o.gates, g) }
 }
 
 // WithEventSink adds an EventSink (by Name). It gets events only when an

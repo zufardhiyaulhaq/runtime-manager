@@ -41,7 +41,7 @@ func TestProgressOperation(t *testing.T) {
 	s := storetest.New(t)
 	var op store.Operation
 	if err := s.InTx(ctx, func(tx *store.Tx) (err error) {
-		op, err = tx.CreateOperation(store.Operation{Kind: "install", Cluster: "c1", Instance: "a", State: store.OpWaitingApproval})
+		op, err = tx.CreateOperation(store.Operation{Kind: "install", Cluster: "c1", Instance: "a"})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -54,13 +54,8 @@ func TestProgressOperation(t *testing.T) {
 			t.Errorf("active time = %s, %v, want %s", got, err, want)
 		}
 	}
-	// The wait for an approval is no active time, and an approved Operation
-	// starts at 0.
-	step(0, "waiting", false, 0)
-	if err := s.InTx(ctx, func(tx *store.Tx) error { _, err := tx.StartWaitingOperation(op.ID, 1); return err }); err != nil {
-		t.Fatal(err)
-	}
-	step(time.Hour, "one", false, 0)
+	step(0, "zero", false, 0)
+	step(0, "one", false, 0)
 	step(1500*time.Millisecond, "two", false, 1500*time.Millisecond)
 	step(5*time.Hour, "two", false, 2*time.Minute+1500*time.Millisecond) // an outage
 	step(-time.Hour, "two", false, 2*time.Minute+1500*time.Millisecond)  // the clock went back

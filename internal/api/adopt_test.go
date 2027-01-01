@@ -7,7 +7,6 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	argoapi "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -297,57 +296,6 @@ func TestAdoptFreeform(t *testing.T) {
 	}
 	if inst := h.instance("legacy"); !inst.Freeform || inst.Values["extra"] != true {
 		t.Errorf("row = %+v", inst)
-	}
-}
-
-func TestGatedAdoptWaits(t *testing.T) {
-	h := gatedReady(t)
-	r := importInst(h, "admin-token", "legacy", map[string]any{"addon": gatedAddon, "version": "1.0.0", "namespace": "demo"})
-	before := h.instance("legacy")
-	op := waiting(h, adopt(h, "legacy", etag(r)), "adopt")
-	if reqs := h.gate.seen(); len(reqs) != 1 || reqs[0].Summary != "adopt gated 1.0.0 (instance legacy) on cluster c1" {
-		t.Errorf("gate requests = %+v", reqs)
-	}
-	if acts := auditActions(h, "instance/c1/legacy"); len(acts) != 2 || acts[0] != "adopt-requested" {
-		t.Errorf("audit = %v", acts)
-	}
-	h.startReconciler(config.Reconcile{})
-	h.passes(3)
-	if _, ok := h.argo.Apps()["c1-legacy"]; ok {
-		t.Fatal("an Application exists before the approval")
-	}
-	if i := h.instance("legacy"); i.RV != before.RV || i.Generation != before.Generation || i.ManagementMode != "IMPORTED" {
-		t.Errorf("row changed while waiting: %+v", i)
-	}
-	h.decide(adapter.ApprovalApproved, "")
-	run := h.op(op.ID)
-	i := h.instance("legacy")
-	if run.State != store.OpRunning || i.Generation != before.Generation+1 || run.TargetGeneration != i.Generation {
-		t.Fatalf("operation %+v, instance %+v", run, i)
-	}
-	a := h.appCreated("c1-legacy")
-	if autoSync(a) {
-		t.Error("auto-sync on before the comparison")
-	}
-	h.compared("c1-legacy", "Synced")
-	h.waitOp(op.ID, store.OpSucceeded)
-	if h.instance("legacy").ManagementMode != "MANAGED" {
-		t.Error("not adopted")
-	}
-}
-
-// A re-import ends an adopt that waits for approval.
-func TestReimportSupersedesWaitingAdopt(t *testing.T) {
-	h := gatedReady(t)
-	body := map[string]any{"addon": gatedAddon, "version": "1.0.0", "namespace": "demo"}
-	r := importInst(h, "admin-token", "legacy", body)
-	op := waiting(h, adopt(h, "legacy", etag(r)), "adopt")
-	// A re-import ends the waiting adopt.
-	if r2 := importInst(h, "admin-token", "legacy", body, "If-Match", etag(r)); r2.Code != 200 {
-		t.Fatalf("re-import: %d %s", r2.Code, r2.Body)
-	}
-	if o := h.op(op.ID); o.State != store.OpSuperseded {
-		t.Errorf("waiting adopt = %+v", o)
 	}
 }
 
