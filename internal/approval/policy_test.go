@@ -29,13 +29,16 @@ func gates(names ...string) map[string]adapter.ApprovalGate {
 	return m
 }
 
-func cluster(env string, labels map[string]string) store.Cluster {
-	return store.Cluster{Name: "c1", Env: env, Labels: labels}
+func cluster(labels map[string]string) store.Cluster {
+	return store.Cluster{Name: "c1", Labels: labels}
 }
+
+// inEnv is the labels of a cluster with this environment.
+func inEnv(v string) map[string]string { return map[string]string{"env": v} }
 
 func TestPolicyFirstMatchWins(t *testing.T) {
 	p, err := approval.NewPolicy([]config.ApprovalRule{
-		{Kinds: []string{"install"}, Env: []string{"prod"}, Gate: "a"},
+		{Kinds: []string{"install"}, ClusterSelector: map[string]string{"env": "prod"}, Gate: "a"},
 		{Kinds: []string{"install", "update"}, Gate: "b"},
 		{Kinds: []string{"offboard"}, Gate: "none"},
 		{Kinds: []string{"offboard"}, Gate: "a"},
@@ -48,10 +51,10 @@ func TestPolicyFirstMatchWins(t *testing.T) {
 		s    approval.Subject
 		want string
 	}{
-		{"both match", approval.Subject{Kind: "install", Cluster: cluster("prod", nil)}, "a"},
-		{"second only", approval.Subject{Kind: "install", Cluster: cluster("stg", nil)}, "b"},
-		{"no match", approval.Subject{Kind: "uninstall", Cluster: cluster("prod", nil)}, ""},
-		{"none gate is not gated and stops the search", approval.Subject{Kind: "offboard", Cluster: cluster("prod", nil)}, ""},
+		{"both match", approval.Subject{Kind: "install", Cluster: cluster(inEnv("prod"))}, "a"},
+		{"second only", approval.Subject{Kind: "install", Cluster: cluster(inEnv("stg"))}, "b"},
+		{"no match", approval.Subject{Kind: "uninstall", Cluster: cluster(inEnv("prod"))}, ""},
+		{"none gate is not gated and stops the search", approval.Subject{Kind: "offboard", Cluster: cluster(inEnv("prod"))}, ""},
 	} {
 		if got := p.GateFor(c.s); got != c.want {
 			t.Errorf("%s: GateFor = %q, want %q", c.name, got, c.want)
@@ -59,7 +62,7 @@ func TestPolicyFirstMatchWins(t *testing.T) {
 	}
 	// Empty lists match all.
 	all, _ := approval.NewPolicy([]config.ApprovalRule{{Gate: "a"}}, gates("a"))
-	if got := all.GateFor(approval.Subject{Kind: "adopt", Cluster: cluster("x", nil)}); got != "a" {
+	if got := all.GateFor(approval.Subject{Kind: "adopt", Cluster: cluster(inEnv("x"))}); got != "a" {
 		t.Errorf("empty rule = %q, want a", got)
 	}
 }
@@ -94,7 +97,7 @@ func TestPolicySelectorAllLabels(t *testing.T) {
 		{map[string]string{"tier": "critical", "zone": "b"}, ""},
 		{nil, ""},
 	} {
-		if got := p.GateFor(approval.Subject{Kind: "install", Cluster: cluster("prod", c.labels)}); got != c.want {
+		if got := p.GateFor(approval.Subject{Kind: "install", Cluster: cluster(c.labels)}); got != c.want {
 			t.Errorf("labels %v: %q, want %q", c.labels, got, c.want)
 		}
 	}

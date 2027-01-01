@@ -298,7 +298,7 @@ func (s *Service) writeRules(ctx context.Context, clusterName, name string, req 
 	}
 	final, err := values.Build(values.BuildInput{
 		Defaults: ver.DefaultValues, Overlays: layers, Instance: req.Values, Schema: sch,
-		Vars: values.Vars{Cluster: values.ClusterVars{Name: cl.Name, Env: cl.Env, Provider: cl.Provider, Labels: cl.Labels}, Instance: name, Namespace: ns},
+		Vars: values.Vars{Cluster: values.ClusterVars{Name: cl.Name, Labels: cl.Labels}, Instance: name, Namespace: ns},
 	})
 	var valuesError string
 	if err != nil {
@@ -902,7 +902,7 @@ func (s *Service) Desired(ctx context.Context, cl store.Cluster, i store.Instanc
 	}
 	final, err := values.Build(values.BuildInput{
 		Defaults: ver.DefaultValues, Overlays: layers, Instance: i.Values, Schema: sch,
-		Vars: values.Vars{Cluster: values.ClusterVars{Name: cl.Name, Env: cl.Env, Provider: cl.Provider, Labels: cl.Labels}, Instance: i.Instance, Namespace: i.Namespace},
+		Vars: values.Vars{Cluster: values.ClusterVars{Name: cl.Name, Labels: cl.Labels}, Instance: i.Instance, Namespace: i.Namespace},
 	})
 	if err != nil {
 		return argocd.Application{}, ad, ver, err

@@ -35,7 +35,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/ui"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/inline"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/statictoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/clientcert"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/exec"
@@ -58,9 +57,6 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	}
 	// Check adapter names before touching anything.
 	if _, err := byName("auth strategy", nil, o.strategies, adapter.ClusterAuthStrategy.Name); err != nil {
-		return err
-	}
-	if _, err := buildAccess(nil, nil, o.access); err != nil {
 		return err
 	}
 	if _, err := byName("driver", nil, o.drivers, adapter.Driver.Type); err != nil {
@@ -170,10 +166,6 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		return err
 	}
 	strategies, _ := byName("auth strategy", []adapter.ClusterAuthStrategy{satoken.New(satoken.Options{}), clientcert.New(), providedtoken.New(), exec.New()}, o.strategies, adapter.ClusterAuthStrategy.Name)
-	access, err := buildAccess(cfg.AccessProviders, []adapter.ClusterAccessProvider{inline.New(creds)}, o.access)
-	if err != nil {
-		return err
-	}
 	drivers, _ := byName("driver", []adapter.Driver{argocdhelm.New()}, o.drivers, adapter.Driver.Type)
 
 	promReg := prometheus.NewRegistry()
@@ -198,8 +190,8 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 			i, err := st.GetArgoCDInstance(ctx, name)
 			return i.Namespace, err
 		}}
-	clusterLogin := clusterlogin.Deps{Strategies: strategies, Access: access, Creds: creds}
 	invs := &inventory.Service{Store: st, Inventories: inventories, Types: invTypes}
+	clusterLogin := clusterlogin.Deps{Strategies: strategies, Creds: creds, Inventory: invs}
 	cats := &catalog.Syncer{Store: st, Sources: catalogs, Types: catTypes, Infos: catInfos, Creds: creds, Log: log}
 	cats.WarnHidden(ctx)
 	ob := &onboard.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Instances: inst, Inventory: invs, Log: log}

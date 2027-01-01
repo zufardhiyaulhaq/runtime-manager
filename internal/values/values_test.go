@@ -24,7 +24,7 @@ func eq(t *testing.T, got, want map[string]any) {
 	}
 }
 
-var vars = Vars{Cluster: ClusterVars{Name: "c1", Env: "prod", Provider: "p", Labels: map[string]string{"region": "r1"}}, Instance: "cert-manager", Namespace: "cm"}
+var vars = Vars{Cluster: ClusterVars{Name: "c1", Labels: map[string]string{"region": "r1"}}, Instance: "cert-manager", Namespace: "cm"}
 
 func TestMergeMapsDeep(t *testing.T) {
 	eq(t, Merge(m(`{"a":{"b":1,"c":2}}`), m(`{"a":{"c":3}}`)), m(`{"a":{"b":1,"c":3}}`))

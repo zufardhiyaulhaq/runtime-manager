@@ -25,7 +25,7 @@ func (s *invServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.auth = append(s.auth, r.Header.Get("Authorization"))
-	c := map[string]any{"name": "c1", "env": "prod", "provider": "cloud-a", "labels": map[string]string{"team": s.team},
+	c := map[string]any{"name": "c1", "labels": map[string]string{"team": s.team},
 		"endpoint": map[string]any{"server": "https://10.0.0.10:6443", "server_name": "api.c1.example.com"}}
 	switch r.URL.Path {
 	case "/clusters":
@@ -69,7 +69,7 @@ func TestServerWiresInventories(t *testing.T) {
 	c := read("POST", "/v1/clusters", map[string]any{"name": "c1", "inventory": "inv1", "argocd_instance": "a1",
 		"auth": map[string]any{"strategy": "test-strategy"}}, 201)
 	ep, _ := c["argocd_endpoint"].(map[string]any)
-	if c["inventory"] != "inv1" || c["provider"] != "cloud-a" || ep["server_name"] != "api.c1.example.com" {
+	if c["inventory"] != "inv1" || ep["server_name"] != "api.c1.example.com" {
 		t.Fatalf("cluster = %v", c)
 	}
 

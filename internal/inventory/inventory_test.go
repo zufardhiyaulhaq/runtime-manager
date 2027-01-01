@@ -88,18 +88,18 @@ func (f *fakeInventory) fail(err error) {
 const server1 = "https://10.0.0.10:6443"
 
 // seed adds ArgoCD instance a1 and a cluster owned by source in state, with
-// labels {"team": "x"}, env prod, provider p1 and endpoint server1.
+// labels {"team": "x"} and endpoint server1.
 func seed(t *testing.T, s *store.Store, name, source, state string) {
 	t.Helper()
 	storetest.Exec(t, s, `INSERT INTO argocd_instances (name, url) VALUES ('a1', 'https://argocd.example.com') ON CONFLICT DO NOTHING`)
-	storetest.Exec(t, s, `INSERT INTO clusters (name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, inventory_source, state)
-		VALUES ($1, 'prod', 'p1', '{"team": "x"}', 'a1', $2::jsonb, 'serviceaccount-token', $3, $4)`,
+	storetest.Exec(t, s, `INSERT INTO clusters (name, labels, argocd_instance, argocd_endpoint, auth_strategy, inventory_source, state)
+		VALUES ($1, '{"team": "x"}', 'a1', $2::jsonb, 'serviceaccount-token', $3, $4)`,
 		name, `{"server": "`+server1+`"}`, source, state)
 }
 
 // listed is the inventory form of a seeded cluster.
 func listed(name string) adapter.InventoryCluster {
-	return adapter.InventoryCluster{Name: name, Env: "prod", Provider: "p1", Labels: map[string]string{"team": "x"},
+	return adapter.InventoryCluster{Name: name, Labels: map[string]string{"team": "x"},
 		Endpoint: adapter.Endpoint{Server: server1}}
 }
 
@@ -169,11 +169,11 @@ func (e *env) events(typ string) int {
 	return n
 }
 
-// same reports whether 2 rows have the same env, provider, labels, endpoint,
-// state, flags and rv.
+// same reports whether 2 rows have the same labels, endpoint, state,
+// flags and rv.
 func same(a, b store.Cluster) bool {
-	return fmt.Sprint(a.Env, a.Provider, a.Labels, a.Endpoint, a.State, a.InventoryMissing, a.InventoryNote, a.RV) ==
-		fmt.Sprint(b.Env, b.Provider, b.Labels, b.Endpoint, b.State, b.InventoryMissing, b.InventoryNote, b.RV)
+	return fmt.Sprint(a.Labels, a.Endpoint, a.State, a.InventoryMissing, a.InventoryNote, a.RV) ==
+		fmt.Sprint(b.Labels, b.Endpoint, b.State, b.InventoryMissing, b.InventoryNote, b.RV)
 }
 
 func TestResyncUpdatesLabels(t *testing.T) {
@@ -192,13 +192,13 @@ func TestResyncUpdatesLabels(t *testing.T) {
 	}
 
 	c := listed("c1")
-	c.Env, c.Provider, c.Labels = "stg", "p2", map[string]string{"team": "y", "tier": "1"}
+	c.Labels = map[string]string{"team": "y", "tier": "1"}
 	e.inv.set(c)
 	if err := e.resync("inv1"); err != nil {
 		t.Fatal(err)
 	}
 	after := e.cluster("c1")
-	if after.Env != "stg" || after.Provider != "p2" || after.Labels["team"] != "y" || after.Labels["tier"] != "1" || len(after.Labels) != 2 {
+	if after.Labels["team"] != "y" || after.Labels["tier"] != "1" || len(after.Labels) != 2 {
 		t.Fatalf("cluster = %+v", after)
 	}
 	if after.RV != before.RV+1 {
@@ -468,7 +468,7 @@ func TestLookup(t *testing.T) {
 	c.Endpoint.Server = server1 + "/"
 	e.inv.set(c)
 	got, err := e.svc.Lookup(bg, "inv1", "c1")
-	if err != nil || got.Env != "prod" || got.Endpoint.Server != server1+"/" {
+	if err != nil || got.Labels["team"] != "x" || got.Endpoint.Server != server1+"/" {
 		t.Fatalf("Lookup = %+v, %v", got, err)
 	}
 	if _, err := e.svc.Lookup(bg, "nope", "c1"); !errors.Is(err, inventory.ErrUnknown) {
@@ -553,5 +553,32 @@ func TestResyncRefusesBadURLs(t *testing.T) {
 		!strings.HasPrefix(st.Errors["c1"], "endpoint.proxy_url must not") || !strings.HasPrefix(st.Errors["c2"], "endpoint.server must not") ||
 		strings.Contains(st.Errors["c1"]+st.Errors["c2"], "CANARY") {
 		t.Errorf("status = %+v", st)
+	}
+}
+
+// plain is an inventory that has no kubeconfigs.
+type plain struct{ adapter.ClusterInventory }
+
+type withKubeconfigs struct {
+	plain
+	kc  []byte
+	err error
+}
+
+func (w withKubeconfigs) Kubeconfig(context.Context, string) ([]byte, error) { return w.kc, w.err }
+
+func TestKubeconfig(t *testing.T) {
+	down := errors.New("it is down")
+	svc := &inventory.Service{Inventories: map[string]adapter.ClusterInventory{
+		"plain": plain{}, "has": withKubeconfigs{kc: []byte("kc")}, "down": withKubeconfigs{err: down},
+		"none": withKubeconfigs{err: fmt.Errorf("404: %w", adapter.ErrNotFound)},
+	}}
+	for name, want := range map[string]string{"plain": "", "has": "kc", "none": "", "unknown": ""} {
+		if kc, err := svc.Kubeconfig(bg, name, "c1"); string(kc) != want || err != nil {
+			t.Errorf("%s: %q, %v, want %q", name, kc, err, want)
+		}
+	}
+	if kc, err := svc.Kubeconfig(bg, "down", "c1"); kc != nil || !errors.Is(err, down) || err.Error() != "inventory down: it is down" {
+		t.Errorf("down: %q, %v", kc, err)
 	}
 }

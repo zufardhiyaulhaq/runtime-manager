@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,7 +14,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
-	acchttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/http"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/satoken"
 )
 
@@ -49,22 +48,17 @@ const tokenFileRefused = "user.tokenFile is not allowed"
 func TestUnsafeKubeconfigIs422(t *testing.T) {
 	kc, file, hits := tokenFileKubeconfig(t)
 	b64 := base64.StdEncoding.EncodeToString(kc)
-	kms := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]string{"kubeconfig": b64})
-	}))
-	t.Cleanup(kms.Close)
-	p, err := acchttp.New(acchttp.Options{Name: "kms", URL: kms.URL})
-	if err != nil {
-		t.Fatal(err)
-	}
 	for name, access := range map[string]map[string]any{
-		"request":         {"kubeconfig": b64},
-		"credential ref":  {"kubeconfig_ref": "db://kubeconfigs/c1"},
-		"access provider": {"provider": "kms"},
+		"request":        {"kubeconfig": b64},
+		"credential ref": {"kubeconfig_ref": "db://kubeconfigs/c1"},
+		"inventory":      {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
-			h.access["kms"] = p
+			fromInventory := name == "inventory"
+			h.inv.kubeconfigs = map[string]string{"c1": string(kc), "c2": string(kc)}
+			h.inv.set(adapter.InventoryCluster{Name: "c1", Endpoint: adapter.Endpoint{Server: "https://10.0.0.10:6443"}})
+			h.inv.set(adapter.InventoryCluster{Name: "c2", Endpoint: adapter.Endpoint{Server: "https://10.0.0.12:6443"}})
 			h.seedArgoCD("a1")
 			if err := h.creds.Put(t.Context(), "db://kubeconfigs/c1", []byte("kubeconfig of the fake")); err != nil {
 				t.Fatal(err)
@@ -82,6 +76,9 @@ func TestUnsafeKubeconfigIs422(t *testing.T) {
 				}
 			}
 			body := onboardBody("c1", "a1")
+			if fromInventory {
+				body = inventoryBody("c1", "a1", "inv1")
+			}
 			body["access"] = access
 
 			// A cluster that is READY from before this check.
@@ -98,7 +95,10 @@ func TestUnsafeKubeconfigIs422(t *testing.T) {
 			refused("move", h.do("PATCH", "/v1/clusters/c1/argocd-endpoint",
 				map[string]any{"argocd_endpoint": map[string]any{"server": "https://10.0.0.11:6443"}, "access": rotate["access"]}, "If-Match", etag(cur)))
 
-			body["name"], body["argocd_endpoint"] = "c2", map[string]any{"server": "https://10.0.0.12:6443"}
+			body["name"] = "c2"
+			if !fromInventory {
+				body["argocd_endpoint"] = map[string]any{"server": "https://10.0.0.12:6443"}
+			}
 			refused("onboard", h.do("POST", "/v1/clusters", body))
 
 			// An offboard does not stop on it: it keeps the login and says why.

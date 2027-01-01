@@ -81,7 +81,7 @@ func TestMigrate0007FillsRecordServers(t *testing.T) {
 		add("onboarded", state, ep, other, other)
 	}
 	// The others are from later migrations.
-	const rest = `SELECT string_agg((to_jsonb(c) - '{record_servers,unfinished,records_forgotten,attempt,auto_install_since,auto_install_errors}'::text[])::text, ' ' ORDER BY name) FROM clusters c`
+	const rest = `SELECT string_agg((to_jsonb(c) - '{record_servers,unfinished,records_forgotten,attempt,auto_install_since,auto_install_errors,env,provider,access_provider,labels}'::text[])::text, ' ' ORDER BY name) FROM clusters c`
 	var before, after string
 	if err := s.Pool().QueryRow(ctx, rest).Scan(&before); err != nil {
 		t.Fatal(err)

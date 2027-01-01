@@ -578,7 +578,7 @@ func TestAdoptServerThatAMoveTakes409(t *testing.T) {
 	if got := h.unmanaged("a2")["c9@"+newServer]; got["adoptable"] != false || got["reason"] != want {
 		t.Errorf("list: %v, want not adoptable: %s", got, want)
 	}
-	wantError(t, h.adopt("c9", map[string]any{"argocd_instance": "a2", "env": "prod"}), 409, want)
+	wantError(t, h.adopt("c9", map[string]any{"argocd_instance": "a2"}), 409, want)
 	h.nothingStored("c9")
 }
 
@@ -589,7 +589,7 @@ func TestAdoptServerOfARunningOnboard409(t *testing.T) {
 	var during resp
 	*h.beforeLogin = func() {
 		h.argo.PutCluster(owned("c9", argoServer, nil))
-		during = h.adopt("c9", map[string]any{"argocd_instance": "a2", "env": "prod"})
+		during = h.adopt("c9", map[string]any{"argocd_instance": "a2"})
 	}
 	if r := h.do("POST", "/v1/clusters", onboardOn("c1", "a1", argoServer)); r.Code != http.StatusConflict {
 		t.Fatalf("onboard: %d %s", r.Code, r.Body) // the record of c9 is in the way

@@ -77,7 +77,7 @@ func check(c adapter.InventoryCluster) error {
 // checkListed is check for the entry c of cluster cl in a re-read. The URLs of
 // an endpoint that cl does not use are checked too, because the note about them
 // shows the server. The one that cl uses is not: an older build may have stored
-// it, and the env and labels of cl must still follow the inventory.
+// it, and the labels of cl must still follow the inventory.
 func checkListed(cl store.Cluster, c adapter.InventoryCluster) error {
 	if err := check(c); err != nil || SameEndpoint(cl.Endpoint, c.Endpoint) {
 		return err
@@ -113,6 +113,31 @@ func (s *Service) Lookup(ctx context.Context, inv, name string) (adapter.Invento
 	return c, nil
 }
 
+// Kubeconfig reads the admin kubeconfig that inventory inv has for cluster name. It
+// is nil, nil when the inventory has none, and when no inventory has that name: the
+// server config may have lost it. An error names the inventory.
+func (s *Service) Kubeconfig(ctx context.Context, inv, name string) ([]byte, error) {
+	i, err := s.inventory(inv)
+	if errors.Is(err, ErrUnknown) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	src, ok := i.(adapter.KubeconfigSource)
+	if !ok {
+		return nil, nil
+	}
+	kc, err := src.Kubeconfig(ctx, name)
+	switch {
+	case errors.Is(err, adapter.ErrNotFound):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("inventory %s: %w", inv, err)
+	}
+	return kc, nil
+}
+
 // CheckNames refuses a list with a cluster without a name or with one name
 // twice: the core cannot tell which entry is the right one.
 func CheckNames(list []adapter.InventoryCluster) error {
@@ -132,7 +157,7 @@ func CheckNames(list []adapter.InventoryCluster) error {
 // Resync lists inventory name and applies the list to the READY and
 // ONBOARDING clusters it owns (D4):
 //
-//   - changed env, provider or labels are written in one transaction with an
+//   - changed labels are written in one transaction with an
 //     audit row (actor inventory:<name>); rv goes up, so the workers render
 //     again;
 //   - another endpoint is not applied: it sets inventory_note;
@@ -237,7 +262,7 @@ func (s *Service) apply(ctx context.Context, inv string, c adapter.InventoryClus
 		if err := tx.SetInventoryFlags(c.Name, false, note); err != nil {
 			return err
 		}
-		changed, err := tx.SetClusterInventoryData(c.Name, c.Env, c.Provider, c.Labels)
+		changed, err := tx.SetClusterInventoryData(c.Name, c.Labels)
 		if err != nil || !changed {
 			return err
 		}

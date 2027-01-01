@@ -3,6 +3,7 @@ package store_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
@@ -163,12 +164,12 @@ func TestEventTriggers(t *testing.T) {
 		s := storetest.New(t)
 		storetest.Exec(t, s, `INSERT INTO argocd_instances (name, url) VALUES ('a1', 'https://argocd.example.com')`)
 		mustTx(t, s, func(tx *store.Tx) error {
-			_, err := tx.UpsertCluster(store.Cluster{Name: "c1", Env: "prod", ArgoCDInstance: "a1", AuthStrategy: "serviceaccount-token", State: store.ClusterOnboarding})
+			_, err := tx.UpsertCluster(store.Cluster{Name: "c1", Labels: map[string]string{"env": "prod"}, ArgoCDInstance: "a1", AuthStrategy: "serviceaccount-token", State: store.ClusterOnboarding})
 			return err
 		})
 		mustTx(t, s, func(tx *store.Tx) error { _, err := tx.SetClusterState("c1", store.ClusterReady); return err })
-		data := oneEvent(t, s, "cluster.onboarded", "cluster", "c1", "name", "env", "state", "origin", "path")
-		if data["env"] != "prod" || data["state"] != "READY" || data["path"] != "/v1/clusters/c1" {
+		data := oneEvent(t, s, "cluster.onboarded", "cluster", "c1", "name", "labels", "state", "origin", "path")
+		if fmt.Sprint(data["labels"]) != "map[env:prod]" || data["state"] != "READY" || data["path"] != "/v1/clusters/c1" {
 			t.Errorf("data = %v", data)
 		}
 	})
@@ -178,7 +179,7 @@ func TestEventTriggers(t *testing.T) {
 		seedLifecycleCluster(t, s, "c1")
 		mustTx(t, s, func(tx *store.Tx) error { _, err := tx.SetClusterState("c1", store.ClusterOffboarding); return err })
 		mustTx(t, s, func(tx *store.Tx) error { _, err := tx.SetClusterState("c1", store.ClusterOffboarded); return err })
-		oneEvent(t, s, "cluster.offboarded", "cluster", "c1", "name", "env", "state", "origin", "path")
+		oneEvent(t, s, "cluster.offboarded", "cluster", "c1", "name", "labels", "state", "origin", "path")
 		if n := len(eventsOf(t, s, "cluster.onboarded")); n != 0 {
 			t.Errorf("onboarded events = %d", n)
 		}
@@ -542,7 +543,7 @@ func TestClusterInventoryColumns(t *testing.T) {
 		t.Helper()
 		var c store.Cluster
 		mustTx(t, s, func(tx *store.Tx) (err error) {
-			c, err = tx.UpsertCluster(store.Cluster{Name: "c1", Env: "dev", ArgoCDInstance: "a1", AuthStrategy: "serviceaccount-token",
+			c, err = tx.UpsertCluster(store.Cluster{Name: "c1", Labels: map[string]string{"env": "dev"}, ArgoCDInstance: "a1", AuthStrategy: "serviceaccount-token",
 				InventorySource: inv, Endpoint: adapter.Endpoint{Server: "https://c1.example.com"}})
 			return err
 		})
@@ -570,32 +571,32 @@ func TestClusterInventoryColumns(t *testing.T) {
 		t.Errorf("cluster JSON = %s", b)
 	}
 
-	set := func(env string, labels map[string]string) bool {
+	set := func(labels map[string]string) bool {
 		t.Helper()
 		var changed bool
 		mustTx(t, s, func(tx *store.Tx) (err error) {
-			changed, err = tx.SetClusterInventoryData("c1", env, "kind", labels)
+			changed, err = tx.SetClusterInventoryData("c1", labels)
 			return err
 		})
 		return changed
 	}
-	if !set("dev", map[string]string{"tier": "1"}) {
+	if !set(map[string]string{"tier": "1"}) {
 		t.Error("first write not changed")
 	}
 	c1, _ := s.GetCluster(ctx, "c1")
-	if c1.RV != c.RV+1 || c1.Provider != "kind" || c1.Labels["tier"] != "1" {
+	if c1.RV != c.RV+1 || c1.Labels["tier"] != "1" {
 		t.Errorf("after change: rv %d (was %d), %+v", c1.RV, c.RV, c1)
 	}
-	if set("dev", map[string]string{"tier": "1"}) {
+	if set(map[string]string{"tier": "1"}) {
 		t.Error("same data reported changed")
 	}
 	if c2, _ := s.GetCluster(ctx, "c1"); c2.RV != c1.RV {
 		t.Errorf("rv bumped without a change: %d -> %d", c1.RV, c2.RV)
 	}
-	if !set("prod", map[string]string{"tier": "1"}) {
-		t.Error("env change not reported")
+	if !set(map[string]string{"tier": "2"}) {
+		t.Error("a changed label is not reported")
 	}
-	err := s.InTx(ctx, func(tx *store.Tx) error { _, err := tx.SetClusterInventoryData("nope", "dev", "", nil); return err })
+	err := s.InTx(ctx, func(tx *store.Tx) error { _, err := tx.SetClusterInventoryData("nope", nil); return err })
 	if !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("unknown cluster err = %v", err)
 	}

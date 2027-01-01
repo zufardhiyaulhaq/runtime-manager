@@ -78,6 +78,13 @@ func TestContractExamples(t *testing.T) {
 		sameCluster(t, got, want)
 	}
 
+	for _, body := range contracttest.Examples(t, "inventory", "GET", "/clusters/{name}/kubeconfig") {
+		kc, err := inventory(t, &contracttest.Server{Status: 200, Body: body}, "").Kubeconfig(t.Context(), "c1")
+		if err != nil || len(kc) == 0 {
+			t.Errorf("Kubeconfig of the example: %d bytes, %v", len(kc), err)
+		}
+	}
+
 	if ex, err := adaptercontract.Examples("inventory", "GET", "/clusters/{name}", 404); err != nil || len(ex) != 0 {
 		t.Errorf("the contract must have a 404 with no body: %d examples, %v", len(ex), err)
 	}
@@ -89,7 +96,7 @@ func TestContractExamples(t *testing.T) {
 // The contract and the adapter agree on null: an optional field can be null,
 // and it is the same as a field that is not there.
 func TestContractNullFields(t *testing.T) {
-	const cluster = `{"name":"c1","env":null,"provider":null,"labels":null,"endpoint":{"server":"https://10.0.0.10:6443","ca_data":null,"server_name":null,"proxy_url":null}}`
+	const cluster = `{"name":"c1","labels":null,"has_kubeconfig":null,"endpoint":{"server":"https://10.0.0.10:6443","ca_data":null,"server_name":null,"proxy_url":null}}`
 	const nullLabel = `{"name":"c1","labels":{"team":null},"endpoint":{"server":"https://10.0.0.10:6443"}}`
 	header := http.Header{"Content-Type": {"application/json"}}
 	for _, body := range []string{cluster, nullLabel} {
@@ -103,7 +110,7 @@ func TestContractNullFields(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Env != "" || got.Provider != "" || got.Labels["team"] != "" || got.Endpoint != (adapter.Endpoint{Server: "https://10.0.0.10:6443"}) {
+		if got.HasKubeconfig || got.Labels["team"] != "" || got.Endpoint != (adapter.Endpoint{Server: "https://10.0.0.10:6443"}) {
 			t.Errorf("a null field is not empty: %+v", got)
 		}
 		if l, err := inventory(t, &contracttest.Server{Status: 200, Body: []byte(list)}, "").List(t.Context()); err != nil || len(l) != 1 {

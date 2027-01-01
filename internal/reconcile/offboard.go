@@ -478,7 +478,7 @@ func named(ctx context.Context, c *argocd.Client, name string) ([]api.Cluster, e
 }
 
 // cleanup removes what the auth strategy made on the cluster, when the
-// strategy can and the access provider still gives a kubeconfig. While another
+// strategy can and a stored ref or the inventory gives a kubeconfig. While another
 // live cluster uses the same API server, the strategy keeps what that cluster
 // may use (adapter.LoginInput.Shared). It returns
 // why the objects were kept, or "" when there was nothing to keep. It never
@@ -493,7 +493,7 @@ func (m *Manager) cleanup(ctx context.Context, cl store.Cluster) string {
 		return err.Error()
 	}
 	if len(kc) == 0 {
-		return fmt.Sprintf("access provider %q gives no kubeconfig", cl.AccessProvider)
+		return "no admin kubeconfig: " + clusterlogin.NoKubeconfig(cl)
 	}
 	in := adapter.LoginInput{Cluster: cl.Info(), Kubeconfig: kc, Credentials: m.d.Login.Creds, Shared: m.d.Store.SharedServer(ctx, cl)}
 	if err := cleaner.Cleanup(ctx, in); err != nil {

@@ -13,7 +13,7 @@ func upsertOrigin(t *testing.T, s *store.Store, name, origin, state string) stor
 	storetest.Exec(t, s, `INSERT INTO argocd_instances (name, url) VALUES ('a1', 'https://argocd.example.com') ON CONFLICT DO NOTHING`)
 	var c store.Cluster
 	mustTx(t, s, func(tx *store.Tx) (err error) {
-		c, err = tx.UpsertCluster(store.Cluster{Name: name, Env: "dev", ArgoCDInstance: "a1", AuthStrategy: "serviceaccount-token", Origin: origin, State: state})
+		c, err = tx.UpsertCluster(store.Cluster{Name: name, Labels: map[string]string{"env": "dev"}, ArgoCDInstance: "a1", AuthStrategy: "serviceaccount-token", Origin: origin, State: state})
 		return err
 	})
 	return c
@@ -83,7 +83,7 @@ func TestClusterEventsByOrigin(t *testing.T) {
 			mustTx(t, s, func(tx *store.Tx) error { _, err := tx.SetClusterState(c.name, st); return err })
 		}
 		for _, typ := range []string{c.up, c.down} {
-			data := oneEvent(t, s, typ, "cluster", c.name, "name", "env", "state", "path", "origin")
+			data := oneEvent(t, s, typ, "cluster", c.name, "name", "labels", "state", "path", "origin")
 			if data["origin"] != c.origin {
 				t.Errorf("%s origin = %v, want %s", typ, data["origin"], c.origin)
 			}

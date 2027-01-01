@@ -1,5 +1,5 @@
 // Package kubeconfig reads kubeconfigs that came from outside: from a request,
-// a credential ref or an access provider. A kubeconfig can name files to read
+// a credential ref or an inventory. A kubeconfig can name files to read
 // and commands to run. In the runtime-manager process these would be its own
 // files, such as the token of its pod, so only inline data is accepted. Every
 // auth strategy that gets a kubeconfig reads it with Clientset or RESTConfig.

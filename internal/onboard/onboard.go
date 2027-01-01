@@ -42,11 +42,9 @@ func fail(status int, format string, a ...any) error {
 // Request is POST /v1/clusters.
 type Request struct {
 	Name string `json:"name"`
-	// Inventory names the inventory that gives env, provider, labels and
+	// Inventory names the inventory that gives labels and
 	// argocd_endpoint (D3). Empty or Builtin: the request gives them.
 	Inventory      string            `json:"inventory"`
-	Env            string            `json:"env"`
-	Provider       string            `json:"provider"`
 	Labels         map[string]string `json:"labels"`
 	ArgoCDInstance string            `json:"argocd_instance"`
 	ArgoCDEndpoint adapter.Endpoint  `json:"argocd_endpoint"`
@@ -58,7 +56,6 @@ type Request struct {
 		Material json.RawMessage `json:"material"`
 	} `json:"auth"`
 	Access struct {
-		Provider      string `json:"provider"`
 		Kubeconfig    string `json:"kubeconfig"`
 		KubeconfigRef string `json:"kubeconfig_ref"`
 	} `json:"access"`
@@ -83,8 +80,8 @@ type Service struct {
 	Log *slog.Logger
 }
 
-// Builtin is the inventory of a cluster whose request gave its env,
-// provider, labels and endpoint.
+// Builtin is the inventory of a cluster whose request gave its labels
+// and endpoint.
 const Builtin = "builtin"
 
 // DetachTimeout bounds the work onboarding does after step 0, and the
@@ -105,10 +102,10 @@ func (req Request) row() (store.Cluster, error) {
 		auth = json.RawMessage(`{}`)
 	}
 	return store.Cluster{
-		Name: req.Name, Env: req.Env, Provider: req.Provider, Labels: req.Labels,
+		Name: req.Name, Labels: req.Labels,
 		ArgoCDInstance: req.ArgoCDInstance, Endpoint: req.ArgoCDEndpoint,
 		AuthStrategy: req.Auth.Strategy, AuthConfig: auth,
-		AccessProvider: req.Access.Provider, AccessConfig: ac, InventorySource: req.Inventory, State: store.ClusterOnboarding,
+		AccessConfig: ac, InventorySource: req.Inventory, State: store.ClusterOnboarding,
 	}, nil
 }
 
@@ -119,12 +116,6 @@ func checkInventoryFields(req Request) error {
 		return nil
 	}
 	var given []string
-	if req.Env != "" {
-		given = append(given, "env")
-	}
-	if req.Provider != "" {
-		given = append(given, "provider")
-	}
 	if req.Labels != nil {
 		given = append(given, "labels")
 	}
@@ -137,8 +128,8 @@ func checkInventoryFields(req Request) error {
 	return nil
 }
 
-// fromInventory fills env, provider, labels and argocd_endpoint from the
-// inventory the request names. It runs before step 0, so a failed lookup
+// fromInventory fills labels and argocd_endpoint from the inventory
+// the request names. It runs before step 0, so a failed lookup
 // leaves no row.
 func (s *Service) fromInventory(ctx context.Context, req *Request) error {
 	if req.Inventory == Builtin {
@@ -157,18 +148,17 @@ func (s *Service) fromInventory(ctx context.Context, req *Request) error {
 		// The error names the inventory and never holds an answer body.
 		return fail(http.StatusBadGateway, "%v", err)
 	}
-	req.Env, req.Provider, req.Labels = c.Env, c.Provider, c.Labels
+	req.Labels = c.Labels
 	req.ArgoCDEndpoint = adapter.Endpoint{Server: c.Endpoint.Server, CAData: c.Endpoint.CAData,
 		ServerName: c.Endpoint.ServerName, ProxyURL: c.Endpoint.ProxyURL}
 	return nil
 }
 
-// withInventoryData is cur with the fields an inventory owns taken from
-// want, when want comes from an inventory: those fields are the inventory's
-// to change.
+// withInventoryData is cur with the labels of want, when want comes from an
+// inventory: they are the inventory's to change.
 func withInventoryData(cur, want store.Cluster) store.Cluster {
 	if want.InventorySource != Builtin {
-		cur.Env, cur.Provider, cur.Labels = want.Env, want.Provider, want.Labels
+		cur.Labels = want.Labels
 	}
 	return cur
 }
@@ -183,7 +173,7 @@ func sameSpec(a, b store.Cluster) bool {
 		if l == nil {
 			l = map[string]string{}
 		}
-		return []any{c.Env, c.Provider, l, c.ArgoCDInstance, c.Endpoint, c.AuthStrategy, auth, c.AccessProvider, access}
+		return []any{l, c.ArgoCDInstance, c.Endpoint, c.AuthStrategy, auth, access}
 	}
 	return reflect.DeepEqual(norm(a), norm(b))
 }
@@ -193,21 +183,14 @@ func sameSpec(a, b store.Cluster) bool {
 // commit, because Put takes a share lock on the cluster row, and while the call still
 // has the cluster lock. onboard returns the row that onReady returns.
 func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request, onReady func(store.Cluster) store.Cluster) (store.Cluster, bool, error) {
-	if req.Access.Provider == "" {
-		req.Access.Provider = "inline"
-	}
 	if req.Inventory == "" {
 		req.Inventory = Builtin
 	}
 	if err := checkInventoryFields(req); err != nil {
 		return store.Cluster{}, false, err
 	}
-	strategy, ok := s.Login.Strategies[req.Auth.Strategy]
-	if !ok {
+	if _, ok := s.Login.Strategies[req.Auth.Strategy]; !ok {
 		return store.Cluster{}, false, fail(http.StatusUnprocessableEntity, "auth strategy %q is not available", req.Auth.Strategy)
-	}
-	if _, ok := s.Login.Access[req.Access.Provider]; strategy.NeedsBootstrap() && !ok {
-		return store.Cluster{}, false, fail(http.StatusUnprocessableEntity, "access provider %q is not available", req.Access.Provider)
 	}
 	if err := s.fromInventory(ctx, &req); err != nil {
 		return store.Cluster{}, false, err

@@ -37,9 +37,9 @@ type Options struct {
 	Token string
 	// Secret signs the test events.
 	Secret []byte
-	// Request is the body of an access call, for a cluster that the service
-	// knows.
-	Request []byte
+	// KubeconfigOf is a cluster whose kubeconfig the check of an inventory asks
+	// for. Empty: it asks for none.
+	KubeconfigOf string
 	// CreateTicket allows the check of an approval gate to open a ticket.
 	CreateTicket bool
 	// Wait is how long to wait for a decision on that ticket.
@@ -54,7 +54,6 @@ type Options struct {
 // kinds holds the checks of each kind. One returns an error only when it
 // cannot start.
 var kinds = map[string]func(context.Context, *checker) error{
-	"access":    checkAccess,
 	"approval":  checkApproval,
 	"catalog":   checkCatalog,
 	"events":    checkEvents,
@@ -89,7 +88,7 @@ const (
 	name = "adapter-check"
 	// missing is a cluster that the service does not know.
 	missing = "adapter-check-missing"
-	// maxBody is how much of an answer the clients of inventory and access read.
+	// maxBody is how much of an answer the client of inventory reads.
 	maxBody = 8 << 20
 	// maxReasons is how many reasons one FAIL line gives.
 	maxReasons = 10
@@ -332,8 +331,8 @@ func (c *checker) hideCutToken(s string) string {
 	})
 }
 
-// answer gives what is wrong with the last answer of an inventory or an access
-// provider. err is the error of the client. The path is one of the contract.
+// answer gives what is wrong with the last answer of an inventory.
+// err is the error of the client. The path is one of the contract.
 func (c *checker) answer(err error, method, path string) []string {
 	if c.status/100 == 2 {
 		if lines, isJSON := c.schema(method, path); len(lines) > 0 {
@@ -356,7 +355,7 @@ func (c *checker) answer(err error, method, path string) []string {
 
 // schema checks the last answer against the contract. Like all the clients, it
 // reads any 2xx as 200 and does not look at the Content-Type. It reads only the
-// first JSON value, as the clients of inventory and access do. The gate and the
+// first JSON value, as the client of inventory does. The gate and the
 // catalog client refuse text after it, so their error must count too.
 func (c *checker) schema(method, path string) (lines []string, isJSON bool) {
 	var v json.RawMessage
@@ -386,9 +385,9 @@ func clean(err error) []string {
 	return strings.Split(adaptercontract.Clean(err), "\n")
 }
 
-// notFound checks the answer for a cluster that does not exist. unknown is
-// the error of the client for a 404.
-func (c *checker) notFound(err, unknown error) {
+// notFound writes the check line of an answer for a cluster that does not exist.
+// unknown is the error of the client for a 404.
+func (c *checker) notFound(line string, err, unknown error) {
 	var reasons []string
 	switch {
 	case errors.Is(err, unknown):
@@ -397,5 +396,5 @@ func (c *checker) notFound(err, unknown error) {
 	default:
 		reasons = []string{c.text(err)}
 	}
-	c.result("not-found", reasons)
+	c.result(line, reasons)
 }

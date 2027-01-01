@@ -18,7 +18,6 @@ import (
 
 	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	accesshttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/http"
 	approvalhttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/approval/http"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/oidc"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/events/webhook"
@@ -383,14 +382,6 @@ func TestOutboundTraceparent(t *testing.T) {
 	// Each adapter calls a path that starts with its own name.
 	from := func(name string) string { return srv.URL + "/" + name }
 	calls := map[string]func(ctx context.Context) error{
-		"access": func(ctx context.Context) error {
-			p, err := accesshttp.New(accesshttp.Options{Name: "a", URL: from("access")})
-			if err != nil {
-				return err
-			}
-			_, err = p.AdminKubeconfig(ctx, adapter.ClusterInfo{Name: "c1"})
-			return err
-		},
 		"approval": func(ctx context.Context) error {
 			_, err := approvalhttp.New(approvalhttp.Options{Name: "g", URL: from("approval")}).Request(ctx, adapter.ApprovalRequest{OperationID: "op1"})
 			return err

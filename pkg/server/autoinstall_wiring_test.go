@@ -20,8 +20,8 @@ func TestServerWiresAutoInstalls(t *testing.T) {
 		`INSERT INTO argocd_instances (name, url) VALUES ('a1', 'https://argocd.example.com')`,
 		`INSERT INTO addons (name, target_namespace, install_selector) VALUES ('web', 'web', 'env=prod')`,
 		`INSERT INTO addon_versions (addon, version, status, artifact) VALUES ('web', '1.0.0', 'default', '{"repo_url": "https://charts.example.com", "chart": "web", "target_revision": "1.0.0"}')`,
-		`INSERT INTO clusters (name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, state, auto_install_since)
-			VALUES ('c1', '', '', '{"env": "prod"}', 'a1', '{"server": "https://10.0.0.1:6443"}', 'exec', 'READY', now() - interval '1 hour')`,
+		`INSERT INTO clusters (name, labels, argocd_instance, argocd_endpoint, auth_strategy, state, auto_install_since)
+			VALUES ('c1', '{"env": "prod"}', 'a1', '{"server": "https://10.0.0.1:6443"}', 'exec', 'READY', now() - interval '1 hour')`,
 	} {
 		storetest.Exec(t, st, sql)
 	}

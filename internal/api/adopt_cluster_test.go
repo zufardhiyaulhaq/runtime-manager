@@ -126,7 +126,7 @@ func TestAdoptCluster(t *testing.T) {
 	}
 	m := r.json(t)
 	if m["origin"] != "adopted" || m["state"] != "READY" || m["auth_strategy"] != "external" || m["inventory"] != "builtin" ||
-		m["env"] != "prod" || m["provider"] != "bare-metal" || m["k8s_version"] != "1.30" {
+		!reflect.DeepEqual(labelsOf(m), map[string]string{"env": "prod", "provider": "bare-metal"}) || m["k8s_version"] != "1.30" {
 		t.Errorf("cluster = %v", m)
 	}
 	if s := m["argocd_endpoint"].(map[string]any)["server"]; s != ownerServer {
@@ -167,23 +167,22 @@ func TestAdoptClusterLabelsFromRecord(t *testing.T) {
 	h.seedArgoCD("a1")
 	h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod", "region": "a"}))
 	h.argo.PutCluster(owned("c2", "https://10.0.0.12:6443", map[string]string{"region": "a"}))
-	h.argo.PutCluster(owned("c3", "https://10.0.0.13:6443", map[string]string{"env": "prod", "provider": "x"}))
 
 	r := h.adopt("c1", map[string]any{"argocd_instance": "a1", "labels": map[string]string{"region": "b", "tier": "x"}})
 	if r.Code != 201 {
 		t.Fatalf("adopt: %d %s", r.Code, r.Body)
 	}
 	m := r.json(t)
-	if want := map[string]string{"env": "prod", "region": "b", "tier": "x"}; m["env"] != "prod" || m["provider"] != "" || !reflect.DeepEqual(labelsOf(m), want) {
-		t.Errorf("cluster = %v, want env prod, no provider and labels %v", m, want)
+	if want := map[string]string{"env": "prod", "region": "b", "tier": "x"}; !reflect.DeepEqual(labelsOf(m), want) {
+		t.Errorf("cluster = %v, want labels %v", m, want)
 	}
 
-	wantError(t, h.adopt("c2", map[string]any{"argocd_instance": "a1"}), 422, "env")
+	// No label is required, and env is not a field any more.
+	wantError(t, h.adopt("c2", map[string]any{"argocd_instance": "a1", "env": "prod"}), 400, "env")
 	h.nothingStored("c2")
-
-	r = h.adopt("c3", map[string]any{"argocd_instance": "a1", "env": "stg", "provider": "y"})
-	if m := r.json(t); r.Code != 201 || m["env"] != "stg" || m["provider"] != "y" {
-		t.Errorf("the request's env and provider must win: %d %v", r.Code, m)
+	r = h.adopt("c2", map[string]any{"argocd_instance": "a1"})
+	if r.Code != 201 || !reflect.DeepEqual(labelsOf(r.json(t)), map[string]string{"region": "a"}) {
+		t.Errorf("adopt with no env label: %d %s", r.Code, r.Body)
 	}
 }
 
@@ -221,7 +220,7 @@ func TestAdoptClusterDryRun(t *testing.T) {
 	if record["name"] != "c1" || record["server"] != ownerServer || record["adoptable"] != true {
 		t.Errorf("record = %v", record)
 	}
-	if m["env"] != "prod" || m["provider"] != "" || !reflect.DeepEqual(labelsOf(m), map[string]string{"env": "prod", "region": "b"}) ||
+	if !reflect.DeepEqual(labelsOf(m), map[string]string{"env": "prod", "region": "b"}) ||
 		m["project"] != "addons-c1" || m["project_exists"] != false || len(m["apps_in_project"].([]any)) != 0 {
 		t.Errorf("plan = %v", m)
 	}
@@ -281,7 +280,7 @@ func TestAdoptClusterIdempotent(t *testing.T) {
 	h.seedArgoCD("a1")
 	h.seedArgoCD("a2")
 	h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod", "region": "a"}))
-	first := h.adopt("c1", map[string]any{"argocd_instance": "a1", "provider": "p", "labels": map[string]string{"tier": "x"}})
+	first := h.adopt("c1", map[string]any{"argocd_instance": "a1", "labels": map[string]string{"tier": "x"}})
 	if first.Code != 201 {
 		t.Fatalf("adopt: %d %s", first.Code, first.Body)
 	}
@@ -292,8 +291,8 @@ func TestAdoptClusterIdempotent(t *testing.T) {
 	audits := h.count(`SELECT count(*) FROM audit_log`)
 	for _, body := range []map[string]any{
 		{"argocd_instance": "a1"},
-		{"argocd_instance": "a1", "provider": "p", "labels": map[string]string{"tier": "x"}},
-		{"argocd_instance": "a1", "env": "prod", "labels": map[string]string{"region": "a"}},
+		{"argocd_instance": "a1", "labels": map[string]string{"tier": "x"}},
+		{"argocd_instance": "a1", "labels": map[string]string{"env": "prod", "region": "a"}},
 	} {
 		r := h.adopt("c1", body)
 		if r.Code != 200 || r.Body.String() != first.Body.String() || etag(r) != etag(first) {
@@ -302,8 +301,7 @@ func TestAdoptClusterIdempotent(t *testing.T) {
 	}
 	for _, body := range []map[string]any{
 		{"argocd_instance": "a2"},
-		{"argocd_instance": "a1", "env": "stg"},
-		{"argocd_instance": "a1", "provider": "q"},
+		{"argocd_instance": "a1", "labels": map[string]string{"env": "stg"}},
 		{"argocd_instance": "a1", "labels": map[string]string{"tier": "y"}},
 		{"argocd_instance": "a1", "labels": map[string]string{"new": ""}},
 	} {
@@ -325,7 +323,7 @@ func TestAdoptClusterIdempotent(t *testing.T) {
 func TestAdoptClusterNotFound(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
-	wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1", "env": "prod"}), 404, "c1")
+	wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1"}), 404, "c1")
 	h.nothingStored("c1")
 }
 
@@ -334,9 +332,9 @@ func TestAdoptClusterBadRequest(t *testing.T) {
 	h.seedArgoCD("a1")
 	h.argo.PutCluster(owned("Bad_Name", ownerServer, nil))
 	h.argo.PutCluster(owned("c1", "https://10.0.0.12:6443", nil))
-	wantError(t, h.adopt("Bad_Name", map[string]any{"argocd_instance": "a1", "env": "prod"}), 422, "DNS label")
-	wantError(t, h.adopt("c1", map[string]any{"env": "prod"}), 422, "argocd_instance")
-	wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "nope", "env": "prod"}), 422, "nope")
+	wantError(t, h.adopt("Bad_Name", map[string]any{"argocd_instance": "a1"}), 422, "DNS label")
+	wantError(t, h.adopt("c1", map[string]any{}), 422, "argocd_instance")
+	wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "nope"}), 422, "nope")
 	wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1", "server": "https://10.0.0.1"}), 400, "server")
 	h.nothingStored("c1")
 }
@@ -346,7 +344,7 @@ func TestAdoptClusterDuplicateName(t *testing.T) {
 	h.seedArgoCD("a1")
 	h.argo.PutCluster(owned("c1", ownerServer, nil))
 	h.argo.PutCluster(owned("c1", "https://10.0.0.12:6443", nil))
-	wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1", "env": "prod"}), 409, "2 records named c1")
+	wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1"}), 409, "2 records named c1")
 	h.nothingStored("c1")
 }
 
@@ -355,7 +353,7 @@ func TestAdoptClusterServerTaken(t *testing.T) {
 	h.seedArgoCD("a1")
 	h.putRow("other", "a1", ownerServer, store.ClusterReady)
 	h.argo.PutCluster(owned("c1", ownerServer, nil))
-	wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1", "env": "prod"}), 409, "other", ownerServer)
+	wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1"}), 409, "other", ownerServer)
 	h.nothingStored("c1")
 }
 

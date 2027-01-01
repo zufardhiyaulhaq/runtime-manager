@@ -29,8 +29,16 @@ import (
 // Deps are the adapters a login needs.
 type Deps struct {
 	Strategies map[string]adapter.ClusterAuthStrategy
-	Access     map[string]adapter.ClusterAccessProvider
 	Creds      adapter.CredentialStore
+	// Inventory gives the kubeconfigs that the inventories have. Nil means
+	// that there is no inventory.
+	Inventory InventoryKubeconfigs
+}
+
+// InventoryKubeconfigs gives the admin kubeconfig that an inventory has for one of
+// its clusters. It is nil, nil when the inventory has none.
+type InventoryKubeconfigs interface {
+	Kubeconfig(ctx context.Context, inventory, cluster string) ([]byte, error)
 }
 
 // Input is what a request may carry. It is never stored.
@@ -106,11 +114,20 @@ func (d Deps) ValidateConfig(strategy string, config json.RawMessage) error {
 	return nil
 }
 
-func accessName(cl store.Cluster) string {
-	if cl.AccessProvider == "" {
-		return "inline"
+// builtin is the inventory of a cluster whose request gave its data.
+const builtin = "builtin"
+
+// fromInventory reports whether an inventory has the data of cl.
+func fromInventory(cl store.Cluster) bool {
+	return cl.InventorySource != "" && cl.InventorySource != builtin
+}
+
+// NoKubeconfig says why Deps.Kubeconfig gave nothing for cl.
+func NoKubeconfig(cl store.Cluster) string {
+	if fromInventory(cl) {
+		return fmt.Sprintf("inventory %s has none for the cluster", cl.InventorySource)
 	}
-	return cl.AccessProvider
+	return "nothing gives one for the cluster"
 }
 
 // ErrNotRotator means the cluster's strategy cannot rotate its token. Callers
@@ -138,18 +155,14 @@ func (d Deps) prepare(ctx context.Context, cl store.Cluster, ep adapter.Endpoint
 	}
 	info := cl.Info()
 	info.Endpoint = ep
-	info.BootstrapKubeconfig = in.Kubeconfig
 	li := adapter.LoginInput{Cluster: info, Credentials: d.Creds, Material: in.Material, CA: ca}
 	if strategy.NeedsBootstrap() {
-		if _, ok := d.Access[accessName(cl)]; !ok {
-			return prepared{}, fail(http.StatusUnprocessableEntity, "access provider %q is not available", accessName(cl))
-		}
 		kc, err := d.Kubeconfig(ctx, cl, in)
 		if err != nil {
 			return prepared{}, err
 		}
 		if len(kc) == 0 {
-			return prepared{}, fail(http.StatusUnprocessableEntity, "admin kubeconfig: access provider %q has none; send access.kubeconfig", accessName(cl))
+			return prepared{}, fail(http.StatusUnprocessableEntity, "admin kubeconfig: %s; send access.kubeconfig", NoKubeconfig(cl))
 		}
 		li.Kubeconfig = kc
 	}
@@ -260,22 +273,35 @@ func (d Deps) get(ctx context.Context, ref string) ([]byte, error) {
 	return d.Creds.Get(ctx, ref)
 }
 
-// Kubeconfig returns the cluster's admin kubeconfig: the one in the request,
-// else the one the access provider finds. It is nil, nil when the cluster's
-// access provider is not registered or gives an empty kubeconfig.
+// Kubeconfig returns the cluster's admin kubeconfig from the first source that is
+// there: the request, the stored kubeconfig_ref, the inventory of the cluster. A
+// source that is there and fails is an error, so a broken ref never hides behind
+// the inventory. It is nil, nil when no source has one (see NoKubeconfig).
 func (d Deps) Kubeconfig(ctx context.Context, cl store.Cluster, in Input) ([]byte, error) {
-	p, ok := d.Access[accessName(cl)]
-	if !ok {
+	if len(in.Kubeconfig) > 0 {
+		return in.Kubeconfig, nil
+	}
+	var access struct {
+		KubeconfigRef string `json:"kubeconfig_ref"`
+	}
+	if len(cl.AccessConfig) > 0 {
+		if err := json.Unmarshal(cl.AccessConfig, &access); err != nil {
+			return nil, fmt.Errorf("the stored access config of cluster %s: %w", cl.Name, err)
+		}
+	}
+	if access.KubeconfigRef != "" {
+		kc, err := d.get(ctx, access.KubeconfigRef)
+		if err != nil {
+			return nil, fail(http.StatusUnprocessableEntity, "admin kubeconfig: %v; send access.kubeconfig", err)
+		}
+		return kc, nil
+	}
+	if !fromInventory(cl) || d.Inventory == nil {
 		return nil, nil
 	}
-	info := cl.Info()
-	info.BootstrapKubeconfig = in.Kubeconfig
-	kc, err := p.AdminKubeconfig(ctx, info)
+	kc, err := d.Inventory.Kubeconfig(ctx, cl.InventorySource, cl.Name)
 	if err != nil {
-		return nil, fail(http.StatusUnprocessableEntity, "admin kubeconfig: %v; send access.kubeconfig", err)
-	}
-	if len(kc) == 0 {
-		return nil, nil
+		return nil, fail(http.StatusBadGateway, "admin kubeconfig: %v; send access.kubeconfig", err)
 	}
 	return kc, nil
 }

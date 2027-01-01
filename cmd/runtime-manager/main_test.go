@@ -5,8 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -54,10 +52,6 @@ func TestAdapterCheckCommand(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	file := filepath.Join(t.TempDir(), "request.json")
-	if err := os.WriteFile(file, []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	env := func(name string) (string, bool) {
 		v, ok := map[string]string{"TOKEN": "tok-1", "LONGNAMEWITHNOUNDERSCORE": "tok-2", "EMPTY_VAR": ""}[name]
 		return v, ok
@@ -71,11 +65,10 @@ func TestAdapterCheckCommand(t *testing.T) {
 	}{
 		"good":             {[]string{"inventory", "--url", srv.URL + "/good", "--token-env", "TOKEN"}, 0, "PASS list\n", ""},
 		"bad":              {[]string{"inventory", "--url", srv.URL + "/bad"}, 1, "FAIL list: /clusters: required\n", ""},
-		"request file":     {[]string{"access", "--url", srv.URL, "--request", file}, 1, "FAIL request: /cluster: required\n", ""},
-		"unknown kind":     {[]string{"dns", "--url", srv.URL}, 2, "", "unknown kind, use one of: access, approval, catalog, events, inventory"},
+		"unknown kind":     {[]string{"dns", "--url", srv.URL}, 2, "", "unknown kind, use one of: approval, catalog, events, inventory"},
 		"no kind":          {nil, 2, "", "Usage:"},
 		"flag first":       {[]string{"--url", srv.URL, "inventory"}, 2, "", "Usage:"},
-		"2 kinds":          {[]string{"inventory", "--url", srv.URL, "access"}, 2, "", "unexpected argument"},
+		"2 kinds":          {[]string{"inventory", "--url", srv.URL, "events"}, 2, "", "unexpected argument"},
 		"no url":           {[]string{"inventory"}, 2, "", "--url"},
 		"unknown flag":     {[]string{"inventory", "--urls", "x"}, 2, "", "unknown flag"},
 		"empty token env":  {[]string{"inventory", "--url", srv.URL, "--token-env", "EMPTY_VAR"}, 2, "", "--token-env: environment variable EMPTY_VAR is empty"},
@@ -89,8 +82,8 @@ func TestAdapterCheckCommand(t *testing.T) {
 		"approval":                 {[]string{"approval", "--url", srv.URL, "--create-ticket", "--wait", "1s"}, 1, "SKIP decision: needs request\n", ""},
 		"events with no secret":    {[]string{"events", "--url", srv.URL}, 2, "", "--secret-env"},
 		"events":                   {[]string{"events", "--url", srv.URL, "--secret-env", "TOKEN"}, 1, "FAIL signed: ", ""},
-		"no request":               {[]string{"access", "--url", srv.URL}, 2, "", "--request"},
-		"no such file":             {[]string{"access", "--url", srv.URL, "--request", file + "x"}, 2, "", "--request: no such file"},
+		"no kubeconfig name":       {[]string{"inventory", "--url", srv.URL, "--kubeconfig-of", ""}, 2, "", "--kubeconfig-of: the flag is given with an empty name"},
+		"a kubeconfig":             {[]string{"inventory", "--url", srv.URL + "/good", "--kubeconfig-of", "a"}, 1, "FAIL kubeconfig: ", ""},
 		// A shell gives 2 words for $TOKEN when the token has a space. No usage
 		// error repeats what the user typed.
 		"token in 2 words":     {[]string{"inventory", "--url", srv.URL, "--token-env", "Bearer", "SECRET"}, 2, "", "unexpected argument"},
@@ -100,7 +93,6 @@ func TestAdapterCheckCommand(t *testing.T) {
 		"token as a bad flag=": {[]string{"inventory", "-=SECRET"}, 2, "", "unknown flag"},
 		"token as --wait":      {[]string{"approval", "--wait", "SECRET"}, 2, "", "--wait: not a duration"},
 		"token as a bool":      {[]string{"approval", "--create-ticket=SECRET"}, 2, "", "--create-ticket takes no value"},
-		"token as a file":      {[]string{"access", "--url", srv.URL, "--request", "/SECRET/x"}, 2, "", "--request: no such file"},
 		"no value":             {[]string{"inventory", "--url"}, 2, "", "flag needs an argument: -url"},
 		// An unset variable in quotes.
 		"empty token name":  {[]string{"inventory", "--url", srv.URL, "--token-env", ""}, 2, "", "--token-env: the flag is given with an empty name"},

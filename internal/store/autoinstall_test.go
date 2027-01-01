@@ -17,8 +17,8 @@ func TestMigrate0011NoInstallsOnExistingClusters(t *testing.T) {
 	migrateTo(t, s, 10)
 	storetest.Exec(t, s, `INSERT INTO argocd_instances (name, url) VALUES ('a1', 'https://argocd.example.com')`)
 	storetest.Exec(t, s, `INSERT INTO addons (name, target_namespace, install_selector) VALUES ('a', 'a', 'env=prod')`)
-	storetest.Exec(t, s, `INSERT INTO clusters (name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, state, updated_at)
-		VALUES ('c1', '', '', '{"env": "prod"}', 'a1', '{"server": "https://10.0.0.1:6443"}', 'exec', 'READY', now() - interval '1 day')`)
+	storetest.Exec(t, s, `INSERT INTO clusters (name, labels, argocd_instance, argocd_endpoint, auth_strategy, state, updated_at)
+		VALUES ('c1', '{"env": "prod"}', 'a1', '{"server": "https://10.0.0.1:6443"}', 'exec', 'READY', now() - interval '1 day')`)
 	if err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}

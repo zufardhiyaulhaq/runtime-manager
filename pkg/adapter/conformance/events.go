@@ -28,7 +28,7 @@ func EventSink(t *testing.T, newSink func(t *testing.T) (adapter.EventSink, Rece
 	e := adapter.Event{ID: "5d9f0c1e-3b0a-4c43-8f0e-2f1b6a7c9d10", Type: "cluster.onboarded",
 		Time:    time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		Subject: adapter.EventSubject{Kind: "cluster", Key: "conformance-a"},
-		Data:    json.RawMessage(`{"name":"conformance-a","env":"dev","state":"READY","path":"/v1/clusters/conformance-a"}`)}
+		Data:    json.RawMessage(`{"name":"conformance-a","labels":{"env":"dev"},"state":"READY","path":"/v1/clusters/conformance-a"}`)}
 	t.Run("name", func(t *testing.T) { s, _ := newSink(t); report(t, checkSinkName(s)) })
 	t.Run("delivers", func(t *testing.T) { s, r := newSink(t); report(t, checkSinkDelivers(s, r, e)) })
 	t.Run("failure is an error", func(t *testing.T) { s, r := newSink(t); report(t, checkSinkFailure(s, r, e)) })

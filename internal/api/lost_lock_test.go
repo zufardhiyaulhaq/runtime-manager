@@ -330,7 +330,7 @@ func TestLostLockOfRotationKeepsTokenOfNewCluster(t *testing.T) {
 			})
 			h.startReconciler(config.Reconcile{})
 			h.remove()
-			// What an offboard deletes when an access provider gives the kubeconfig.
+			// What an offboard deletes when a ref or the inventory gives the kubeconfig.
 			for _, s := range h.tokenSecrets(t) {
 				if err := h.kube.CoreV1().Secrets("kube-system").Delete(t.Context(), s, metav1.DeleteOptions{}); err != nil {
 					t.Fatal(err)

@@ -17,8 +17,8 @@ type Vars struct {
 
 // ClusterVars are the cluster fields a template may read.
 type ClusterVars struct {
-	Name, Env, Provider string
-	Labels              map[string]string
+	Name   string
+	Labels map[string]string
 }
 
 // Render renders every string value (not keys) of v. Only plain references
@@ -112,13 +112,8 @@ func lookup(path []string, vars Vars) (string, error) {
 	case len(path) == 1 && path[0] == "Namespace":
 		return vars.Namespace, nil
 	case len(path) == 2 && path[0] == "Cluster":
-		switch path[1] {
-		case "Name":
+		if path[1] == "Name" {
 			return vars.Cluster.Name, nil
-		case "Env":
-			return vars.Cluster.Env, nil
-		case "Provider":
-			return vars.Cluster.Provider, nil
 		}
 	case len(path) == 3 && path[0] == "Cluster" && path[1] == "Labels":
 		if v, ok := vars.Cluster.Labels[path[2]]; ok {

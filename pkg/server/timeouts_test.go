@@ -40,7 +40,7 @@ type slowInventory struct{ d time.Duration }
 
 func (slowInventory) Name() string { return "slow" }
 func (s slowInventory) Get(ctx context.Context, name string) (adapter.InventoryCluster, error) {
-	return adapter.InventoryCluster{Name: name, Env: "prod", Endpoint: adapter.Endpoint{Server: "https://10.0.0.10:6443"}}, waitOr(ctx, s.d)
+	return adapter.InventoryCluster{Name: name, Endpoint: adapter.Endpoint{Server: "https://10.0.0.10:6443"}}, waitOr(ctx, s.d)
 }
 func (slowInventory) List(context.Context) ([]adapter.InventoryCluster, error) {
 	return []adapter.InventoryCluster{}, nil

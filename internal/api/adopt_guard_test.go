@@ -1,11 +1,9 @@
 package api_test
 
 import (
-	"context"
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,17 +20,6 @@ const (
 	adoptedMsg  = "cluster c1 is adopted: its ArgoCD login belongs to the record's owner"
 	releasedMsg = "released; the ArgoCD cluster record and its login were left as they were"
 )
-
-// countingAccess counts the calls to an access provider.
-type countingAccess struct {
-	adapter.ClusterAccessProvider
-	n atomic.Int64
-}
-
-func (c *countingAccess) AdminKubeconfig(ctx context.Context, cl adapter.ClusterInfo) ([]byte, error) {
-	c.n.Add(1)
-	return c.ClusterAccessProvider.AdminKubeconfig(ctx, cl)
-}
 
 // adopted is a harness with the normal catalog and the READY adopted cluster
 // c1. labels are the labels of its record.
@@ -202,18 +189,16 @@ func TestReleaseAdoptedKeepsRecord(t *testing.T) {
 	for _, mode := range []string{"orphan", "uninstall"} {
 		t.Run(mode, func(t *testing.T) {
 			h := adopted(t, map[string]string{"env": "prod"})
-			access := &countingAccess{ClusterAccessProvider: h.access["inline"]}
-			h.access["inline"] = access
 			h.startReconciler(config.Reconcile{})
 			h.install("a", true)
 			// An adopted row has a strategy that can clean nothing up. With one
-			// that can, the access provider shows if a cleanup ran.
-			storetest.Exec(t, h.store, `UPDATE clusters SET auth_strategy = 'serviceaccount-token' WHERE name = 'c1'`)
+			// that can, the inventory shows if a cleanup ran.
+			storetest.Exec(t, h.store, `UPDATE clusters SET auth_strategy = 'serviceaccount-token', inventory_source = 'inv1' WHERE name = 'c1'`)
 			id := h.offboardOp(h.offboard("c1", mode))
 			h.checkReleased(id, releasedMsg)
 			h.recordKept("c1", ownerServer)
-			if n := access.n.Load(); n != 0 {
-				t.Errorf("%d access provider calls, want none: a release runs no cleanup", n)
+			if n := h.inv.asks(); n != 0 {
+				t.Errorf("the inventory was asked for %d kubeconfigs, want none: a release runs no cleanup", n)
 			}
 			if _, ok := h.argo.Projects()["addons-c1"]; ok {
 				t.Error("the project is still there")
