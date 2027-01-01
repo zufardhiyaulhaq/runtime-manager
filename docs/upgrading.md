@@ -159,7 +159,7 @@ No migration, so `helm rollback` to 0.1.0 is enough. The config needs no change.
 
 New:
 
-- **Log in to the UI with a static token.** With `auth.static_tokens` and no `auth.oidc`, the UI now has a login page that asks for a token. Before, it said that browser login is not configured. See [Login](setup/login.md#log-in-with-a-token).
+- **Log in to the UI with a static token.** With `auth.static_tokens` and no `auth.oidc`, the UI now has a login page that asks for a token. Before, it said that browser login is not configured. See [Login](setup/login.md).
 
 Check this:
 
