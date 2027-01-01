@@ -270,7 +270,6 @@ function SecretField({
               type="button"
               variant="outline"
               size="sm"
-              aria-label="Copy the secret"
               onClick={() =>
                 void navigator.clipboard.writeText(form.secret).then(
                   () => setCopied(form.secret),
@@ -278,7 +277,7 @@ function SecretField({
                 )
               }
             >
-              {copied === form.secret ? 'Copied' : 'Copy'}
+              {copied === form.secret ? 'Copied' : 'Copy secret'}
             </Button>
           )}
         </div>

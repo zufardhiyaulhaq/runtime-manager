@@ -153,7 +153,7 @@ describe('Add webhook', () => {
     const secret = (box('Secret') as HTMLInputElement).value
     expect(secret).toMatch(/^[0-9a-f]{64}$/)
     expect(box('Secret')).toHaveAttribute('type', 'text')
-    await user.click(button('Copy the secret'))
+    await user.click(button('Copy secret'))
     expect(await screen.findByText('Copied')).toBeVisible()
     expect(await navigator.clipboard.readText()).toBe(secret)
     await user.click(button('Make one'))
