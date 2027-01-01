@@ -198,6 +198,16 @@ func sharedBody(name, instance string) map[string]any {
 	return b
 }
 
+// changeWhenFree is change, sent again while another operation holds the cluster.
+func (h *harness) changeWhenFree(method, cluster, path string, body any) (r resp) {
+	h.t.Helper()
+	eventually(h.t, 10*time.Second, cluster+" to be free", func() bool {
+		r = h.change(method, cluster, path, body)
+		return !strings.Contains(r.Body.String(), "another operation is running")
+	})
+	return r
+}
+
 // change sends a change to a cluster with its current ETag.
 func (h *harness) change(method, cluster, path string, body any) resp {
 	h.t.Helper()
@@ -442,13 +452,14 @@ func TestExistingSharedServerKeepsWorking(t *testing.T) {
 	eventually(t, 10*time.Second, "the end of the refresh", func() bool { return slices.Contains(h.auditActions("cluster/c1"), "refresh-login") })
 	h.loginLives(h.argo, "c1")
 	h.loginLives(argo2, "dup")
-	// A move away frees nothing that dup needs, and then c1 cannot come back.
-	if r := h.change("PATCH", "c1", "/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{"server": newServer}}); r.Code != 200 {
+	// A move away frees nothing that dup needs, and then c1 cannot come back. The
+	// reconciler can hold the cluster for a moment.
+	if r := h.changeWhenFree("PATCH", "c1", "/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{"server": newServer}}); r.Code != 200 {
 		t.Fatalf("move away: %d %s", r.Code, r.Body)
 	}
 	h.loginLives(h.argo, "c1")
 	h.loginLives(argo2, "dup")
-	wantError(t, h.change("PATCH", "c1", "/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{"server": argoServer}}), 409, usedBy(argoServer, "dup", "a2"))
+	wantError(t, h.changeWhenFree("PATCH", "c1", "/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{"server": argoServer}}), 409, usedBy(argoServer, "dup", "a2"))
 }
 
 // A login change is for the strategies that do not rotate.

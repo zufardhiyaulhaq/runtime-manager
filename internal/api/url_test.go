@@ -291,7 +291,7 @@ func TestOffboardHidesPasswordOfRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.storeBadServer()
-	h.argo.FailClusterDelete(badServer)
+	h.argo.KeepFailingClusterDelete(badServer)
 	h.startReconciler(config.Reconcile{})
 	id := h.offboardOp(h.offboard("c1", ""))
 	eventually(t, 10*time.Second, "the failed delete in the message", func() bool {
