@@ -92,7 +92,7 @@ func TestContractEmptyFields(t *testing.T) {
 		in, fields string
 		ok         bool
 	}{
-		{addon, `"category":null,"type":null,"depends_on":null,"allow_freeform_values":null,"install_selector":null,"uninstall_policy":null`, true},
+		{addon, `"category":null,"type":null,"depends_on":null,"install_selector":null,"uninstall_policy":null`, true},
 		{addon, `"category":"","type":"","depends_on":[],"install_selector":"","uninstall_policy":"","versions":[],"overlays":[]`, true},
 		{version, `"default_values":null,"k8s_min":null,"k8s_max":null,"argocd":null,"requires_secrets":null,"status":null`, true},
 		{version, `"default_values":{},"values_schema":{},"k8s_min":"","k8s_max":"","argocd":{},"requires_secrets":[],"status":""`, true},
@@ -108,6 +108,7 @@ func TestContractEmptyFields(t *testing.T) {
 		{`{"name":"a",%}`, `"target_namespace":null`, false},
 		{`{"target_namespace":"x",%}`, `"name":null`, false},
 		{addon, `"source":null`, false},
+		{addon, `"allow_freeform_values":false`, false},
 		{`{"name":"a","target_namespace":"x","overlays":[{%}]}`, `"name":null`, false},
 		{overlay, `"created_at":null`, false},
 	} {

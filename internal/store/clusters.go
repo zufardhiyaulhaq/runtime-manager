@@ -78,7 +78,7 @@ type Cluster struct {
 	UpdatedAt         time.Time          `db:"updated_at" json:"updated_at"`
 }
 
-// AutoInstallError is an automatic install that failed. Viewers see Error: it must
+// AutoInstallError is an automatic install that failed. The UI shows Error: it must
 // hold no secret and no values.
 type AutoInstallError struct {
 	Addon string `json:"addon"`

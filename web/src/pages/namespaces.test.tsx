@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { server } from '../test/msw'
-import { renderWithProviders, useUser } from '../test/utils'
+import { loggedIn, renderWithProviders } from '../test/utils'
 import { NamespacesTab } from './cluster-tabs'
 
 vi.mock('../api/redirect', () => ({ redirectToLogin: vi.fn() }))
@@ -66,15 +66,12 @@ function onDelete(seen: ReturnType<typeof mock>, answer: () => Response) {
   )
 }
 
-// loginAs is a test helper, not a hook. A write reads /v1/me for its CSRF
-// token first.
-const loginAs = useUser
-
-function show(canWrite: boolean) {
-  loginAs(canWrite ? ['operator'] : ['viewer'])
+function show() {
+  // A write reads /v1/me for its CSRF token first.
+  loggedIn()
   return renderWithProviders(
     <Routes>
-      <Route path="/clusters/:c" element={<NamespacesTab cluster="c1" canWrite={canWrite} />} />
+      <Route path="/clusters/:c" element={<NamespacesTab cluster="c1" />} />
       <Route path="/operations/:id" element={<p>operation page</p>} />
     </Routes>,
     '/clusters/c1',
@@ -82,27 +79,30 @@ function show(canWrite: boolean) {
 }
 
 describe('NamespacesTab', () => {
-  it('shows a viewer the rows and no action', async () => {
+  it('shows the rows with their actions', async () => {
     mock([row('team-a', true, { team: 'a' }), row('old', false)])
-    show(false)
+    show()
     expect(await screen.findByText('team-a')).toBeInTheDocument()
     expect(screen.getByText('team=a')).toBeInTheDocument()
     expect(screen.getByText('old')).toBeInTheDocument()
-    for (const name of [/create namespace/i, /^edit/i, /stop managing/i, /manage again/i]) {
-      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
-    }
+    expect(screen.getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual([
+      null, // Create namespace
+      'Edit team-a',
+      'Stop managing team-a',
+      'Manage again old',
+    ])
   })
 
   it('says that runtime-manager never deletes a namespace', async () => {
     mock([])
-    show(false)
+    show()
     expect(await screen.findByText(/never deletes a namespace/i)).toBeInTheDocument()
   })
 
   it('creates a namespace with no If-Match and reloads the list', async () => {
     const seen = mock([])
     onPut(seen, () => HttpResponse.json({ cluster: 'c1', name: 'team-a' }, { status: 201 }))
-    show(true)
+    show()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Create namespace' }))
     const dialog = await screen.findByRole('dialog', { name: 'Create namespace' })
@@ -135,7 +135,7 @@ describe('NamespacesTab', () => {
 
   it('refuses a name that is not a DNS label before it sends', async () => {
     mock([])
-    show(true)
+    show()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Create namespace' }))
     const dialog = await screen.findByRole('dialog', { name: 'Create namespace' })
@@ -151,7 +151,7 @@ describe('NamespacesTab', () => {
         { status: 422 },
       ),
     )
-    show(true)
+    show()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Create namespace' }))
     const dialog = await screen.findByRole('dialog', { name: 'Create namespace' })
@@ -165,7 +165,7 @@ describe('NamespacesTab', () => {
   it('edits with the ETag of the row it read', async () => {
     const seen = mock([row('team-a', true, { team: 'a' })])
     onPut(seen, () => HttpResponse.json({ cluster: 'c1', name: 'team-a' }))
-    show(true)
+    show()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Edit team-a' }))
     const dialog = await screen.findByRole('dialog', { name: 'Edit team-a' })
@@ -184,7 +184,7 @@ describe('NamespacesTab', () => {
   it('says that someone else changed it on a 412, and reloads', async () => {
     const seen = mock([row('team-a', true, { team: 'a' })])
     onPut(seen, () => HttpResponse.json({ detail: 'stale' }, { status: 412 }))
-    show(true)
+    show()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Edit team-a' }))
     const dialog = await screen.findByRole('dialog', { name: 'Edit team-a' })
@@ -208,7 +208,7 @@ describe('NamespacesTab', () => {
         ? HttpResponse.json({ detail: 'stale' }, { status: 412 })
         : HttpResponse.json({ cluster: 'c1', name: 'team-a' }),
     )
-    show(true)
+    show()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Edit team-a' }))
     const dialog = await screen.findByRole('dialog', { name: 'Edit team-a' })
@@ -250,7 +250,7 @@ describe('NamespacesTab', () => {
         ? HttpResponse.json({ detail: 'stale' }, { status: 412 })
         : HttpResponse.json({ cluster: 'c1', name: 'team-a' }),
     )
-    show(true)
+    show()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Edit team-a' }))
     const dialog = await screen.findByRole('dialog', { name: 'Edit team-a' })
@@ -297,7 +297,7 @@ describe('NamespacesTab', () => {
         ? HttpResponse.json({ detail: 'stale' }, { status: 412 })
         : new HttpResponse(null, { status: 204 }),
     )
-    show(true)
+    show()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Stop managing team-a' }))
     const dialog = await screen.findByRole('dialog', { name: 'Stop managing team-a' })
@@ -329,7 +329,7 @@ describe('NamespacesTab', () => {
 
   it('ties the name hint to the name input', async () => {
     mock([])
-    show(true)
+    show()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Create namespace' }))
     const dialog = await screen.findByRole('dialog', { name: 'Create namespace' })
@@ -341,7 +341,7 @@ describe('NamespacesTab', () => {
   it('stops managing with If-Match and closes on 204', async () => {
     const seen = mock([row('team-a')])
     onDelete(seen, () => new HttpResponse(null, { status: 204 }))
-    show(true)
+    show()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Stop managing team-a' }))
     const dialog = await screen.findByRole('dialog', { name: 'Stop managing team-a' })
@@ -366,7 +366,7 @@ describe('NamespacesTab', () => {
         { status: 202 },
       ),
     )
-    show(true)
+    show()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Stop managing team-a' }))
     const dialog = await screen.findByRole('dialog', { name: 'Stop managing team-a' })
@@ -382,7 +382,7 @@ describe('NamespacesTab', () => {
   it('sorts not-managed rows last, greys them, and manages one again', async () => {
     const seen = mock([row('old', false, { team: 'o' }), row('zeta'), row('alpha')], '"9"')
     onPut(seen, () => HttpResponse.json({ cluster: 'c1', name: 'old' }))
-    show(true)
+    show()
     const user = userEvent.setup()
     const table = await screen.findByRole('table', { name: 'Namespaces' })
     const names = within(table)

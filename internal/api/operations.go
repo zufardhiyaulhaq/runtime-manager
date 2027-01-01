@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
@@ -23,8 +24,7 @@ func opID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return id, true
 }
 
-// cancelOperation ends a WAITING_APPROVAL Operation CANCELLED. The route
-// needs read; the approval service checks the role of the original write.
+// cancelOperation ends a WAITING_APPROVAL Operation CANCELLED.
 func (s *Server) cancelOperation(w http.ResponseWriter, r *http.Request) {
 	if s.d.Approval == nil {
 		WriteProblem(w, http.StatusNotImplemented, "", "approval is not set up on this server")
@@ -34,14 +34,12 @@ func (s *Server) cancelOperation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	op, err := s.d.Approval.Cancel(r.Context(), PrincipalFrom(r.Context()), id)
+	op, err := s.d.Approval.Cancel(r.Context(), login.Actor, id)
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, op)
 	case errors.Is(err, approval.ErrNotFound):
 		WriteProblem(w, http.StatusNotFound, "", "operation not found")
-	case errors.Is(err, approval.ErrForbidden):
-		WriteProblem(w, http.StatusForbidden, "", "your role does not allow cancelling this operation")
 	case errors.Is(err, approval.ErrNotWaiting):
 		WriteProblem(w, http.StatusConflict, "", err.Error())
 	default:

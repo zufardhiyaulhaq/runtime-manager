@@ -38,6 +38,7 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/inventory"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/nschart"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
@@ -47,10 +48,8 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	httpgate "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/approval/http"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/statictoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/providedtoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/satoken"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/db"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/driver/argocdhelm"
@@ -260,8 +259,7 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 		NewArgoCD: newArgo,
 	}
 	cops := &clusterops.Service{Store: st, Registry: reg, Login: ob.Login, NewArgoCD: newArgo}
-	authz := roles.New([]string{"admins"}, []string{"ops"}, []string{"view"})
-	inst := &instances.Service{Store: st, Drivers: map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}, Authorizer: authz,
+	inst := &instances.Service{Store: st, Drivers: map[string]adapter.Driver{"argocd-helm": argocdhelm.New()},
 		NamespaceChart: nschart.Chart{RepoURL: "https://charts.example.com", Chart: "system-namespaces", TargetRevision: "0.1.0"}}
 	ob.Instances = inst
 	nss := &namespaces.Service{Store: st}
@@ -276,7 +274,7 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	appr := &approval.Service{Store: st, Policy: policy, Gates: gates, Authz: authz,
+	appr := &approval.Service{Store: st, Policy: policy, Gates: gates,
 		Appliers: map[string]approval.Applier{"install": inst.Apply, "update": inst.Apply, "uninstall": inst.Apply, "adopt": inst.Apply,
 			"offboard": cops.ApplyOffboard, "update-endpoint": cops.ApplyEndpoint, "namespace-delete": nss.ApplyDelete},
 		Log: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
@@ -286,12 +284,7 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 	deps := api.Deps{
 		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Store:  st,
-		Authenticators: []adapter.Authenticator{statictoken.New([]statictoken.Token{
-			{Name: "admin", Token: "admin-token", Groups: []string{"admins"}},
-			{Name: "ops", Token: "ops-token", Groups: []string{"ops"}},
-			{Name: "viewer", Token: "viewer-token", Groups: []string{"view"}},
-		})},
-		Authorizer: authz,
+		Login:  &login.Login{Store: st, Token: "admin-token", Key: []byte("0123456789abcdef0123456789abcdef")},
 		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Adopt: &adoptpkg.Service{Store: st, Registry: reg, NewArgoCD: newArgo, Instances: inst}, Onboard: ob, Instances: inst, ClusterOps: cops, Namespaces: nss, Approval: appr,
 			Inventory: invSvc, Catalog: catSync},
 	}

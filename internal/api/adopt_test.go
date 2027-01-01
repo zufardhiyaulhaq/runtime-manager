@@ -25,7 +25,7 @@ func adoptImport(h *harness, name string, values map[string]any, hdr ...string) 
 
 func adopt(h *harness, name, ifMatch string) resp {
 	h.t.Helper()
-	return h.as("ops-token", "POST", "/v1/clusters/c1/instances/"+name+":adopt", nil, "If-Match", ifMatch)
+	return h.as("admin-token", "POST", "/v1/clusters/c1/instances/"+name+":adopt", nil, "If-Match", ifMatch)
 }
 
 // startAdopt imports name and adopts it; it returns the RUNNING Operation.
@@ -248,16 +248,12 @@ func TestAdoptNotImported409(t *testing.T) {
 		t.Errorf("adopt missing: %d %s", a.Code, a.Body)
 	}
 	// If-Match is required and checked.
-	imp := adoptImport(h, "legacy", nil)
-	if a := h.as("ops-token", "POST", "/v1/clusters/c1/instances/legacy:adopt", nil); a.Code != 428 {
+	adoptImport(h, "legacy", nil)
+	if a := h.as("admin-token", "POST", "/v1/clusters/c1/instances/legacy:adopt", nil); a.Code != 428 {
 		t.Errorf("no If-Match: %d %s", a.Code, a.Body)
 	}
 	if a := adopt(h, "legacy", `"999"`); a.Code != 412 {
 		t.Errorf("stale If-Match: %d %s", a.Code, a.Body)
-	}
-	// A viewer may not adopt.
-	if a := h.as("viewer-token", "POST", "/v1/clusters/c1/instances/legacy:adopt", nil, "If-Match", etag(imp)); a.Code != 403 {
-		t.Errorf("viewer: %d %s", a.Code, a.Body)
 	}
 	if n := opsCount(h); n != ops {
 		t.Errorf("operations = %d, want %d", n, ops)
@@ -285,14 +281,22 @@ func TestAdoptMissingVersion422(t *testing.T) {
 			t.Errorf("row changed: %+v", after)
 		}
 	}
-	// A value the schema does not declare is free-form: an operator may not
-	// adopt it, as for PUT.
-	r := adoptImport(h, "legacy", map[string]any{"extra": true})
-	if a := adopt(h, "legacy", etag(r)); a.Code != 422 || !strings.Contains(a.Body.String(), "outside the addon's schema") {
-		t.Errorf("free-form: %d %s", a.Code, a.Body)
-	}
 	if n := opsCount(h); n != ops {
 		t.Errorf("operations = %d, want %d", n, ops)
+	}
+}
+
+// TestAdoptFreeform: a value that the schema does not declare is adopted as it
+// is, as for PUT.
+func TestAdoptFreeform(t *testing.T) {
+	h := newHarness(t)
+	h.ready()
+	r := adoptImport(h, "legacy", map[string]any{"extra": true})
+	if a := adopt(h, "legacy", etag(r)); a.Code != 202 || !strings.Contains(a.Body.String(), `"actor":"admin"`) {
+		t.Fatalf("adopt: %d %s", a.Code, a.Body)
+	}
+	if inst := h.instance("legacy"); !inst.Freeform || inst.Values["extra"] != true {
+		t.Errorf("row = %+v", inst)
 	}
 }
 

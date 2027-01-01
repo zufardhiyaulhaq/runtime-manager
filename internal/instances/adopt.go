@@ -9,7 +9,6 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 // maxPreviousApplications is the most Applications an adopt may name as removed.
@@ -57,7 +56,7 @@ func (r AdoptRequest) check() error {
 //
 // The previous Applications of ar are stored in the Operation's params
 // ("previous_applications"), gated or not, for the reconciler to read.
-func (s *Service) Adopt(ctx context.Context, p adapter.Principal, cluster, name string, ifMatch int64, ar AdoptRequest) (*store.Operation, error) {
+func (s *Service) Adopt(ctx context.Context, actor, cluster, name string, ifMatch int64, ar AdoptRequest) (*store.Operation, error) {
 	if err := ar.check(); err != nil {
 		return nil, err
 	}
@@ -76,21 +75,18 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, cluster, name 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.authorize(p, pl); err != nil {
-		return nil, err
-	}
 	// The rules read the row again; it must still be the one If-Match named.
 	if pl.existing.RV != ifMatch {
 		return nil, store.ErrConflict
 	}
 	if gate := s.gateFor(false, approval.KindAdopt, pl.cluster, pl.addon); gate != "" {
 		summary := fmt.Sprintf("adopt %s %s (instance %s) on cluster %s", pl.addon.Name, pl.version.Version, name, cluster)
-		params := map[string]any{"request": req, "freeform_role": s.Authorizer.Allow(p, adapter.ActionFreeform)}
+		params := map[string]any{"request": req}
 		if prev := ar.PreviousApplications; len(prev) > 0 {
 			summary += ", after removing " + strings.Join(prev, ", ")
 			params["previous_applications"] = prev
 		}
-		return s.requestGated(ctx, p, approval.KindAdopt, gate, cluster, name, pl.existing, params, "", summary)
+		return s.requestGated(ctx, actor, approval.KindAdopt, gate, cluster, name, pl.existing, params, "", summary)
 	}
 	var params json.RawMessage
 	if len(ar.PreviousApplications) > 0 {
@@ -100,11 +96,11 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, cluster, name 
 	}
 	var op store.Operation
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
-		inst, err := s.commitPut(tx, p.Subject, approval.KindAdopt, pl, "")
+		inst, err := s.commitPut(tx, actor, approval.KindAdopt, pl, "")
 		if err != nil {
 			return err
 		}
-		op, err = tx.CreateOperation(store.Operation{Kind: approval.KindAdopt, Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, Actor: p.Subject, Params: params})
+		op, err = tx.CreateOperation(store.Operation{Kind: approval.KindAdopt, Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, Actor: actor, Params: params})
 		return err
 	})
 	if err != nil {
@@ -131,11 +127,10 @@ func (s *Service) adoptRules(ctx context.Context, req PutRequest, cluster, name 
 	return pl, nil
 }
 
-// applyAdopt runs the adopt rules again on today's catalog, the free-form
-// rule with the role the request stored, and moves the generation on. The
-// row must still be the IMPORTED row the request saw. It returns the new
+// applyAdopt runs the adopt rules again on today's catalog and moves the
+// generation on. The row must still be the IMPORTED row the request saw. It returns the new
 // generation.
-func (s *Service) applyAdopt(ctx context.Context, tx *store.Tx, op store.Operation, raw json.RawMessage, freeformRole bool, want *store.Instance) (int64, error) {
+func (s *Service) applyAdopt(ctx context.Context, tx *store.Tx, op store.Operation, raw json.RawMessage, want *store.Instance) (int64, error) {
 	if want == nil || want.ManagementMode != "IMPORTED" {
 		return 0, &approval.Refused{Msg: changedWhileWaiting}
 	}
@@ -145,9 +140,6 @@ func (s *Service) applyAdopt(ctx context.Context, tx *store.Tx, op store.Operati
 	}
 	pl, err := s.adoptRules(ctx, req, op.Cluster, op.Instance)
 	if err != nil {
-		return 0, err
-	}
-	if err := freeformRule(pl, freeformRole); err != nil {
 		return 0, err
 	}
 	// The rules read the row outside tx. It is locked now, so it must be the

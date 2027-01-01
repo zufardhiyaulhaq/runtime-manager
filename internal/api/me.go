@@ -1,37 +1,14 @@
 package api
 
-import (
-	"net/http"
+import "net/http"
 
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-)
-
-// meRoles are the roles /v1/me reports, in order, with the action each needs.
-var meRoles = []struct {
-	name string
-	act  adapter.Action
-}{
-	{"viewer", adapter.ActionRead},
-	{"operator", adapter.ActionWriteInstance},
-	{"admin", adapter.ActionAdmin},
-}
-
-// getMe answers who the caller is. The roles come from the Authorizer, so a
-// private Authorizer gives the right answer too. csrf_token is null for a
-// caller with no CSRF token (a bearer token).
+// getMe answers the CSRF token of a browser session, so the UI also learns
+// from it whether it is logged in. csrf_token is null for a bearer token.
 func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
-	p := PrincipalFrom(r.Context())
-	roles := []string{}
-	for _, role := range meRoles {
-		if s.d.Authorizer.Allow(p, role.act) {
-			roles = append(roles, role.name)
-		}
-	}
-	groups := append([]string{}, p.Groups...)
 	var csrf *string
-	if p.CSRFToken != "" {
-		csrf = &p.CSRFToken
+	if v, _ := r.Context().Value(callerKey{}).(string); v != "" {
+		csrf = &v
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"subject": p.Subject, "groups": groups, "roles": roles, "csrf_token": csrf})
+	writeJSON(w, http.StatusOK, map[string]any{"csrf_token": csrf})
 }

@@ -29,14 +29,13 @@ describe('Problem', () => {
     render(<Problem error={new ApiError(409, 'cluster is busy')} />)
     expect(screen.getByRole('alert')).toHaveTextContent('cluster is busy')
   })
-  it('says the role is not enough on 403', () => {
-    render(<Problem error={new ApiError(403, 'forbidden')} />)
-    expect(screen.getByRole('alert')).toHaveTextContent('Your role does not allow this.')
+  it('shows why the server refused the origin of a change', () => {
+    render(<Problem error={new ApiError(403, 'cross-origin request refused')} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('cross-origin request refused')
   })
   it('asks for a reload on a CSRF 403 that the retry did not fix', () => {
     render(<Problem error={new ApiError(403, 'missing or wrong X-CSRF-Token header')} />)
     expect(screen.getByRole('alert')).toHaveTextContent('Your session changed. Reload the page.')
-    expect(screen.getByRole('alert')).not.toHaveTextContent('Your role does not allow this.')
   })
   it('offers Retry on a network error', async () => {
     const retry = vi.fn()

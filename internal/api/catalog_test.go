@@ -153,7 +153,7 @@ func TestAuditListed(t *testing.T) {
 	h.do("POST", "/v1/addons", map[string]any{"name": "a", "target_namespace": "a"})
 	r := h.do("GET", "/v1/audit?object=addon/a", nil)
 	items := r.json(t)["items"].([]any)
-	if r.Code != 200 || len(items) != 1 || items[0].(map[string]any)["actor"] != "token:admin" {
+	if r.Code != 200 || len(items) != 1 || items[0].(map[string]any)["actor"] != "admin" {
 		t.Fatalf("audit: %d %s", r.Code, r.Body)
 	}
 }

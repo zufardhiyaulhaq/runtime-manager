@@ -100,7 +100,7 @@ func loadEnv(t *testing.T) map[string]string {
 		}
 	}
 	for _, k := range []string{"E2E_ARGOCD_KUBECONFIG", "E2E_TARGET1_KUBECONFIG", "E2E_TARGET2_KUBECONFIG", "E2E_TARGET1_ENDPOINT", "E2E_TARGET2_ENDPOINT", "E2E_TARGET1_IP", "E2E_CHARTS_URL",
-		"E2E_API_PORT", "E2E_DEX_ISSUER", "E2E_DEX_CLIENT_ID", "E2E_DEX_CLIENT_SECRET", "E2E_DEX_EMAIL"} {
+		"E2E_API_PORT"} {
 		if env[k] == "" {
 			t.Fatalf("%s is missing from %s: run test/e2e/setup.sh again", k, path)
 		}
@@ -111,7 +111,7 @@ func loadEnv(t *testing.T) map[string]string {
 type client struct {
 	t     *testing.T
 	url   string
-	token string // a static token of the server, sent as a bearer token
+	token string // the admin token, sent as a bearer token
 }
 
 func (c *client) call(method, path string, body any, hdr ...string) (int, map[string]any, http.Header) {
@@ -462,6 +462,7 @@ const (
 // Secrets of the M4a test servers. The server reads them from env vars.
 var (
 	invToken   = "e2e-inventory-token"
+	adminToken = "e2e-admin-token-0123456789abcdef0123456789" // of the server that the test starts
 	hookSecret = []byte("e2e-hook-secret")
 )
 
@@ -771,13 +772,11 @@ func startServer(t *testing.T, env map[string]string, urls integrations) *client
 	conn.Close(bg)
 	t.Setenv("DATABASE_URL", env["E2E_DATABASE_URL"])
 	t.Setenv("RUNTIME_MANAGER_DB_KEY", base64.StdEncoding.EncodeToString(dbKey))
-	t.Setenv("E2E_ADMIN_TOKEN", "e2e-admin")
+	t.Setenv("RM_ADMIN_TOKEN", adminToken)
 	t.Setenv("E2E_GATE_SECRET", string(gateSecret))
 	t.Setenv("E2E_INVENTORY_TOKEN", invToken)
 	t.Setenv("E2E_HOOK_SECRET", string(hookSecret))
-	t.Setenv("E2E_DEX_CLIENT_SECRET", env["E2E_DEX_CLIENT_SECRET"])
-	// The API listens on a fixed port: the redirect URI that Dex allows
-	// names it.
+	// The API listens on a fixed port: external_url names it.
 	apiAddr := "127.0.0.1:" + env["E2E_API_PORT"]
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
 	// credential_refresh is short so TestE2ERenewCA sees the refresh quickly.
@@ -785,7 +784,6 @@ func startServer(t *testing.T, env map[string]string, urls integrations) *client
 	// empty. The inventory is read every 3s and events are sent every 1s, so
 	// the M4a subtests wait seconds, not minutes. The catalog source syncs
 	// only at start and on :sync (interval 1h), so the test shows :sync works.
-	// Login goes through Dex (setup.sh); its user is in the group authors.
 	yaml := fmt.Sprintf(`external_url: http://%s
 reconcile:
   interval: 2s
@@ -802,15 +800,6 @@ credential_stores:
   k8s_secret:
     kubeconfig_path: %q
     namespaces: [%s]
-auth:
-  static_tokens:
-  - {name: e2e, token_env: E2E_ADMIN_TOKEN, groups: [admins]}
-  roles:
-    admin: [admins, authors]
-  oidc:
-    issuer: %q
-    client_id: %s
-    client_secret_env: E2E_DEX_CLIENT_SECRET
 events:
   interval: 1s
   sinks:
@@ -822,7 +811,7 @@ catalog_sources:
 namespaces:
   chart: {repo_url: %q}
 `, apiAddr, pollInterval, gateName, urls.gate, gateName, env["E2E_ARGOCD_KUBECONFIG"], secretNS,
-		env["E2E_DEX_ISSUER"], env["E2E_DEX_CLIENT_ID"], sinkName, urls.hook, invName, urls.inventory, gitSource, urls.catalog,
+		sinkName, urls.hook, invName, urls.inventory, gitSource, urls.catalog,
 		env["E2E_CHARTS_URL"])
 	if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
@@ -841,7 +830,7 @@ namespaces:
 	for i := 0; i < 100; i++ {
 		if r, err := http.Get("http://" + opsL.Addr().String() + "/readyz"); err == nil && r.StatusCode == 200 {
 			r.Body.Close()
-			return &client{t: t, url: "http://" + apiL.Addr().String(), token: "e2e-admin"}
+			return &client{t: t, url: "http://" + apiL.Addr().String(), token: adminToken}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -2818,9 +2807,7 @@ func TestE2E(t *testing.T) {
 	})
 	ok = ok && t.Run("TestE2ELogin", func(t *testing.T) {
 		use(t)
-		subject := "user:" + env["E2E_DEX_EMAIL"]
-		// browser keeps cookies and follows redirects, like a browser. It
-		// never sends a bearer token.
+		// browser keeps cookies, like a browser. It never sends a bearer token.
 		jar, err := cookiejar.New(nil)
 		if err != nil {
 			t.Fatal(err)
@@ -2852,24 +2839,17 @@ func TestE2E(t *testing.T) {
 			t.Fatalf("GET /v1/me with no login = %d, want 401: %v", code, m)
 		}
 
-		// The login: runtime-manager -> Dex -> its mock connector -> Dex ->
-		// /auth/callback -> return_to. The mock connector shows no form.
-		resp, err := browser.Get(c.url + "/auth/login?return_to=/v1/me")
-		if err != nil {
-			t.Fatalf("login: %v", err)
+		// A wrong token gives no session. The right one does.
+		if code, m := send(browser, "POST", "/auth/token-login", map[string]any{"token": "wrong"}, "Origin", c.url); code != 401 {
+			t.Fatalf("login with a wrong token = %d, want 401: %v", code, m)
 		}
-		var me map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&me)
-		resp.Body.Close()
-		if resp.StatusCode != 200 || resp.Request.URL.String() != c.url+"/v1/me" {
-			t.Fatalf("login ended at %s with %d, want %s/v1/me with 200: %v", resp.Request.URL, resp.StatusCode, c.url, me)
+		if code, m := send(browser, "POST", "/auth/token-login", map[string]any{"token": c.token}, "Origin", c.url); code != 204 {
+			t.Fatalf("login = %d, want 204: %v", code, m)
 		}
 		code, me := send(browser, "GET", "/v1/me", nil)
 		csrf, _ := me["csrf_token"].(string)
-		roles, _ := me["roles"].([]any)
-		groups, _ := me["groups"].([]any)
-		if code != 200 || me["subject"] != subject || csrf == "" || !slices.Contains(roles, any("admin")) || !slices.Contains(groups, any("authors")) {
-			t.Fatalf("GET /v1/me with the session = %d %v, want 200, subject %s, a csrf_token, group authors and role admin", code, me, subject)
+		if code != 200 || csrf == "" || len(me) != 1 {
+			t.Fatalf("GET /v1/me with the session = %d %v, want 200 and only a csrf_token", code, me)
 		}
 
 		// A change with the cookie needs X-CSRF-Token, and an Origin, when
@@ -2892,14 +2872,9 @@ func TestE2E(t *testing.T) {
 				actors = append(actors, e["actor"])
 			}
 		}
-		if len(actors) != 1 || actors[0] != subject {
-			t.Fatalf("actors of the create audit row = %v, want [%s]", actors, subject)
+		if len(actors) != 1 || actors[0] != "admin" {
+			t.Fatalf("actors of the create audit row = %v, want [admin]", actors)
 		}
-
-		// The mock connector has no password, so Dex does not allow the
-		// password grant and the test cannot get an ID token to use as a
-		// bearer. The unit tests cover bearer JWTs.
-		t.Log("bearer step skipped: the Dex mockCallback connector has no password grant")
 
 		// Log out, then the old cookie no longer works.
 		apiURL, _ := url.Parse(c.url)
@@ -2984,7 +2959,7 @@ func TestE2E(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "npx", "--no-install", "playwright", "test")
 		cmd.Dir = web
-		cmd.Env = append(os.Environ(), "RM_BASE_URL="+c.url, "RM_E2E_CLUSTER="+t1, "RM_E2E_ADDON="+uiAddon, "RM_E2E_FIELD=replicaCount", "RM_E2E_ADOPT="+brownUI)
+		cmd.Env = append(os.Environ(), "RM_BASE_URL="+c.url, "RM_E2E_TOKEN="+c.token, "RM_E2E_CLUSTER="+t1, "RM_E2E_ADDON="+uiAddon, "RM_E2E_FIELD=replicaCount", "RM_E2E_ADOPT="+brownUI)
 		out := &lineLog{t: t}
 		cmd.Stdout, cmd.Stderr = out, out
 		cmd.WaitDelay = 10 * time.Second
@@ -3007,18 +2982,17 @@ func TestE2E(t *testing.T) {
 		}
 		t.Logf("playwright test passed in %s", time.Since(start).Round(time.Second))
 
-		// The browser made the changes: both Operations name the login user.
-		subject := "user:" + env["E2E_DEX_EMAIL"]
+		// The browser made the changes.
 		ops, _ := c.must(200, "GET", "/v1/operations?limit=500&cluster="+t1, nil)
 		items, _ := ops["items"].([]any)
-		byUser := map[string]bool{}
+		byAdmin := map[string]bool{}
 		for _, it := range items {
-			if op, _ := it.(map[string]any); op["actor"] == subject && op["instance"] == uiAddon && op["state"] == "SUCCEEDED" {
-				byUser[fmt.Sprint(op["kind"])] = true
+			if op, _ := it.(map[string]any); op["actor"] == "admin" && op["instance"] == uiAddon && op["state"] == "SUCCEEDED" {
+				byAdmin[fmt.Sprint(op["kind"])] = true
 			}
 		}
-		if !byUser["install"] || !byUser["uninstall"] {
-			t.Fatalf("succeeded %s Operations by %s = %v, want install and uninstall", uiAddon, subject, byUser)
+		if !byAdmin["install"] || !byAdmin["uninstall"] {
+			t.Fatalf("succeeded %s Operations by admin = %v, want install and uninstall", uiAddon, byAdmin)
 		}
 		waitFor(t, 3*time.Minute, uiAddon+" gone from "+t1, uiGone)
 		cl, _ := c.must(200, "GET", clusterPath(brownUI), nil)

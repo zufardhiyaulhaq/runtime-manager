@@ -3,76 +3,27 @@ import { localPath, openLoginPage, redirectToLogin } from './redirect'
 
 const assign = vi.fn()
 
-function setConfig(login: boolean, tokenLogin = false) {
-  document.head.querySelector('meta[name="rm-config"]')?.remove()
-  const m = document.createElement('meta')
-  m.name = 'rm-config'
-  m.content = JSON.stringify({ login, token_login: tokenLogin, version: 'v1' })
-  document.head.appendChild(m)
-}
-
 beforeEach(() => {
   assign.mockClear()
   vi.stubGlobal('location', { assign, pathname: '/clusters' })
-  vi.stubEnv('DEV', false)
 })
-afterEach(() => {
-  vi.unstubAllGlobals()
-  vi.unstubAllEnvs()
-  document.head.querySelector('meta[name="rm-config"]')?.remove()
-})
+afterEach(() => vi.unstubAllGlobals())
 
 describe('redirectToLogin', () => {
-  it('does not navigate when the server has no browser login', () => {
-    setConfig(false)
-    redirectToLogin('/clusters')
-    expect(assign).not.toHaveBeenCalled()
-  })
-
   it('goes to the login page with the encoded return path', () => {
-    setConfig(true)
     redirectToLogin('/clusters/a b?x=1&y=2')
-    expect(assign).toHaveBeenCalledWith('/auth/login?return_to=%2Fclusters%2Fa%20b%3Fx%3D1%26y%3D2')
-  })
-
-  it('goes to the login page of the UI when only a token works', () => {
-    setConfig(false, true)
-    redirectToLogin('/clusters?x=1')
-    expect(assign).toHaveBeenCalledWith('/login?return_to=%2Fclusters%3Fx%3D1')
-  })
-
-  it('goes to the provider when both logins work', () => {
-    setConfig(true, true)
-    redirectToLogin('/')
-    expect(assign).toHaveBeenCalledWith('/auth/login?return_to=%2F')
+    expect(assign).toHaveBeenCalledWith('/login?return_to=%2Fclusters%2Fa%20b%3Fx%3D1%26y%3D2')
   })
 
   it('stays on the login page', () => {
     vi.stubGlobal('location', { assign, pathname: '/login' })
-    for (const login of [true, false]) {
-      setConfig(login, true)
-      redirectToLogin('/login')
-    }
+    redirectToLogin('/login')
     expect(assign).not.toHaveBeenCalled()
-  })
-
-  it('goes to login in dev even without the config', () => {
-    vi.stubEnv('DEV', true)
-    setConfig(false)
-    redirectToLogin('/')
-    expect(assign).toHaveBeenCalledWith('/auth/login?return_to=%2F')
   })
 })
 
 describe('openLoginPage', () => {
-  it('starts the login with the provider', () => {
-    setConfig(true, true)
-    openLoginPage()
-    expect(assign).toHaveBeenCalledWith('/auth/login')
-  })
-
-  it('opens the login page of the UI when only a token works', () => {
-    setConfig(false, true)
+  it('opens the login page', () => {
     openLoginPage()
     expect(assign).toHaveBeenCalledWith('/login')
   })

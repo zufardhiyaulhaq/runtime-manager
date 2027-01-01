@@ -16,7 +16,7 @@ export function useCatalogSources() {
   })
 }
 
-// api: the API owns it and an admin may edit it.
+// api: the API owns it and a user may edit it.
 // owned: a configured catalog source owns it, so it is read only.
 // released: its source is no longer configured, so the API may edit it.
 export type Ownership = 'api' | 'owned' | 'released'

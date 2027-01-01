@@ -12,10 +12,3 @@ config:
   credential_stores:
     k8s_secret:
       namespaces: [rm-e2e]
-  auth:
-    static_tokens:
-      - name: admin
-        token_env: RM_ADMIN_TOKEN
-        groups: [admins]
-    roles:
-      admin: [admins]

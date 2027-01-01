@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useCursorList } from '@/api/cursor-list'
-import { useMe } from '@/api/session'
 import type { components } from '@/api/schema'
 import { DataTable, type Column } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
@@ -11,18 +10,13 @@ import { Problem } from '@/components/problem'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { can } from '@/lib/roles'
 import { AddonDialog } from './catalog-dialogs'
 import { ownershipOf, useCatalogSources } from './queries'
 
 type Addon = components['schemas']['Addon']
 
-const READ_ONLY = 'Read only. Only an admin can change the catalog.'
-
 export default function Addons() {
-  const { data: me } = useMe()
   const navigate = useNavigate()
-  const isAdmin = can(me, 'admin')
   const [creating, setCreating] = useState(false)
   const list = useCursorList<Addon>('/v1/addons', { limit: 50 })
   const sources = useCatalogSources()
@@ -75,8 +69,7 @@ export default function Addons() {
       <PageHeader
         breadcrumb={[{ label: 'Admin' }, { label: 'Catalog' }]}
         title="Catalog"
-        subtitle={isAdmin ? undefined : READ_ONLY}
-        actions={isAdmin && <Button onClick={() => setCreating(true)}>Create addon</Button>}
+        actions={<Button onClick={() => setCreating(true)}>Create addon</Button>}
       />
       {list.error ? (
         <Problem error={list.error} onRetry={list.refetch} />

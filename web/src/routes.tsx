@@ -1,10 +1,7 @@
-import { Suspense, type ReactNode } from 'react'
-import { Outlet, Route, Routes } from 'react-router'
-import { useMe } from '@/api/session'
+import { Suspense } from 'react'
+import { Route, Routes } from 'react-router'
 import { Skeleton } from '@/components/ui/skeleton'
 import { lazyPage } from '@/lib/chunk-reload'
-import { can, type Action } from '@/lib/roles'
-import Forbidden from '@/pages/forbidden'
 import NotFound from '@/pages/not-found'
 import Overview from '@/pages/overview'
 
@@ -29,42 +26,23 @@ function Loading() {
   )
 }
 
-// Need shows its children only when the user has the role. The server still
-// checks every call; this keeps the UI from showing what would fail.
-function Need({ action, children }: { action: Action; children?: ReactNode }) {
-  const { data: me, isPending } = useMe()
-  if (isPending) return <Loading />
-  if (!can(me, action)) return <Forbidden />
-  return children ?? <Outlet />
-}
-
 export function AppRoutes() {
   return (
     <Suspense fallback={<Loading />}>
       <Routes>
-        <Route element={<Need action="read" />}>
-          <Route index element={<Overview />} />
-          <Route path="clusters" element={<Clusters />} />
-          <Route path="clusters/:c" element={<Cluster />} />
-          <Route
-            path="clusters/:c/install"
-            element={
-              <Need action="write">
-                <Install />
-              </Need>
-            }
-          />
-          <Route path="clusters/:c/instances/:n" element={<Install />} />
-          <Route path="operations" element={<Operations />} />
-          <Route path="operations/:id" element={<Operation />} />
-          {/* Admin pages open for every role. They show read-only to non-admins. */}
-          <Route path="admin/addons" element={<Addons />} />
-          <Route path="admin/addons/:a" element={<Addon />} />
-          <Route path="admin/argocd" element={<ArgoCD />} />
-          <Route path="admin/adopt" element={<Adopt />} />
-          <Route path="admin/sources" element={<Sources />} />
-          <Route path="*" element={<NotFound />} />
-        </Route>
+        <Route index element={<Overview />} />
+        <Route path="clusters" element={<Clusters />} />
+        <Route path="clusters/:c" element={<Cluster />} />
+        <Route path="clusters/:c/install" element={<Install />} />
+        <Route path="clusters/:c/instances/:n" element={<Install />} />
+        <Route path="operations" element={<Operations />} />
+        <Route path="operations/:id" element={<Operation />} />
+        <Route path="admin/addons" element={<Addons />} />
+        <Route path="admin/addons/:a" element={<Addon />} />
+        <Route path="admin/argocd" element={<ArgoCD />} />
+        <Route path="admin/adopt" element={<Adopt />} />
+        <Route path="admin/sources" element={<Sources />} />
+        <Route path="*" element={<NotFound />} />
       </Routes>
     </Suspense>
   )

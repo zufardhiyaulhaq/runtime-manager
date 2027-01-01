@@ -70,8 +70,7 @@ type Deps struct {
 	// Sessions, when set, is the store of login sessions. The leader counts
 	// the live ones (seen within SessionIdle) into the sessions_active
 	// gauge every SessionsCountInterval (0 means 1 minute), and deletes the
-	// expired sessions and login states every SessionsPurgeInterval (0
-	// means 1 hour). Both run once at the start too. SessionIdle must be
+	// expired ones every SessionsPurgeInterval (0 means 1 hour). Both run once at the start too. SessionIdle must be
 	// the idle timeout of the login; 0 means 2 hours (the login's default),
 	// because with 0 the purge would delete every session.
 	Sessions              SessionStore
@@ -83,7 +82,7 @@ type Deps struct {
 // SessionStore counts and purges login sessions.
 type SessionStore interface {
 	CountActiveSessions(ctx context.Context, idle time.Duration) (int64, error)
-	PurgeLogin(ctx context.Context, idle time.Duration) (sessions, logins int64, err error)
+	PurgeSessions(ctx context.Context, idle time.Duration) (int64, error)
 }
 
 // InventoryResyncer re-reads the inventories.
@@ -310,7 +309,7 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); m.countSessions(lctx) }()
 		wg.Add(1)
-		go func() { defer wg.Done(); m.purgeLogin(lctx) }()
+		go func() { defer wg.Done(); m.purgeSessions(lctx) }()
 	}
 
 	workers := map[string]*worker{}
@@ -495,18 +494,17 @@ func (m *Manager) countSessions(ctx context.Context) {
 	}
 }
 
-// purgeLogin deletes the expired sessions and login states at the start and
-// then every SessionsPurgeInterval, until ctx ends.
-func (m *Manager) purgeLogin(ctx context.Context) {
+// purgeSessions deletes the expired sessions at the start and then every SessionsPurgeInterval, until ctx ends.
+func (m *Manager) purgeSessions(ctx context.Context) {
 	tick := time.NewTicker(m.d.SessionsPurgeInterval)
 	defer tick.Stop()
 	for {
-		sessions, logins, err := m.d.Sessions.PurgeLogin(ctx, m.d.SessionIdle)
+		n, err := m.d.Sessions.PurgeSessions(ctx, m.d.SessionIdle)
 		switch {
 		case err != nil && ctx.Err() == nil:
-			m.d.Logger.Warn("reconciler: purge of expired logins failed", "err", err)
-		case err == nil && sessions+logins > 0:
-			m.d.Logger.Info("reconciler: purged expired logins", "sessions", sessions, "login_states", logins)
+			m.d.Logger.Warn("reconciler: purge of expired sessions failed", "err", err)
+		case err == nil && n > 0:
+			m.d.Logger.Info("reconciler: purged expired sessions", "sessions", n)
 		}
 		select {
 		case <-ctx.Done():

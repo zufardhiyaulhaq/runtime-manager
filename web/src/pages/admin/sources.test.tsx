@@ -3,13 +3,10 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../test/msw'
-import { renderWithProviders, useUser, type Role } from '../../test/utils'
+import { loggedIn, renderWithProviders } from '../../test/utils'
 import Sources from './sources'
 
 vi.mock('../../api/redirect', () => ({ redirectToLogin: vi.fn() }))
-
-// useUser is a test helper, not a hook.
-const loginAs = useUser
 
 const inventory = {
   name: 'main-inv',
@@ -43,8 +40,8 @@ const source = {
   hidden: false,
 }
 
-function show(inv: unknown[] = [inventory], src: unknown[] = [source], roles: Role[] = ['viewer']) {
-  loginAs(roles)
+function show(inv: unknown[] = [inventory], src: unknown[] = [source]) {
+  loggedIn()
   server.use(
     http.get('/v1/inventories', () => HttpResponse.json({ items: inv })),
     http.get('/v1/catalog-sources', () => HttpResponse.json({ items: src })),
@@ -89,7 +86,7 @@ describe('Sources page', () => {
   })
 
   it('shows the problem when a list fails', async () => {
-    loginAs(['viewer'])
+    loggedIn()
     server.use(
       http.get('/v1/inventories', () =>
         HttpResponse.json({ title: 'x', status: 500, detail: 'boom' }, { status: 500 }),
@@ -109,7 +106,7 @@ describe('Sync now', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     let reads = 0
     let asked = 0
-    show([inventory], [source], ['admin'])
+    show([inventory], [source])
     server.use(
       http.get('/v1/catalog-sources', () => {
         reads++
@@ -151,7 +148,7 @@ describe('Sync now', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     let reads = 0
     const fresh = '2026-12-02T10:00:00Z'
-    show([inventory], [source], ['admin'])
+    show([inventory], [source])
     server.use(
       http.get('/v1/catalog-sources', () => {
         reads++
@@ -190,10 +187,11 @@ describe('Sync now', () => {
     expect(await screen.findByText('no such source')).toBeInTheDocument()
   })
 
-  it('is for admins only, and not on inventories', async () => {
-    show([inventory], [source], ['operator'])
-    await screen.findByRole('table', { name: 'Catalog sources' })
-    expect(screen.queryByRole('button', { name: /Sync/ })).not.toBeInTheDocument()
+  it('is not on inventories', async () => {
+    show([inventory], [source])
+    await screen.findByRole('button', { name: 'Sync now git-main' })
+    const table = await screen.findByRole('table', { name: 'Inventories' })
+    expect(within(table).queryByRole('button', { name: /Sync/ })).not.toBeInTheDocument()
   })
 })
 
@@ -207,7 +205,7 @@ describe('Catalog sources of the UI', () => {
 
   it('gives each kind of source its own actions', async () => {
     const hidden = { ...ui, name: 'git-main', hidden: true, url: 'https://hidden.example.com' }
-    show([], [source, hidden, ui], ['admin'])
+    show([], [source, hidden, ui])
     const rows = within(await table())
       .getAllByRole('row')
       .slice(1)
@@ -224,7 +222,7 @@ describe('Catalog sources of the UI', () => {
   })
 
   it('opens the dialogs', async () => {
-    show([], [ui], ['admin'])
+    show([], [ui])
     server.use(
       http.get('/v1/catalog-sources/platform', () =>
         HttpResponse.json(ui, { headers: { ETag: '"1"' } }),
@@ -244,16 +242,10 @@ describe('Catalog sources of the UI', () => {
     }
   })
 
-  it('has no actions for a user who is not an admin', async () => {
-    show([], [ui], ['operator'])
-    expect(buttons(await table())).toEqual([])
-    expect(screen.queryByRole('button', { name: 'Add source' })).not.toBeInTheDocument()
-  })
-
   it('reads fast until a new source had its first sync', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     let reads = 0
-    show([], [], ['admin'])
+    show([], [])
     server.use(
       http.get('/v1/catalog-sources', () => {
         reads++
@@ -278,17 +270,16 @@ describe('Inventories', () => {
       within(await screen.findByRole('table', { name: 'Inventories' })).getByRole('row', { name }),
     )
 
-  it('has no buttons for a viewer', async () => {
-    show([ui], [], ['viewer'])
+  it('shows the URL, where it is managed and how many clusters use it', async () => {
+    show([ui], [])
     const r = await row(/cmdb/)
     expect(r.getByText('https://cmdb.example.com/rm')).toBeInTheDocument()
     expect(r.getByText('UI')).toBeInTheDocument()
     expect(r.getByText('2 clusters')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /inventory|cmdb/ })).not.toBeInTheDocument()
   })
 
-  it('lets an admin edit and delete one of the UI, and not one of the config', async () => {
-    show([inventory, ui], [], ['admin'])
+  it('can edit and delete one of the UI, and not one of the config', async () => {
+    show([inventory, ui], [])
     const config = await row(/main-inv/)
     expect(config.getByText('Server config')).toBeInTheDocument()
     expect(config.queryByRole('button')).not.toBeInTheDocument()
@@ -303,7 +294,6 @@ describe('Inventories', () => {
         { ...ui, name: 'main-inv', hidden: true },
       ],
       [],
-      ['admin'],
     )
     expect(
       await screen.findByText('Not used: the server config has an inventory with the same name.'),
@@ -313,7 +303,7 @@ describe('Inventories', () => {
   })
 
   it('opens the dialogs', async () => {
-    show([ui], [], ['admin'])
+    show([ui], [])
     server.use(
       http.get('/v1/inventories/cmdb', () => HttpResponse.json(ui, { headers: { ETag: '"1"' } })),
     )

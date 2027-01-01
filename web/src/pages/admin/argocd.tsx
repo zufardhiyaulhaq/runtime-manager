@@ -4,7 +4,6 @@ import { Link } from 'react-router'
 import { api } from '@/api/client'
 import { useCursorList } from '@/api/cursor-list'
 import type { components } from '@/api/schema'
-import { useMe } from '@/api/session'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable, type Column } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
@@ -17,7 +16,6 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { can } from '@/lib/roles'
 import { MutationError } from '../cluster-actions'
 import { NAME_PATTERN } from './catalog-dialogs'
 
@@ -398,8 +396,6 @@ function ResetDialog({ name, onClose }: { name: string; onClose: () => void }) {
 }
 
 export default function ArgoCD() {
-  const { data: me } = useMe()
-  const isAdmin = can(me, 'admin')
   const [creating, setCreating] = useState(false)
   const [reset, setReset] = useState<string | null>(null)
   const [tokenFor, setTokenFor] = useState<Instance | null>(null)
@@ -431,7 +427,7 @@ export default function ArgoCD() {
           />
           {!i.has_credentials && (
             <span className="text-muted-foreground text-xs">
-              Nothing runs on its clusters until an admin sets the token.
+              Nothing runs on its clusters until you set the token.
             </span>
           )}
         </span>
@@ -455,9 +451,7 @@ export default function ArgoCD() {
           <span className="text-muted-foreground">OK</span>
         ),
     },
-  ]
-  if (isAdmin) {
-    columns.push({
+    {
       id: 'actions',
       header: 'Actions',
       cell: (i) => (
@@ -506,16 +500,15 @@ export default function ArgoCD() {
           </Button>
         </span>
       ),
-    })
-  }
+    },
+  ]
 
   return (
     <>
       <PageHeader
         breadcrumb={[{ label: 'Admin' }, { label: 'ArgoCD' }]}
         title="ArgoCD"
-        subtitle={isAdmin ? undefined : 'Read only. Only an admin can change ArgoCD instances.'}
-        actions={isAdmin && <Button onClick={() => setCreating(true)}>Create instance</Button>}
+        actions={<Button onClick={() => setCreating(true)}>Create instance</Button>}
       />
       <p className="text-muted-foreground mb-4 text-sm">
         A change of the URL removes the token, so set it again after that.

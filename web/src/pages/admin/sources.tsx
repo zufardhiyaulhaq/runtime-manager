@@ -3,7 +3,6 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { api } from '@/api/client'
 import { usePollInterval } from '@/api/polling'
 import type { components } from '@/api/schema'
-import { useMe } from '@/api/session'
 import { DataTable, type Column } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { PageHeader } from '@/components/page-header'
@@ -12,7 +11,6 @@ import { RelativeTime } from '@/components/relative-time'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { can } from '@/lib/roles'
 import { DeleteSourceDialog, SourceDialog } from './catalog-source-dialog'
 import { DeleteInventoryDialog, InventoryDialog } from './inventory-dialog'
 import { plural } from './source-parts'
@@ -138,7 +136,7 @@ function Section<T extends Status>({
   )
 }
 
-// EditButtons are for what an admin added in the UI. A hidden one does nothing, so it
+// EditButtons are for what was added in the UI. A hidden one does nothing, so it
 // can only be deleted.
 function EditButtons({
   row,
@@ -214,8 +212,6 @@ function SyncButton({ source, onWait }: { source: Source; onWait: (on: boolean) 
 }
 
 export default function Sources() {
-  const { data: me } = useMe()
-  const isAdmin = can(me, 'admin')
   const [source, setSource] = useState<Open<Source>>(null)
   const [inventory, setInventory] = useState<Open<Inventory>>(null)
   const interval = usePollInterval()
@@ -252,31 +248,25 @@ export default function Sources() {
         query={inventories}
         emptyTitle="No inventories"
         actions={
-          isAdmin && (
-            <Button size="sm" onClick={() => setInventory({ add: true })}>
-              Add inventory
-            </Button>
-          )
+          <Button size="sm" onClick={() => setInventory({ add: true })}>
+            Add inventory
+          </Button>
         }
         extra={[
           { id: 'use', header: 'Used by', cell: (i) => plural(i.clusters, 'cluster') },
-          ...(isAdmin
-            ? [
-                {
-                  id: 'actions',
-                  header: 'Actions',
-                  cell: (i: Inventory) => (
-                    <div className="flex flex-wrap items-start gap-2">
-                      <EditButtons
-                        row={i}
-                        onEdit={() => setInventory({ edit: i.name })}
-                        onDelete={() => setInventory({ remove: i })}
-                      />
-                    </div>
-                  ),
-                },
-              ]
-            : []),
+          {
+            id: 'actions',
+            header: 'Actions',
+            cell: (i) => (
+              <div className="flex flex-wrap items-start gap-2">
+                <EditButtons
+                  row={i}
+                  onEdit={() => setInventory({ edit: i.name })}
+                  onDelete={() => setInventory({ remove: i })}
+                />
+              </div>
+            ),
+          },
         ]}
       />
       <Section
@@ -285,32 +275,26 @@ export default function Sources() {
         query={sources}
         emptyTitle="No catalog sources"
         actions={
-          isAdmin && (
-            <Button size="sm" onClick={() => setSource({ add: true })}>
-              Add source
-            </Button>
-          )
+          <Button size="sm" onClick={() => setSource({ add: true })}>
+            Add source
+          </Button>
         }
-        extra={
-          isAdmin
-            ? [
-                {
-                  id: 'actions',
-                  header: 'Actions',
-                  cell: (s) => (
-                    <div className="flex flex-wrap items-start gap-2">
-                      {!s.hidden && <SyncButton source={s} onWait={onWait} />}
-                      <EditButtons
-                        row={s}
-                        onEdit={() => setSource({ edit: s.name })}
-                        onDelete={() => setSource({ remove: s })}
-                      />
-                    </div>
-                  ),
-                },
-              ]
-            : []
-        }
+        extra={[
+          {
+            id: 'actions',
+            header: 'Actions',
+            cell: (s) => (
+              <div className="flex flex-wrap items-start gap-2">
+                {!s.hidden && <SyncButton source={s} onWait={onWait} />}
+                <EditButtons
+                  row={s}
+                  onEdit={() => setSource({ edit: s.name })}
+                  onDelete={() => setSource({ remove: s })}
+                />
+              </div>
+            ),
+          },
+        ]}
       />
       {inventory && 'add' in inventory && <InventoryDialog onClose={() => setInventory(null)} />}
       {inventory && 'edit' in inventory && (

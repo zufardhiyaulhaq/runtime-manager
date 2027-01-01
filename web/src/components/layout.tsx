@@ -4,23 +4,13 @@ import { useId, useState, type ReactNode } from 'react'
 import { api } from '@/api/client'
 import { readConfig } from '@/api/config'
 import { openLoginPage } from '@/api/redirect'
-import { useMe } from '@/api/session'
 import { Button } from '@/components/ui/button'
 import { clearDrafts } from '@/lib/drafts'
-import { can, type Me } from '@/lib/roles'
 import { Brand, SidebarNav } from './sidebar'
 import { ThemeToggle } from './theme-toggle'
 
-// highestRole picks admin, then operator, then viewer.
-export function highestRole(me: Me | undefined): string {
-  const roles = me?.roles ?? []
-  for (const r of ['admin', 'operator', 'viewer'] as const) if (roles.includes(r)) return r
-  return 'no role'
-}
-
-function UserBlock({ me }: { me: Me | undefined }) {
-  const { login, tokenLogin } = readConfig()
-  const signOut = useMutation({
+function SessionBlock() {
+  const logOut = useMutation({
     mutationFn: async () => {
       await api.POST('/auth/logout')
     },
@@ -33,30 +23,20 @@ function UserBlock({ me }: { me: Me | undefined }) {
   return (
     <div className="flex flex-col gap-3 border-t p-3">
       <ThemeToggle />
-      <div className="px-1">
-        <p className="truncate text-sm font-medium" title={me?.subject}>
-          {me?.subject ?? ''}
-        </p>
-        <p className="text-muted-foreground text-xs">{highestRole(me)}</p>
-      </div>
-      {/* Without a browser login there is no session to end and no login page. */}
-      {(login || tokenLogin) && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={signOut.isPending}
-          onClick={() => signOut.mutate()}
-        >
-          <LogOut aria-hidden="true" />
-          Sign out
-        </Button>
-      )}
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={logOut.isPending}
+        onClick={() => logOut.mutate()}
+      >
+        <LogOut aria-hidden="true" />
+        Log out
+      </Button>
     </div>
   )
 }
 
 export function Layout({ children }: { children: ReactNode }) {
-  const { data: me } = useMe()
   const [open, setOpen] = useState(false)
   const menuId = useId()
   const { version } = readConfig()
@@ -77,9 +57,9 @@ export function Layout({ children }: { children: ReactNode }) {
       >
         <div className="flex flex-col gap-6 p-3 pt-4">
           <Brand />
-          <SidebarNav admin={can(me, 'admin')} onNavigate={() => setOpen(false)} />
+          <SidebarNav onNavigate={() => setOpen(false)} />
         </div>
-        <UserBlock me={me} />
+        <SessionBlock />
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-2 border-b px-4 py-2 md:hidden">

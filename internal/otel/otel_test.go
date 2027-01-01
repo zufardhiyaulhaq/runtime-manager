@@ -19,7 +19,6 @@ import (
 	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	approvalhttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/approval/http"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/oidc"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/events/webhook"
 	inventoryhttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/inventory/http"
 )
@@ -400,15 +399,6 @@ func TestOutboundTraceparent(t *testing.T) {
 				return err
 			}
 			return s.Send(ctx, adapter.Event{ID: "e1", Type: "t"})
-		},
-		"oidc": func(ctx context.Context) error {
-			p := oidc.NewProvider(oidc.ProviderOptions{Issuer: srv.URL})
-			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, from("oidc"), nil)
-			resp, err := p.HTTPClient().Do(req)
-			if err == nil {
-				resp.Body.Close()
-			}
-			return err
 		},
 	}
 	for name, call := range calls {

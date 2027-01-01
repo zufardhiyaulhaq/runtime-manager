@@ -5,7 +5,7 @@ import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { server } from '../test/msw'
-import { renderWithProviders, useUser, type Role } from '../test/utils'
+import { loggedIn, renderWithProviders } from '../test/utils'
 import Clusters from './clusters'
 
 vi.mock('../api/redirect', () => ({ redirectToLogin: vi.fn() }))
@@ -84,11 +84,8 @@ function mock(o: Opts = {}) {
   )
 }
 
-// useUser is a test helper, not a hook.
-const loginAs = useUser
-
-function show(roles: Role[], opts: Opts = {}) {
-  loginAs(roles)
+function show(opts: Opts = {}) {
+  loggedIn()
   mock(opts)
   return renderWithProviders(
     <Routes>
@@ -106,7 +103,7 @@ async function openForm(user: ReturnType<typeof userEvent.setup>) {
 
 describe('Clusters list', () => {
   it('shows the columns, flags and note', async () => {
-    show(['viewer'])
+    show()
     const table = await screen.findByRole('table', { name: 'Clusters' })
     const row = within(table).getByRole('link', { name: 'c1' }).closest('tr') as HTMLElement
     expect(within(row).getByRole('link', { name: 'c1' })).toHaveAttribute('href', '/clusters/c1')
@@ -125,7 +122,7 @@ describe('Clusters list', () => {
   })
 
   it('filters loaded rows and says so', async () => {
-    show(['viewer'])
+    show()
     const user = userEvent.setup()
     await screen.findByRole('link', { name: 'c1' })
     expect(screen.getByText(/rows loaded so far/)).toBeInTheDocument()
@@ -135,7 +132,7 @@ describe('Clusters list', () => {
   })
 
   it('marks adopted clusters only', async () => {
-    show(['viewer'])
+    show()
     const c1 = (await screen.findByRole('link', { name: 'c1' })).closest('tr') as HTMLElement
     const c3 = screen.getByRole('link', { name: 'c3' }).closest('tr') as HTMLElement
     expect(within(c3).getByText('Adopted')).toBeInTheDocument()
@@ -143,7 +140,7 @@ describe('Clusters list', () => {
   })
 
   it('asks the server for one origin', async () => {
-    show(['viewer'])
+    show()
     const user = userEvent.setup()
     await screen.findByRole('link', { name: 'c1' })
     await user.selectOptions(screen.getByLabelText('Origin'), 'Adopted')
@@ -154,29 +151,23 @@ describe('Clusters list', () => {
   })
 
   it('does not say there are no clusters when no cluster has the origin', async () => {
-    show(['viewer'], { clusters: [clusters[0]] })
+    show({ clusters: [clusters[0]] })
     const user = userEvent.setup()
     await screen.findByRole('link', { name: 'c1' })
     await user.selectOptions(screen.getByLabelText('Origin'), 'Adopted')
     expect(await screen.findByText('No clusters match')).toBeInTheDocument()
   })
 
-  it('links admins to the adopt page', async () => {
-    show(['admin'])
+  it('links to the adopt page', async () => {
+    show()
     expect(await screen.findByRole('link', { name: 'Adopt clusters' })).toHaveAttribute(
       'href',
       '/admin/adopt',
     )
   })
 
-  it('hides the adopt link from operators', async () => {
-    show(['operator'])
-    await screen.findByRole('link', { name: 'c1' })
-    expect(screen.queryByRole('link', { name: 'Adopt clusters' })).not.toBeInTheDocument()
-  })
-
   it('loads more with the cursor', async () => {
-    show(['viewer'], { next: 'p2' })
+    show({ next: 'p2' })
     const user = userEvent.setup()
     await screen.findByRole('link', { name: 'c1' })
     await user.click(screen.getByRole('button', { name: 'Load more' }))
@@ -185,7 +176,7 @@ describe('Clusters list', () => {
   })
 
   it('renders hostile text as text', async () => {
-    const { container } = show(['viewer'], {
+    const { container } = show({
       clusters: [
         {
           name: 'c1',
@@ -201,38 +192,21 @@ describe('Clusters list', () => {
     expect(container.querySelector('script, b, i')).toBeNull()
   })
 
-  it('shows an empty state for a viewer when there is no ArgoCD instance', async () => {
-    show(['viewer'], { argocd: [], clusters: [] })
-    expect(await screen.findByText('Add an ArgoCD instance first')).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /ArgoCD/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Onboard cluster' })).not.toBeInTheDocument()
-  })
-
-  it('links admins to the ArgoCD page from the empty state', async () => {
-    show(['admin'], { argocd: [], clusters: [] })
+  it('links to the ArgoCD page from the empty state', async () => {
+    show({ argocd: [], clusters: [] })
     expect(await screen.findByText('Add an ArgoCD instance first')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Add an ArgoCD instance' })).toHaveAttribute(
       'href',
       '/admin/argocd',
     )
-  })
-
-  it('hides the Onboard button from viewers', async () => {
-    show(['viewer'])
-    await screen.findByRole('link', { name: 'c1' })
     expect(screen.queryByRole('button', { name: 'Onboard cluster' })).not.toBeInTheDocument()
-  })
-
-  it('hides the Onboard button from operators', async () => {
-    show(['operator'])
-    await screen.findByRole('link', { name: 'c1' })
-    expect(screen.queryByRole('button', { name: 'Onboard cluster' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Adopt clusters' })).not.toBeInTheDocument()
   })
 })
 
 describe('Onboard dialog', () => {
   it('onboards by hand with labels and endpoint', async () => {
-    show(['admin'])
+    show()
     let body: Record<string, unknown> | undefined
     server.use(
       http.post('/v1/clusters', async ({ request }) => {
@@ -268,7 +242,7 @@ describe('Onboard dialog', () => {
   })
 
   it('sends token_ref for provided-token', async () => {
-    show(['admin'])
+    show()
     let body: Record<string, unknown> | undefined
     server.use(
       http.post('/v1/clusters', async ({ request }) => {
@@ -297,7 +271,7 @@ describe('Onboard dialog', () => {
   })
 
   it('hints a bad name and shows a server 422 detail', async () => {
-    show(['admin'])
+    show()
     server.use(
       http.post('/v1/clusters', () =>
         HttpResponse.json(
@@ -352,7 +326,7 @@ type Body = Record<string, unknown> & { access?: { kubeconfig?: string } }
 describe('Onboard from a kubeconfig', () => {
   // start opens the form with no inventory configured, and keeps each body.
   async function start(answers: (() => Response)[] = []) {
-    const { client } = show(['admin'], { inventories: [] })
+    const { client } = show({ inventories: [] })
     const bodies: Body[] = []
     server.use(
       http.post('/v1/clusters', async ({ request }) => {
@@ -573,7 +547,7 @@ describe('Onboard from a kubeconfig', () => {
 
 describe('Onboard from an inventory', () => {
   async function start(opts: Opts = {}) {
-    show(['admin'], opts)
+    show(opts)
     const bodies: Body[] = []
     server.use(
       http.post('/v1/clusters', async ({ request }) => {
@@ -671,7 +645,7 @@ describe('Onboard from an inventory', () => {
 
   it('keeps the inventory of the picked cluster when a new one comes first', async () => {
     const row = { name: 'main', type: 'http', errors: {}, error: '', revision: '' }
-    show(['admin'], { members: [member('c-a')] })
+    show({ members: [member('c-a')] })
     const bodies: Body[] = []
     let items = [row]
     server.use(
@@ -698,7 +672,7 @@ describe('Onboard from an inventory', () => {
   it('shows no form before it knows the inventories', async () => {
     let go = () => {}
     const wait = new Promise<void>((r) => (go = r))
-    show(['admin'])
+    show()
     server.use(
       http.get('/v1/inventories', async () => {
         await wait

@@ -4,7 +4,7 @@
 
 - [Install](setup/install.md): the Helm chart, the Secret, the first ArgoCD instance and how to verify the image.
 - [ArgoCD permissions](setup/argocd.md): the token runtime-manager needs per ArgoCD instance.
-- [Login](setup/login.md): browser login with a token or with an OpenID Connect provider, sessions and roles.
+- [Login](setup/login.md): the admin token, sessions and scripts.
 
 ## Tutorials
 
@@ -21,7 +21,7 @@
 - [Approval](concepts/approval.md): hold changes until they are approved.
 - [Events](concepts/events.md): send changes to a webhook.
 - [Import and adopt](concepts/import-and-adopt.md): take over addons that already run, after you adopt the cluster.
-- [UI](concepts/ui.md): the web UI and what each role sees.
+- [UI](concepts/ui.md): the web UI and its pages.
 - [Adapters](concepts/adapters.md): plug in your own systems.
 
 ## Reference

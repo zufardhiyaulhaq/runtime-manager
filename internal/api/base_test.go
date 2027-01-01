@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -16,10 +17,8 @@ import (
 
 	apispec "github.com/zufardhiyaulhaq/runtime-manager/api"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/api"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/statictoken"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
 )
 
 func TestOpenAPIValid(t *testing.T) {
@@ -32,49 +31,78 @@ func TestOpenAPIValid(t *testing.T) {
 	}
 }
 
-func TestEveryOperationHasAction(t *testing.T) {
+func TestEveryOperationHasRoute(t *testing.T) {
 	doc, err := openapi3.NewLoader().LoadFromData(apispec.OpenAPI)
 	if err != nil {
 		t.Fatal(err)
 	}
-	actions := api.Actions()
+	open := api.Open()
 	seen := map[string]bool{}
 	for path, item := range doc.Paths.Map() {
 		for method, op := range item.Operations() {
 			seen[op.OperationID] = true
-			if _, ok := actions[op.OperationID]; !ok {
-				t.Errorf("%s %s (%s) has no route/action", method, path, op.OperationID)
+			if _, ok := open[op.OperationID]; !ok {
+				t.Errorf("%s %s (%s) has no route", method, path, op.OperationID)
 			}
 		}
 	}
-	for id := range actions {
+	for id := range open {
 		if !seen[id] {
 			t.Errorf("route %s is not in openapi.yaml", id)
 		}
 	}
-	// Every action is a known one, and only the routes that say so need no
-	// login. In openapi.yaml such a route has "security: []".
-	known := map[adapter.Action]bool{adapter.ActionRead: true, adapter.ActionWriteInstance: true, adapter.ActionAdmin: true, api.ActionAnonymous: true, api.ActionSelf: true}
+	// Only the routes that say so need no login. In openapi.yaml such a route
+	// has "security: []".
 	var anon []string
-	for id, a := range actions {
-		if !known[a] {
-			t.Errorf("route %s has unknown action %q", id, a)
-		}
-		if a == api.ActionAnonymous {
+	for id, o := range open {
+		if o {
 			anon = append(anon, id)
 		}
 	}
 	sort.Strings(anon)
-	if want := []string{"approvalCallback", "authCallback", "authLogin", "authTokenLogin", "syncCatalogSource"}; !slices.Equal(anon, want) {
-		t.Errorf("anonymous routes = %v, want %v", anon, want)
+	if want := []string{"approvalCallback", "authTokenLogin", "syncCatalogSource"}; !slices.Equal(anon, want) {
+		t.Errorf("open routes = %v, want %v", anon, want)
 	}
 	for path, item := range doc.Paths.Map() {
 		for method, op := range item.Operations() {
 			noLogin := op.Security != nil && len(*op.Security) == 0
-			if noLogin != (actions[op.OperationID] == api.ActionAnonymous) {
-				t.Errorf("%s %s (%s): security: [] is %v, but the route action is %q", method, path, op.OperationID, noLogin, actions[op.OperationID])
+			if noLogin != open[op.OperationID] {
+				t.Errorf("%s %s (%s): security: [] is %v, but the route is open: %v", method, path, op.OperationID, noLogin, open[op.OperationID])
 			}
 		}
+	}
+}
+
+// TestEveryRouteNeedsLogin walks the contract, so a new route is in it by
+// itself: with no login and with a wrong token each route that is not open
+// answers 401, before it looks at anything else.
+func TestEveryRouteNeedsLogin(t *testing.T) {
+	doc, err := openapi3.NewLoader().LoadFromData(apispec.OpenAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, params, n := baseHandler(t, nil), regexp.MustCompile(`\{\w+\}`), 0
+	for path, item := range doc.Paths.Map() {
+		for method, op := range item.Operations() {
+			if api.Open()[op.OperationID] {
+				continue
+			}
+			n++
+			for _, auth := range []string{"", "Bearer wrong-token", "Bearer ", "Basic YWRtaW46YWRtaW4tdG9rZW4="} {
+				r := httptest.NewRequest(method, params.ReplaceAllString(path, "x"), strings.NewReader("{}"))
+				if auth != "" {
+					r.Header.Set("Authorization", auth)
+				}
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, r)
+				if rec.Code != 401 {
+					t.Errorf("%s %s with %q = %d, want 401", method, path, auth, rec.Code)
+				}
+			}
+		}
+	}
+	if n < 50 {
+		t.Errorf("walked %d routes; the contract has more", n)
 	}
 }
 
@@ -133,11 +161,7 @@ func baseHandler(t *testing.T, logs *bytes.Buffer) http.Handler {
 	}
 	return api.NewHandler(api.Deps{
 		Logger: slog.New(slog.NewTextHandler(logs, nil)),
-		Authenticators: []adapter.Authenticator{statictoken.New([]statictoken.Token{
-			{Name: "viewer", Token: "viewer-token", Groups: []string{"view"}},
-			{Name: "admin", Token: "admin-token", Groups: []string{"admins"}},
-		})},
-		Authorizer: roles.New([]string{"admins"}, []string{"ops"}, []string{"view"}),
+		Login:  &login.Login{Token: "admin-token"},
 	})
 }
 
@@ -149,16 +173,6 @@ func TestNoLogin401Problem(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"status":401`) {
 		t.Errorf("body = %s", rec.Body)
-	}
-}
-
-func TestViewerCannotWrite403(t *testing.T) {
-	rec := httptest.NewRecorder()
-	r := httptest.NewRequest("PUT", "/v1/clusters/c1/instances/x", strings.NewReader(`{"addon":"x"}`))
-	r.Header.Set("Authorization", "Bearer viewer-token")
-	baseHandler(t, nil).ServeHTTP(rec, r)
-	if rec.Code != 403 {
-		t.Fatalf("code = %d", rec.Code)
 	}
 }
 

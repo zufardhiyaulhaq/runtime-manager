@@ -2,12 +2,14 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, request, test, type Page } from '@playwright/test'
 
-// One flow through the real server, Dex and ArgoCD (see test/e2e, TestE2EUI):
-// log in, look around, adopt a cluster and release it, install an addon from
-// the form, wait for it, uninstall it, sign out. axe checks each main page on
-// the way.
+// One flow through the real server and ArgoCD (see test/e2e, TestE2EUI): log in
+// with the admin token, look around, adopt a cluster and release it, install an
+// addon from the form, wait for it, uninstall it, log out. axe checks each main
+// page on the way.
 
 const cluster = process.env.RM_E2E_CLUSTER ?? ''
+// The admin token of the server.
+const token = process.env.RM_E2E_TOKEN ?? ''
 const addon = process.env.RM_E2E_ADDON ?? 'podinfo-ui'
 // An ArgoCD cluster record that someone else made, with the label env=test.
 const adopt = process.env.RM_E2E_ADOPT ?? ''
@@ -80,14 +82,22 @@ async function waitForOperation(page: Page, kind: string) {
   }
 }
 
-test('log in, adopt, release, install, uninstall and sign out', async ({ page, baseURL }) => {
+test('log in, adopt, release, install, uninstall and log out', async ({ page, baseURL }) => {
   expect(cluster, 'RM_E2E_CLUSTER names the target cluster').not.toBe('')
+  expect(token, 'RM_E2E_TOKEN is the admin token').not.toBe('')
   expect(adopt, 'RM_E2E_ADOPT names the record to adopt').not.toBe('')
 
-  await test.step('log in through the provider', async () => {
-    const dex = page.waitForRequest((r) => new URL(r.url()).pathname.startsWith('/dex/auth'))
+  await test.step('log in with the token', async () => {
     await page.goto('/')
-    await dex
+    await page.waitForURL((u) => u.pathname === '/login')
+    const input = page.getByLabel('Token', { exact: true })
+    const submit = page.getByRole('button', { name: 'Log in', exact: true })
+    await checkA11y(page, 'Login')
+    await input.fill('not-the-admin-token')
+    await submit.click()
+    await expect(page.getByRole('alert')).toHaveText('This token is not valid.')
+    await input.fill(token)
+    await submit.click()
     await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible()
     expect(new URL(page.url()).pathname).toBe('/')
   })
@@ -239,16 +249,16 @@ test('log in, adopt, release, install, uninstall and sign out', async ({ page, b
     await waitForOperation(page, 'uninstall')
   })
 
-  await test.step('sign out', async () => {
+  await test.step('log out', async () => {
     const session = (await page.context().cookies()).find((c) => c.name.endsWith('rm_session'))
     expect(session, 'a session cookie after the login').toBeDefined()
     const logout = page.waitForResponse(
       (r) => new URL(r.url()).pathname === '/auth/logout' && r.request().method() === 'POST',
     )
-    const toLogin = page.waitForRequest((r) => new URL(r.url()).pathname === '/auth/login')
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await page.getByRole('button', { name: 'Log out' }).click()
     expect((await logout).status()).toBe(204)
-    await toLogin
+    await page.waitForURL((u) => u.pathname === '/login')
+    await expect(page.getByLabel('Token', { exact: true })).toBeVisible()
     // The old session no longer works.
     const api = await request.newContext({
       baseURL,

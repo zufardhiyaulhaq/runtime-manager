@@ -78,12 +78,11 @@ a pod that crashes.
 */}}
 {{- define "runtime-manager.validate" -}}
 {{- if not .Values.existingSecret -}}
-{{- fail "existingSecret is required: the name of the Secret that holds DATABASE_URL, RUNTIME_MANAGER_DB_KEY and the env vars the config names" -}}
+{{- fail "existingSecret is required: the name of the Secret that holds DATABASE_URL, RUNTIME_MANAGER_DB_KEY, RM_ADMIN_TOKEN and the env vars the config names" -}}
 {{- end -}}
 {{- $cfg := .Values.config | default dict -}}
-{{- $auth := $cfg.auth | default dict -}}
-{{- if and (kindIs "map" $auth.oidc) (not $cfg.external_url) -}}
-{{- fail "config.external_url is required when config.auth.oidc is set: it builds the login callback URL" -}}
+{{- if hasKey $cfg "auth" -}}
+{{- fail "config.auth is gone, with the roles, the static tokens and SSO: remove it, and put the admin token in RM_ADMIN_TOKEN of existingSecret" -}}
 {{- end -}}
 {{- if .Values.ingress.enabled -}}
 {{- if not .Values.ingress.hosts -}}

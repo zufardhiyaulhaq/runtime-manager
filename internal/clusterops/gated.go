@@ -28,7 +28,7 @@ func (s *Service) gateFor(kind string, cl store.Cluster) string {
 // Operation and writes the "<kind>-requested" audit row ("release-requested"
 // for the offboard of an adopted cluster). The cluster row does not change.
 // params are the Operation params; request is what the audit row shows.
-func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, gate string, cl store.Cluster, params, request any) (store.Operation, error) {
+func (s *Service) requestGated(ctx context.Context, actor, kind, gate string, cl store.Cluster, params, request any) (store.Operation, error) {
 	var op store.Operation
 	raw, err := json.Marshal(params)
 	if err != nil {
@@ -55,12 +55,12 @@ func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, g
 			return fail(http.StatusConflict, "cluster %s is %s; this needs a READY cluster", cl.Name, cur.State)
 		}
 		if op, err = tx.CreateOperation(store.Operation{Kind: kind, Cluster: cl.Name, State: store.OpWaitingApproval,
-			Gate: gate, Params: raw, Actor: p.Subject}); err != nil {
+			Gate: gate, Params: raw, Actor: actor}); err != nil {
 			return err
 		}
 		// The audit row holds the cluster as the API shows it: no auth
 		// config, no material.
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: action + "-requested", ObjectKind: "cluster", ObjectKey: cl.Name,
+		return tx.Audit(store.AuditEntry{Actor: actor, Action: action + "-requested", ObjectKind: "cluster", ObjectKey: cl.Name,
 			Before: cur, After: map[string]any{"operation": op.ID, "gate": gate, "request": request}})
 	})
 	return op, err

@@ -65,14 +65,13 @@ const unknownField = "json: unknown field "
 // .../overlays, with the fields a client may send. Any other field is an
 // error.
 type addonFile struct {
-	Name                string   `json:"name"`
-	Category            string   `json:"category"`
-	Type                string   `json:"type"`
-	TargetNamespace     string   `json:"target_namespace"`
-	DependsOn           []string `json:"depends_on"`
-	AllowFreeformValues bool     `json:"allow_freeform_values"`
-	InstallSelector     string   `json:"install_selector"`
-	UninstallPolicy     string   `json:"uninstall_policy"`
+	Name            string   `json:"name"`
+	Category        string   `json:"category"`
+	Type            string   `json:"type"`
+	TargetNamespace string   `json:"target_namespace"`
+	DependsOn       []string `json:"depends_on"`
+	InstallSelector string   `json:"install_selector"`
+	UninstallPolicy string   `json:"uninstall_policy"`
 }
 
 type versionFile struct {
@@ -190,7 +189,7 @@ func parseFolder(addon string, files map[string][]byte) (AddonFiles, []string, [
 				continue
 			}
 			af.Addon = store.Addon{Name: addon, Category: f.Category, Type: f.Type, TargetNamespace: f.TargetNamespace, DependsOn: f.DependsOn,
-				AllowFreeformValues: f.AllowFreeformValues, InstallSelector: f.InstallSelector, UninstallPolicy: f.UninstallPolicy}
+				InstallSelector: f.InstallSelector, UninstallPolicy: f.UninstallPolicy}
 			if err := CheckAddon(af.Addon); err != nil {
 				bad(p, err)
 			}

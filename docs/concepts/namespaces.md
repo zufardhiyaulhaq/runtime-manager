@@ -9,7 +9,7 @@ PUT    /v1/clusters/<c>/namespaces/<ns>      {"labels": {...}, "annotations": {.
 DELETE /v1/clusters/<c>/namespaces/<ns>
 ```
 
-`PUT` and `DELETE` need the operator role. The cluster must be `READY`.
+The cluster must be `READY`.
 
 ## The chart
 
@@ -47,7 +47,7 @@ To change or remove a namespace, send its `ETag` in `If-Match`. A `PUT` replaces
 
 ## In the UI
 
-Open the cluster and pick the **Namespaces** tab. The operator and admin roles see these actions. Viewers see the list only.
+Open the cluster and pick the **Namespaces** tab. It has these actions.
 
 - **Create namespace**: type the name (a DNS label) and add label and annotation rows. Press **Create**.
 - **Edit** on a row: change the labels and annotations, and press **Save**. Save replaces all of them. When somebody else changed the namespace after you opened the dialog, the dialog says so. Press **Reload** to see the new values, then make your change again.

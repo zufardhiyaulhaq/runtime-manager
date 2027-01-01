@@ -2,7 +2,7 @@
 # Creates 3 kind clusters: rm-argocd runs ArgoCD and a Helm chart server,
 # rm-target-1 and rm-target-2 receive addons. Also an ArgoCD account scoped
 # like spec section 11, the Secrets the k8s-secret credential store reads,
-# a Postgres container and a Dex container (the login provider). Also the
+# and a Postgres container. Also the
 # Playwright browser for the UI e2e (not with RM_E2E_SKIP_UI=1). Writes
 # test/e2e/.work/env for e2e_test.go. Uses its own kubeconfig files. .work
 # is git-ignored and only its owner can read it. After a run that was stopped
@@ -30,14 +30,8 @@ KIND=(go run "sigs.k8s.io/kind@$KIND_VERSION")
 # any program, so one of them can be taken.
 ARGO_PORT=${ARGO_PORT:-18080}
 PG_PORT=${PG_PORT:-15433}
-# Dex (login e2e) and the API of runtime-manager use fixed ports: the
-# redirect URI that Dex allows names the API port.
-DEX_PORT=${DEX_PORT:-15560}
+# The API of runtime-manager uses a fixed port: external_url names it.
 RM_API_PORT=${RM_API_PORT:-15561}
-DEX_ISSUER=http://127.0.0.1:$DEX_PORT/dex
-DEX_CLIENT_ID=rm-e2e
-# A test value, not a real secret.
-DEX_CLIENT_SECRET=rm-e2e-client-secret
 CLUSTERS=(rm-argocd rm-target-1 rm-target-2)
 # The names of every ArgoCD cluster record the tests make (the constants at the
 # top of e2e_test.go).
@@ -239,17 +233,6 @@ fi
 # -h: the temporary server of the first start listens only on the socket.
 for _ in $(seq 30); do docker exec rm-e2e-pg pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 1; done
 
-# Dex: started again on every run, so it always has the current config. Its
-# storage is in memory. The config file must be readable by the Dex user.
-sed -e "s|DEX_PORT|$DEX_PORT|" -e "s|RM_API_PORT|$RM_API_PORT|" -e "s|RM_CLIENT_SECRET|$DEX_CLIENT_SECRET|" dex.yaml > "$WORK/dex.yaml"
-chmod 644 "$WORK/dex.yaml"
-docker rm -f rm-e2e-dex >/dev/null 2>&1 || true
-docker run -d --name rm-e2e-dex -p "127.0.0.1:$DEX_PORT:5556" -v "$WORK/dex.yaml:/etc/dex/rm-e2e.yaml:ro" "$DEX_IMAGE" dex serve /etc/dex/rm-e2e.yaml >/dev/null
-for _ in $(seq 60); do curl -fs "$DEX_ISSUER/.well-known/openid-configuration" >/dev/null && break; sleep 1; done
-curl -fs "$DEX_ISSUER/.well-known/openid-configuration" >/dev/null || { echo "Dex is not reachable at $DEX_ISSUER; see: docker logs rm-e2e-dex" >&2; exit 1; }
-
-# E2E_DEX_EMAIL is the user of the mockCallback connector in dex.yaml. It has
-# no password, so E2E_DEX_PASSWORD is empty.
 cat > "$WORK/env" <<ENV
 E2E_ARGOCD_URL=http://localhost:$ARGO_PORT
 E2E_ARGOCD_TOKEN=$TOKEN
@@ -267,10 +250,5 @@ E2E_CHART_NAME=$CHART_NAME
 E2E_CHART_OLD=$CHART_OLD
 E2E_CHART_NEW=$CHART_NEW
 E2E_API_PORT=$RM_API_PORT
-E2E_DEX_ISSUER=$DEX_ISSUER
-E2E_DEX_CLIENT_ID=$DEX_CLIENT_ID
-E2E_DEX_CLIENT_SECRET=$DEX_CLIENT_SECRET
-E2E_DEX_EMAIL=kilgore@kilgore.trout
-E2E_DEX_PASSWORD=
 ENV
 echo "e2e environment ready: $WORK/env"

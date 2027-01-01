@@ -24,7 +24,7 @@ func (h *harness) catalog() {
 	}{
 		{"/v1/addons", map[string]any{"name": "a", "target_namespace": "a-ns"}},
 		{"/v1/addons", map[string]any{"name": "b", "target_namespace": "b-ns", "depends_on": []string{"a"}}},
-		{"/v1/addons", map[string]any{"name": "free", "target_namespace": "free", "allow_freeform_values": true}},
+		{"/v1/addons", map[string]any{"name": "free", "target_namespace": "free"}},
 		{"/v1/addons/a/versions", map[string]any{"version": "1.0.0", "artifact": art("1.0.0"), "status": "default", "values_schema": schema,
 			"default_values":   map[string]any{"replicas": 1, "name": "{{ .Cluster.Name }}-{{ .Instance }}"},
 			"requires_secrets": []map[string]any{{"name": "a-creds", "namespace": "a-ns"}}}},
@@ -51,7 +51,7 @@ func (h *harness) ready() {
 
 func put(h *harness, name string, body map[string]any, hdr ...string) resp {
 	h.t.Helper()
-	return h.as("ops-token", "PUT", "/v1/clusters/c1/instances/"+name, body, hdr...)
+	return h.as("admin-token", "PUT", "/v1/clusters/c1/instances/"+name, body, hdr...)
 }
 
 func opsCount(h *harness) int {
@@ -72,7 +72,7 @@ func TestPutCreatesInstanceAndOperation(t *testing.T) {
 	if inst["generation"] != float64(1) || inst["version"] != "1.0.0" || inst["namespace"] != "a-ns" {
 		t.Errorf("instance = %v", inst)
 	}
-	if op["kind"] != "install" || op["state"] != "RUNNING" || op["target_generation"] != float64(1) || op["actor"] != "token:ops" {
+	if op["kind"] != "install" || op["state"] != "RUNNING" || op["target_generation"] != float64(1) || op["actor"] != "admin" {
 		t.Errorf("operation = %v", op)
 	}
 	a := h.do("GET", "/v1/audit?object=instance/c1/a", nil)
@@ -169,29 +169,17 @@ func TestPutMissingDependency422(t *testing.T) {
 	}
 }
 
-func TestPutFreeformOperator422(t *testing.T) {
+// TestPutFreeform: a value that the schema does not declare is stored, and the
+// instance is marked. The old column of the addon says nothing any more.
+func TestPutFreeform(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
-	if r := put(h, "a", map[string]any{"addon": "a", "values": map[string]any{"extra": 1}}); r.Code != 422 || !strings.Contains(r.Body.String(), "extra") {
-		t.Fatalf("code %d %s", r.Code, r.Body)
-	}
-}
-
-func TestPutFreeformAdminSetsFlag(t *testing.T) {
-	h := newHarness(t)
-	h.ready()
-	r := h.do("PUT", "/v1/clusters/c1/instances/a", map[string]any{"addon": "a", "values": map[string]any{"extra": 1}})
-	if r.Code != 201 || r.json(t)["instance"].(map[string]any)["freeform"] != true {
-		t.Fatalf("code %d %s", r.Code, r.Body)
-	}
-}
-
-func TestPutFreeformAddonFlag(t *testing.T) {
-	h := newHarness(t)
-	h.ready()
-	r := put(h, "free", map[string]any{"addon": "free", "values": map[string]any{"extra": 1}})
-	if r.Code != 201 || r.json(t)["instance"].(map[string]any)["freeform"] != true {
-		t.Fatalf("code %d %s", r.Code, r.Body)
+	for name, flag := range map[string]string{"a": "false", "b": "true"} {
+		h.exec(`UPDATE addons SET allow_freeform_values = ` + flag + ` WHERE name = 'a'`)
+		r := put(h, name, map[string]any{"addon": "a", "values": map[string]any{"extra": 1}})
+		if r.Code != 201 || r.json(t)["instance"].(map[string]any)["freeform"] != true {
+			t.Errorf("column %s: %d %s", flag, r.Code, r.Body)
+		}
 	}
 }
 
@@ -255,7 +243,7 @@ func TestDeleteRefusedWhileDependent409(t *testing.T) {
 	h.ready()
 	ra := put(h, "a", map[string]any{"addon": "a"})
 	put(h, "b", map[string]any{"addon": "b"})
-	if r := h.as("ops-token", "DELETE", "/v1/clusters/c1/instances/a", nil, "If-Match", etag(ra)); r.Code != 409 || !strings.Contains(r.Body.String(), "b") {
+	if r := h.as("admin-token", "DELETE", "/v1/clusters/c1/instances/a", nil, "If-Match", etag(ra)); r.Code != 409 || !strings.Contains(r.Body.String(), "b") {
 		t.Fatalf("code %d %s", r.Code, r.Body)
 	}
 }
@@ -264,7 +252,7 @@ func TestDeleteCreatesUninstall(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
 	ra := put(h, "a", map[string]any{"addon": "a"})
-	r := h.as("ops-token", "DELETE", "/v1/clusters/c1/instances/a", nil, "If-Match", etag(ra))
+	r := h.as("admin-token", "DELETE", "/v1/clusters/c1/instances/a", nil, "If-Match", etag(ra))
 	if r.Code != 202 || r.json(t)["kind"] != "uninstall" || r.json(t)["state"] != "RUNNING" {
 		t.Fatalf("code %d %s", r.Code, r.Body)
 	}
@@ -272,7 +260,7 @@ func TestDeleteCreatesUninstall(t *testing.T) {
 	if g["desired"] != false || g["generation"] != float64(2) {
 		t.Errorf("instance = %v", g)
 	}
-	if r := h.as("ops-token", "DELETE", "/v1/clusters/c1/instances/a", nil); r.Code != 428 {
+	if r := h.as("admin-token", "DELETE", "/v1/clusters/c1/instances/a", nil); r.Code != 428 {
 		t.Errorf("no If-Match: %d", r.Code)
 	}
 }
@@ -282,7 +270,7 @@ func TestPreviewWritesNothing(t *testing.T) {
 	h.ready()
 	var auditBefore int
 	_ = h.store.Pool().QueryRow(context.Background(), `SELECT count(*) FROM audit_log`).Scan(&auditBefore)
-	r := h.as("ops-token", "POST", "/v1/clusters/c1/instances/a:preview", map[string]any{"addon": "a", "values": map[string]any{"replicas": 2}})
+	r := h.as("admin-token", "POST", "/v1/clusters/c1/instances/a:preview", map[string]any{"addon": "a", "values": map[string]any{"replicas": 2}})
 	if r.Code != 200 {
 		t.Fatalf("preview: %d %s", r.Code, r.Body)
 	}

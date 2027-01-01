@@ -120,7 +120,7 @@ func TestGatedInstallWaits(t *testing.T) {
 	if _, ok := r.json(t)["instance"]; ok {
 		t.Errorf("a new install has no instance yet: %s", r.Body)
 	}
-	if op.ApprovalRef != "CHG-1" || op.Actor != "token:ops" || op.GateRef != "ref-1" {
+	if op.ApprovalRef != "CHG-1" || op.Actor != "admin" || op.GateRef != "ref-1" {
 		t.Errorf("operation = %+v", op)
 	}
 	var prm struct {
@@ -245,7 +245,7 @@ func TestGatedUninstall(t *testing.T) {
 	h.startReconciler(config.Reconcile{})
 	h.installGated()
 	before := h.instance("g")
-	r := h.as("ops-token", "DELETE", "/v1/clusters/c1/instances/g", nil, "If-Match", `"`+itoa(before.RV)+`"`)
+	r := h.as("admin-token", "DELETE", "/v1/clusters/c1/instances/g", nil, "If-Match", `"`+itoa(before.RV)+`"`)
 	op := waiting(h, r, "uninstall")
 	if inst := r.json(t)["instance"].(map[string]any); inst["desired"] != true || inst["generation"] != float64(1) {
 		t.Errorf("body instance = %v", inst)
@@ -339,7 +339,7 @@ func TestUngatedUnchanged(t *testing.T) {
 	if r.Code != 200 || r.json(t)["operation"].(map[string]any)["state"] != "RUNNING" {
 		t.Fatalf("update: %d %s", r.Code, r.Body)
 	}
-	d := h.as("ops-token", "DELETE", "/v1/clusters/c1/instances/a", nil, "If-Match", etag(r))
+	d := h.as("admin-token", "DELETE", "/v1/clusters/c1/instances/a", nil, "If-Match", etag(r))
 	if d.Code != 202 || d.json(t)["kind"] != "uninstall" || d.json(t)["state"] != "RUNNING" {
 		t.Fatalf("delete: %d %s", d.Code, d.Body)
 	}
@@ -354,8 +354,8 @@ func TestUngatedUnchanged(t *testing.T) {
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 // freeGatedReady is a READY cluster c1 with addon gated whose only version
-// 1.0.0 declares "replicas" and "extra". flag is allow_freeform_values.
-func freeGatedReady(t *testing.T, flag bool) *harness {
+// 1.0.0 declares "replicas" and "extra".
+func freeGatedReady(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
 	h.ready()
@@ -363,7 +363,7 @@ func freeGatedReady(t *testing.T, flag bool) *harness {
 		"replicas": map[string]any{"type": "integer"},
 		"extra":    map[string]any{"type": "integer"},
 	}}
-	if r := h.do("POST", "/v1/addons", map[string]any{"name": gatedAddon, "target_namespace": "gated-ns", "allow_freeform_values": flag}); r.Code != 201 {
+	if r := h.do("POST", "/v1/addons", map[string]any{"name": gatedAddon, "target_namespace": "gated-ns"}); r.Code != 201 {
 		t.Fatalf("seed addon: %d %s", r.Code, r.Body)
 	}
 	if r := h.do("POST", "/v1/addons/gated/versions", map[string]any{"version": "1.0.0", "status": "default", "values_schema": schema,
@@ -381,42 +381,29 @@ func (h *harness) patchGated(path string, body map[string]any) {
 	}
 }
 
-const freeformMsg = "values other are outside the addon's schema; free-form values need the addon flag or an admin"
-
-func TestApproveFreeformAfterFlagRevokedFails(t *testing.T) {
-	h := freeGatedReady(t, true)
-	op := waiting(h, put(h, "g", map[string]any{"addon": gatedAddon, "values": map[string]any{"other": 1}}), "install")
-	h.patchGated("/v1/addons/gated", map[string]any{"allow_freeform_values": false})
-	h.decide(adapter.ApprovalApproved, "")
-	if got := h.op(op.ID); got.State != store.OpFailed || got.Message != freeformMsg {
-		t.Errorf("op = %s %q", got.State, got.Message)
-	}
-	if g := h.do("GET", "/v1/clusters/c1/instances/g", nil); g.Code != 404 {
-		t.Errorf("GET instance: %d %s", g.Code, g.Body)
-	}
-}
-
-func TestApproveAfterSchemaNarrowedFails(t *testing.T) {
-	h := freeGatedReady(t, false)
+// TestApproveAfterSchemaNarrowed: a value that the schema of today does not
+// declare any more is free-form, and the approval still applies it.
+func TestApproveAfterSchemaNarrowed(t *testing.T) {
+	h := freeGatedReady(t)
 	op := waiting(h, put(h, "g", map[string]any{"addon": gatedAddon, "values": map[string]any{"extra": 1}}), "install")
 	h.patchGated("/v1/addons/gated/versions/1.0.0", map[string]any{"values_schema": map[string]any{"type": "object",
 		"properties": map[string]any{"replicas": map[string]any{"type": "integer"}}}})
 	h.decide(adapter.ApprovalApproved, "")
-	want := "values extra are outside the addon's schema; free-form values need the addon flag or an admin"
-	if got := h.op(op.ID); got.State != store.OpFailed || got.Message != want {
-		t.Errorf("op = %s %q", got.State, got.Message)
+	if got := h.op(op.ID); got.State != store.OpRunning {
+		t.Fatalf("op = %s %q", got.State, got.Message)
 	}
-	if g := h.do("GET", "/v1/clusters/c1/instances/g", nil); g.Code != 404 {
-		t.Errorf("GET instance: %d %s", g.Code, g.Body)
+	if inst := h.instance("g"); !inst.Freeform || inst.Values["extra"] != float64(1) {
+		t.Errorf("row = %+v", inst)
 	}
 }
 
-func TestApproveAdminFreeformAfterFlagRevoked(t *testing.T) {
-	h := freeGatedReady(t, true)
-	op := waiting(h, h.do("PUT", "/v1/clusters/c1/instances/g", map[string]any{"addon": gatedAddon, "values": map[string]any{"other": 1}}), "install")
-	// The admin may write free-form values without the addon flag; the
-	// request stored that role.
-	h.patchGated("/v1/addons/gated", map[string]any{"allow_freeform_values": false})
+// TestApproveOldFreeformRequest: 0.7.0 stored with a request whether the role
+// of the caller allowed free-form values. A request that waits since then is
+// read and applied, whatever it says.
+func TestApproveOldFreeformRequest(t *testing.T) {
+	h := freeGatedReady(t)
+	op := waiting(h, put(h, "g", map[string]any{"addon": gatedAddon, "values": map[string]any{"other": 1}}), "install")
+	h.exec(`UPDATE operations SET params = params || '{"freeform_role": false}' WHERE id = '` + op.ID + `'`)
 	h.decide(adapter.ApprovalApproved, "")
 	if got := h.op(op.ID); got.State != store.OpRunning {
 		t.Fatalf("op = %s %q", got.State, got.Message)

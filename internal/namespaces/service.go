@@ -10,7 +10,6 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 // Error is a refused write with its HTTP status.
@@ -89,7 +88,7 @@ func unmanage(tx *store.Tx, actor string, locked store.Namespace) error {
 // stays. The namespace itself stays on the cluster. It returns no Operation
 // when the write is done. When an approval rule matches, the row does not
 // change and the returned Operation is WAITING_APPROVAL.
-func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, ns string, ifMatch int64) (*store.Operation, error) {
+func (s *Service) Delete(ctx context.Context, actor, cluster, ns string, ifMatch int64) (*store.Operation, error) {
 	cur, err := s.Store.GetNamespace(ctx, cluster, ns)
 	if err != nil {
 		return nil, err
@@ -102,7 +101,7 @@ func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, ns s
 		return nil, err
 	}
 	if gate != "" {
-		return s.requestDelete(ctx, p, gate, cur)
+		return s.requestDelete(ctx, actor, gate, cur)
 	}
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
 		locked, err := lockRow(tx, cluster, ns, cur.RV)
@@ -112,7 +111,7 @@ func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, ns s
 		if !locked.Desired {
 			return nil // already unmanaged
 		}
-		return unmanage(tx, p.Subject, locked)
+		return unmanage(tx, actor, locked)
 	})
 	return nil, err
 }
@@ -138,7 +137,7 @@ func (s *Service) gateFor(ctx context.Context, cur store.Namespace) (string, err
 // checks it is still cur, creates the waiting Operation and writes the
 // "namespace-delete-requested" audit row. The row does not change. After the
 // commit it asks the gate.
-func (s *Service) requestDelete(ctx context.Context, p adapter.Principal, gate string, cur store.Namespace) (*store.Operation, error) {
+func (s *Service) requestDelete(ctx context.Context, actor, gate string, cur store.Namespace) (*store.Operation, error) {
 	var prm deleteParams
 	prm.Request.Namespace, prm.RV = cur.Name, cur.RV
 	raw, err := json.Marshal(prm)
@@ -157,10 +156,10 @@ func (s *Service) requestDelete(ctx context.Context, p adapter.Principal, gate s
 			return err
 		}
 		if op, err = tx.CreateOperation(store.Operation{Kind: approval.KindNamespaceDelete, Cluster: cur.Cluster, State: store.OpWaitingApproval,
-			Gate: gate, Params: raw, Actor: p.Subject}); err != nil {
+			Gate: gate, Params: raw, Actor: actor}); err != nil {
 			return err
 		}
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "namespace-delete-requested", ObjectKind: "namespace", ObjectKey: cur.Cluster + "/" + cur.Name,
+		return tx.Audit(store.AuditEntry{Actor: actor, Action: "namespace-delete-requested", ObjectKind: "namespace", ObjectKey: cur.Cluster + "/" + cur.Name,
 			Before: locked, After: map[string]any{"operation": op.ID, "gate": gate, "request": prm.Request}})
 	})
 	if err != nil {

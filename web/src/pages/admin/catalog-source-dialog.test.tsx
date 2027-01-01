@@ -3,12 +3,10 @@ import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../test/msw'
-import { renderWithProviders, useUser } from '../../test/utils'
+import { loggedIn, renderWithProviders } from '../../test/utils'
 import { DeleteSourceDialog, SourceDialog } from './catalog-source-dialog'
 
 vi.mock('../../api/redirect', () => ({ redirectToLogin: vi.fn() }))
-
-const loginAs = useUser
 
 const git = {
   name: 'platform',
@@ -41,7 +39,7 @@ let calls: Call[] = []
 
 beforeEach(() => {
   calls = []
-  loginAs(['admin'])
+  loggedIn()
 })
 
 // answer records each write and gives it this answer.

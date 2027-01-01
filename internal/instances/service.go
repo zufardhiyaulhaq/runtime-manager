@@ -65,9 +65,8 @@ type PreviewOptions struct {
 
 // Service applies the write rules.
 type Service struct {
-	Store      *store.Store
-	Drivers    map[string]adapter.Driver
-	Authorizer adapter.Authorizer
+	Store   *store.Store
+	Drivers map[string]adapter.Driver
 	// AppNamespace gives the namespace Applications live in for an ArgoCD instance.
 	AppNamespace func(ctx context.Context, argocdInstance string) (string, error)
 	// Approval decides which writes wait for approval. nil: no write waits.
@@ -117,8 +116,6 @@ type plan struct {
 	next     store.Instance
 	values   map[string]any
 	app      argocd.Application
-	// outside lists the values the schema does not declare (free-form).
-	outside []string
 	// valuesError is why the schema refuses values. Only ruleOptions.allowInvalid lets
 	// such a plan through.
 	valuesError string
@@ -152,39 +149,9 @@ const (
 	namespacesDriver = "argocd-helm"
 )
 
-// check runs every write rule but the ones that opts skips, and builds the
-// result. It writes nothing.
-func (s *Service) check(ctx context.Context, p adapter.Principal, clusterName, name string, req PutRequest, opts ruleOptions) (*plan, error) {
-	pl, err := s.writeRules(ctx, clusterName, name, req, opts)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.authorize(p, pl); err != nil {
-		return nil, err
-	}
-	return pl, nil
-}
-
-// authorize runs the one write rule that needs the caller's role. See
-// freeformRule.
-func (s *Service) authorize(p adapter.Principal, pl *plan) error {
-	return freeformRule(pl, s.Authorizer.Allow(p, adapter.ActionFreeform))
-}
-
-// freeformRule: values outside the schema need the addon flag or the
-// free-form role. role is whether the caller has that role. A request runs
-// it with the caller's role; an approval runs it again with the role the
-// request stored (never the gate's) and today's flag and schema.
-func freeformRule(pl *plan, role bool) error {
-	if len(pl.outside) > 0 && !pl.addon.AllowFreeformValues && !role {
-		return fail(http.StatusUnprocessableEntity, "values %s are outside the addon's schema; free-form values need the addon flag or an admin", strings.Join(pl.outside, ", "))
-	}
-	return nil
-}
-
 // rules runs the catalog, version, schema and cluster rules in order and
-// builds the result. It needs no caller, so an approval runs it again on
-// today's catalog. It writes nothing.
+// builds the result. An approval runs it again on today's catalog. It writes
+// nothing.
 func (s *Service) rules(ctx context.Context, clusterName, name string, req PutRequest) (*plan, error) {
 	return s.writeRules(ctx, clusterName, name, req, ruleOptions{})
 }
@@ -280,8 +247,7 @@ func (s *Service) writeRules(ctx context.Context, clusterName, name string, req 
 	if err != nil {
 		return nil, fail(http.StatusUnprocessableEntity, "version %s has a bad values_schema: %v", ver.Version, err)
 	}
-	outside := sch.Outside(req.Values)
-	freeform := len(outside) > 0
+	freeform := len(sch.Outside(req.Values)) > 0
 	overlays, err := s.Store.AllOverlays(ctx, ad.Name)
 	if err != nil {
 		return nil, err
@@ -339,7 +305,7 @@ func (s *Service) writeRules(ctx context.Context, clusterName, name string, req 
 		vals = map[string]any{}
 	}
 	return &plan{
-		cluster: cl, addon: ad, version: ver, existing: existing, values: final, app: app, outside: outside, valuesError: valuesError,
+		cluster: cl, addon: ad, version: ver, existing: existing, values: final, app: app, valuesError: valuesError,
 		next: store.Instance{Cluster: cl.Name, Instance: name, Addon: ad.Name, Namespace: ns, Version: ver.Version,
 			Values: vals, Freeform: freeform, Desired: true, Generation: gen, ReleaseName: release},
 	}, nil
@@ -428,8 +394,8 @@ func clusterReady(tx *store.Tx, cluster string) error {
 // Put creates or changes an instance. op is nil when nothing changed. A
 // gated write changes no row: inst is the current row (zero when there is
 // none), created is false and op is WAITING_APPROVAL.
-func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name string, req PutRequest, ifMatch *int64, opts PutOptions) (inst store.Instance, op *store.Operation, created bool, err error) {
-	pl, err := s.check(ctx, p, cluster, name, req, ruleOptions{})
+func (s *Service) Put(ctx context.Context, actor, cluster, name string, req PutRequest, ifMatch *int64, opts PutOptions) (inst store.Instance, op *store.Operation, created bool, err error) {
+	pl, err := s.writeRules(ctx, cluster, name, req, ruleOptions{})
 	if err != nil {
 		return inst, nil, false, err
 	}
@@ -443,7 +409,7 @@ func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name st
 		if sameSpec(*pl.existing, pl.next) {
 			// Nothing to change. A change that still waits would replace the
 			// spec the caller just asked for, so it ends here.
-			if err := s.supersedeWaiting(ctx, p, cluster, name, pl.existing); err != nil {
+			if err := s.supersedeWaiting(ctx, actor, cluster, name, pl.existing); err != nil {
 				return inst, nil, false, err
 			}
 			return *pl.existing, nil, false, nil
@@ -457,8 +423,8 @@ func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name st
 		// writes the change the approver saw.
 		req.Version, req.Namespace = pl.version.Version, pl.next.Namespace
 		summary := fmt.Sprintf("%s %s %s (instance %s) on cluster %s", kind, pl.addon.Name, pl.version.Version, name, cluster)
-		params := map[string]any{"request": req, "freeform_role": s.Authorizer.Allow(p, adapter.ActionFreeform)}
-		op, err := s.requestGated(ctx, p, kind, gate, cluster, name, pl.existing, params, req.ApprovalRef, summary)
+		params := map[string]any{"request": req}
+		op, err := s.requestGated(ctx, actor, kind, gate, cluster, name, pl.existing, params, req.ApprovalRef, summary)
 		if err != nil {
 			return inst, nil, false, err
 		}
@@ -474,10 +440,10 @@ func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name st
 			}
 		}
 		var err error
-		if inst, err = s.commitPut(tx, p.Subject, kind, pl, ""); err != nil {
+		if inst, err = s.commitPut(tx, actor, kind, pl, ""); err != nil {
 			return err
 		}
-		o, err := tx.CreateOperation(store.Operation{Kind: kind, Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, ApprovalRef: req.ApprovalRef, Actor: p.Subject})
+		o, err := tx.CreateOperation(store.Operation{Kind: kind, Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, ApprovalRef: req.ApprovalRef, Actor: actor})
 		if err != nil {
 			return err
 		}
@@ -490,7 +456,7 @@ func (s *Service) Put(ctx context.Context, p adapter.Principal, cluster, name st
 // supersedeWaiting ends the waiting Operations of an instance after a PUT of
 // its current spec, with one audit row, in a short transaction that locks the
 // row like any write. With nothing waiting it writes nothing.
-func (s *Service) supersedeWaiting(ctx context.Context, p adapter.Principal, cluster, name string, want *store.Instance) error {
+func (s *Service) supersedeWaiting(ctx context.Context, actor, cluster, name string, want *store.Instance) error {
 	return s.Store.InTx(ctx, func(tx *store.Tx) error {
 		if _, err := lockRow(tx, cluster, name, want); err != nil {
 			return err
@@ -499,7 +465,7 @@ func (s *Service) supersedeWaiting(ctx context.Context, p adapter.Principal, clu
 		if err != nil || len(ids) == 0 {
 			return err
 		}
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "supersede", ObjectKind: "instance", ObjectKey: cluster + "/" + name,
+		return tx.Audit(store.AuditEntry{Actor: actor, Action: "supersede", ObjectKind: "instance", ObjectKey: cluster + "/" + name,
 			Before: want, After: map[string]any{"superseded_operations": ids}})
 	})
 }
@@ -569,7 +535,7 @@ func (s *Service) commitPut(tx *store.Tx, actor, kind string, pl *plan, keep str
 // the approval ends it (commitPut and commitDelete). The row itself does not
 // change. params holds "request" and anything else the approval needs; "rv"
 // is added here. After the commit it asks the gate.
-func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, gate, cluster, name string, want *store.Instance, params map[string]any, approvalRef, summary string) (*store.Operation, error) {
+func (s *Service) requestGated(ctx context.Context, actor, kind, gate, cluster, name string, want *store.Instance, params map[string]any, approvalRef, summary string) (*store.Operation, error) {
 	var rv int64
 	if want != nil {
 		rv = want.RV
@@ -589,7 +555,7 @@ func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, g
 		}
 		var err error
 		op, err = tx.CreateOperation(store.Operation{Kind: kind, Cluster: cluster, Instance: name, State: store.OpWaitingApproval,
-			Gate: gate, Params: raw, ApprovalRef: approvalRef, Actor: p.Subject})
+			Gate: gate, Params: raw, ApprovalRef: approvalRef, Actor: actor})
 		if err != nil {
 			return err
 		}
@@ -597,7 +563,7 @@ func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, g
 		if want != nil {
 			before = want
 		}
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: kind + "-requested", ObjectKind: "instance", ObjectKey: cluster + "/" + name,
+		return tx.Audit(store.AuditEntry{Actor: actor, Action: kind + "-requested", ObjectKind: "instance", ObjectKey: cluster + "/" + name,
 			Before: before, After: map[string]any{"operation": op.ID, "gate": gate, "request": params["request"]}})
 	})
 	if err != nil {
@@ -611,8 +577,8 @@ func (s *Service) requestGated(ctx context.Context, p adapter.Principal, kind, g
 }
 
 // Preview runs the rules for req and writes nothing.
-func (s *Service) Preview(ctx context.Context, p adapter.Principal, cluster, name string, req PutRequest, opts PreviewOptions) (Preview, error) {
-	pl, err := s.check(ctx, p, cluster, name, req, ruleOptions{allowInvalid: opts.AllowInvalid})
+func (s *Service) Preview(ctx context.Context, cluster, name string, req PutRequest, opts PreviewOptions) (Preview, error) {
+	pl, err := s.writeRules(ctx, cluster, name, req, ruleOptions{allowInvalid: opts.AllowInvalid})
 	if err != nil {
 		return Preview{}, err
 	}
@@ -626,7 +592,7 @@ func (s *Service) Preview(ctx context.Context, p adapter.Principal, cluster, nam
 // Delete disables an instance and starts its uninstall. inst is the row
 // after the write. A gated uninstall changes no row: inst is the current row
 // and op is WAITING_APPROVAL.
-func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, name string, ifMatch int64) (inst store.Instance, op *store.Operation, err error) {
+func (s *Service) Delete(ctx context.Context, actor, cluster, name string, ifMatch int64) (inst store.Instance, op *store.Operation, err error) {
 	cur, err := s.Store.GetInstance(ctx, cluster, name)
 	if err != nil {
 		return inst, nil, err
@@ -646,7 +612,7 @@ func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, name
 			return inst, nil, fail(http.StatusConflict, "instance %s is already uninstalled", name)
 		}
 		// The last uninstall ended without removing the Application: retry it.
-		op, err := s.retryUninstall(ctx, p, cur)
+		op, err := s.retryUninstall(ctx, actor, cur)
 		return cur, op, err
 	}
 	if err := s.dependents(ctx, cur); err != nil {
@@ -659,7 +625,7 @@ func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, name
 	if gate != "" {
 		summary := fmt.Sprintf("uninstall %s (instance %s) on cluster %s", cur.Addon, name, cluster)
 		params := map[string]any{"request": deleteRequest{Cluster: cluster, Instance: name}}
-		op, err := s.requestGated(ctx, p, approval.KindUninstall, gate, cluster, name, &cur, params, "", summary)
+		op, err := s.requestGated(ctx, actor, approval.KindUninstall, gate, cluster, name, &cur, params, "", summary)
 		if err != nil {
 			return inst, nil, err
 		}
@@ -668,10 +634,10 @@ func (s *Service) Delete(ctx context.Context, p adapter.Principal, cluster, name
 	var o store.Operation
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
 		var err error
-		if inst, err = s.commitDelete(tx, p.Subject, cur, ""); err != nil {
+		if inst, err = s.commitDelete(tx, actor, cur, ""); err != nil {
 			return err
 		}
-		o, err = tx.CreateOperation(store.Operation{Kind: approval.KindUninstall, Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, Actor: p.Subject})
+		o, err = tx.CreateOperation(store.Operation{Kind: approval.KindUninstall, Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, Actor: actor})
 		return err
 	})
 	if err != nil {
@@ -770,9 +736,8 @@ const changedWhileWaiting = "the instance changed while this Operation waited"
 // generation.
 func (s *Service) Apply(ctx context.Context, tx *store.Tx, op store.Operation) error {
 	var prm struct {
-		Request      json.RawMessage `json:"request"`
-		RV           int64           `json:"rv"`
-		FreeformRole bool            `json:"freeform_role"` // install, update and adopt
+		Request json.RawMessage `json:"request"`
+		RV      int64           `json:"rv"`
 	}
 	if err := json.Unmarshal(op.Params, &prm); err != nil {
 		return &approval.Refused{Msg: "the Operation params cannot be read: " + err.Error()}
@@ -798,11 +763,11 @@ func (s *Service) Apply(ctx context.Context, tx *store.Tx, op store.Operation) e
 	var gen int64
 	switch op.Kind {
 	case approval.KindInstall, approval.KindUpdate:
-		gen, err = s.applyPut(ctx, tx, op, prm.Request, prm.FreeformRole, want)
+		gen, err = s.applyPut(ctx, tx, op, prm.Request, want)
 	case approval.KindUninstall:
 		gen, err = s.applyDelete(ctx, tx, op, want)
 	case approval.KindAdopt:
-		gen, err = s.applyAdopt(ctx, tx, op, prm.Request, prm.FreeformRole, want)
+		gen, err = s.applyAdopt(ctx, tx, op, prm.Request, want)
 	default:
 		return &approval.Refused{Msg: "instances cannot apply an Operation of kind " + op.Kind}
 	}
@@ -819,19 +784,15 @@ func (s *Service) Apply(ctx context.Context, tx *store.Tx, op store.Operation) e
 	return nil
 }
 
-// applyPut runs the write rules again on today's catalog, the free-form rule
-// with the role the request stored, and writes the row. It returns the new
-// generation.
-func (s *Service) applyPut(ctx context.Context, tx *store.Tx, op store.Operation, raw json.RawMessage, freeformRole bool, want *store.Instance) (int64, error) {
+// applyPut runs the write rules again on today's catalog and writes the row.
+// It returns the new generation.
+func (s *Service) applyPut(ctx context.Context, tx *store.Tx, op store.Operation, raw json.RawMessage, want *store.Instance) (int64, error) {
 	var req PutRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return 0, &approval.Refused{Msg: "the Operation request cannot be read: " + err.Error()}
 	}
 	pl, err := s.rules(ctx, op.Cluster, op.Instance, req)
 	if err != nil {
-		return 0, err
-	}
-	if err := freeformRule(pl, freeformRole); err != nil {
 		return 0, err
 	}
 	// The rules read the row outside tx. It is locked now, so it must be
@@ -926,7 +887,7 @@ func (s *Service) Desired(ctx context.Context, cl store.Cluster, i store.Instanc
 
 // retryUninstall starts a new uninstall Operation for the current generation
 // of a disabled instance whose last uninstall failed.
-func (s *Service) retryUninstall(ctx context.Context, p adapter.Principal, cur store.Instance) (*store.Operation, error) {
+func (s *Service) retryUninstall(ctx context.Context, actor string, cur store.Instance) (*store.Operation, error) {
 	var op store.Operation
 	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
 		if err := clusterReady(tx, cur.Cluster); err != nil {
@@ -942,10 +903,10 @@ func (s *Service) retryUninstall(ctx context.Context, p adapter.Principal, cur s
 		if err := tx.SupersedeRunning(cur.Cluster, cur.Instance); err != nil {
 			return err
 		}
-		if op, err = tx.CreateOperation(store.Operation{Kind: approval.KindUninstall, Cluster: cur.Cluster, Instance: cur.Instance, TargetGeneration: locked.Generation, Actor: p.Subject}); err != nil {
+		if op, err = tx.CreateOperation(store.Operation{Kind: approval.KindUninstall, Cluster: cur.Cluster, Instance: cur.Instance, TargetGeneration: locked.Generation, Actor: actor}); err != nil {
 			return err
 		}
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "uninstall", ObjectKind: "instance", ObjectKey: cur.Cluster + "/" + cur.Instance, Before: cur, After: locked})
+		return tx.Audit(store.AuditEntry{Actor: actor, Action: "uninstall", ObjectKind: "instance", ObjectKey: cur.Cluster + "/" + cur.Instance, Before: cur, After: locked})
 	})
 	if err != nil {
 		return nil, err

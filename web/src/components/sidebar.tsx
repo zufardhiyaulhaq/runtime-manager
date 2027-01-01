@@ -56,7 +56,7 @@ export function Brand() {
   )
 }
 
-export function SidebarNav({ admin, onNavigate }: { admin: boolean; onNavigate?: () => void }) {
+export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <nav aria-label="Main" className="flex flex-col gap-4">
       <ul className="flex flex-col gap-0.5">
@@ -66,20 +66,18 @@ export function SidebarNav({ admin, onNavigate }: { admin: boolean; onNavigate?:
           </li>
         ))}
       </ul>
-      {admin && (
-        <div>
-          <p className="text-muted-foreground mb-1 px-2.5 text-xs font-medium tracking-wide uppercase">
-            Admin
-          </p>
-          <ul className="flex flex-col gap-0.5">
-            {ADMIN.map((i) => (
-              <li key={i.to}>
-                <NavItem item={i} onNavigate={onNavigate} />
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <div>
+        <p className="text-muted-foreground mb-1 px-2.5 text-xs font-medium tracking-wide uppercase">
+          Admin
+        </p>
+        <ul className="flex flex-col gap-0.5">
+          {ADMIN.map((i) => (
+            <li key={i.to}>
+              <NavItem item={i} onNavigate={onNavigate} />
+            </li>
+          ))}
+        </ul>
+      </div>
     </nav>
   )
 }

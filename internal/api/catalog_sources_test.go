@@ -75,7 +75,7 @@ func TestSyncRouteAnonymous(t *testing.T) {
 		t.Fatalf("sync = %d %s", r.Code, r.Body)
 	}
 	// A token is fine too, and an empty body.
-	if r := h.as("viewer-token", "POST", "/v1/catalog-sources/git1:sync", nil); r.Code != 202 {
+	if r := h.as("admin-token", "POST", "/v1/catalog-sources/git1:sync", nil); r.Code != 202 {
 		t.Fatalf("sync with a token = %d %s", r.Code, r.Body)
 	}
 	n := 0
@@ -106,7 +106,7 @@ func TestSyncRouteAnonymous(t *testing.T) {
 
 func TestListCatalogSources(t *testing.T) {
 	h := newHarness(t)
-	r := h.as("viewer-token", "GET", "/v1/catalog-sources", nil)
+	r := h.as("admin-token", "GET", "/v1/catalog-sources", nil)
 	if r.Code != 200 {
 		t.Fatalf("list: %d %s", r.Code, r.Body)
 	}
@@ -129,7 +129,7 @@ func TestListCatalogSources(t *testing.T) {
 	if err := h.catSync.Sync(context.Background(), "git1", false); err != nil {
 		t.Fatal(err)
 	}
-	it = h.as("viewer-token", "GET", "/v1/catalog-sources", nil).json(t)["items"].([]any)[0].(map[string]any)
+	it = h.as("admin-token", "GET", "/v1/catalog-sources", nil).json(t)["items"].([]any)[0].(map[string]any)
 	errs, _ := it["errors"].(map[string]any)
 	if it["revision"] != "abc123" || it["last_success_at"] == nil || len(errs) != 2 || !strings.Contains(errs["bad"].(string), "foo") {
 		t.Errorf("item = %v", it)

@@ -46,16 +46,17 @@ func TestSpansCarryNoSecrets(t *testing.T) {
 	argo := argocdfake.New("argo-token")
 	defer argo.Close()
 	schemaStore := dbEnv(t)
-	t.Setenv("TEST_SECRET_TOKEN", "s3cret")
+	const token = "s3cret-0123456789abcdef0123456789"
+	t.Setenv("RM_ADMIN_TOKEN", token)
 	apiL, _ := net.Listen("tcp", "127.0.0.1:0")
-	r := startConfig(t, apiL, schemaStore, "reconcile:\n  interval: 200ms\nauth:\n  static_tokens:\n  - {name: admin, token_env: TEST_SECRET_TOKEN, groups: [admins]}\n  roles:\n    admin: [admins]\n",
+	r := startConfig(t, apiL, schemaStore, "reconcile:\n  interval: 200ms\n",
 		server.WithAuthStrategy(testStrategy{"test-strategy"}))
 
 	send := func(method, path string, body any, hdr map[string]string) int {
 		t.Helper()
 		b, _ := json.Marshal(body)
 		req, _ := http.NewRequest(method, r.url+path, bytes.NewReader(b))
-		req.Header.Set("Authorization", "Bearer s3cret")
+		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 		for k, v := range hdr {
 			req.Header.Set(k, v)

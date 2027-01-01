@@ -4,7 +4,6 @@ import { Link, useParams } from 'react-router'
 import { api } from '@/api/client'
 import { ApiError } from '@/api/errors'
 import { useHidden } from '@/api/polling'
-import { useMe } from '@/api/session'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { PageHeader } from '@/components/page-header'
 import { Problem } from '@/components/problem'
@@ -13,12 +12,10 @@ import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { can } from '@/lib/roles'
 import { MutationError } from './cluster-actions'
 
 export const POLL_ACTIVE_MS = 2000
 const ACTIVE = new Set(['RUNNING', 'WAITING_APPROVAL'])
-const ADMIN_KINDS = new Set(['offboard', 'update-endpoint'])
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -31,7 +28,6 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 
 export default function Operation() {
   const { id = '' } = useParams()
-  const { data: me } = useMe()
   const hidden = useHidden()
   const client = useQueryClient()
   const [open, setOpen] = useState(false)
@@ -92,7 +88,6 @@ export default function Operation() {
   const op = q.data
   const kind = op.kind ?? ''
   const waiting = op.state === 'WAITING_APPROVAL'
-  const mayCancel = can(me, ADMIN_KINDS.has(kind) ? 'admin' : 'write')
   const cluster = op.cluster ?? ''
   const instance = op.instance ?? ''
   const showError =
@@ -130,13 +125,11 @@ export default function Operation() {
                   <RelativeTime at={op.updated_at ?? op.created_at} />
                 </Field>
               </dl>
-              {mayCancel && (
-                <div>
-                  <Button variant="destructive" onClick={() => setOpen(true)}>
-                    Cancel operation
-                  </Button>
-                </div>
-              )}
+              <div>
+                <Button variant="destructive" onClick={() => setOpen(true)}>
+                  Cancel operation
+                </Button>
+              </div>
             </CardContent>
           </Card>
         )}

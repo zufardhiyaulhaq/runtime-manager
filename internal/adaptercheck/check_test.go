@@ -245,7 +245,7 @@ func TestInventoryBad(t *testing.T) {
 		"2 wrong types":  {inventory(`{"name":"a","has_kubeconfig":"yes","endpoint":{"server":7}}`), listFails("/clusters/0/endpoint/server: type; /clusters/0/has_kubeconfig: type")},
 		"server not URL": {inventory(cluster(`{"server":"10.0.0.1"}`)), listFails(`cluster "a": endpoint.server must be an http or https URL with a host`)},
 		"password in the server": {inventory(cluster(`{"server":"https://u:CANARY@10.0.0.1"}`)),
-			listFails(`cluster "a": endpoint.server must not hold a user or a password: every viewer can read it`)},
+			listFails(`cluster "a": endpoint.server must not hold a user or a password: the UI shows it`)},
 		"proxy not URL": {inventory(cluster(`{"server":"https://10.0.0.1","proxy_url":"ftp://10.0.0.9"}`)),
 			listFails(`cluster "a": endpoint.proxy_url must be an http, https or socks5 URL with a host`)},
 		"CA not base64": {inventory(cluster(`{"server":"https://10.0.0.1","ca_data":"-----BEGIN"}`)), listFails(`cluster "a": endpoint.ca_data is not base64`)},

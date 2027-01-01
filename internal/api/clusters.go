@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
@@ -41,7 +42,7 @@ func (s *Server) onboardCluster(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) || !validName(w, "cluster name", req.Name) {
 		return
 	}
-	c, created, err := s.d.Onboard.Onboard(r.Context(), PrincipalFrom(r.Context()), req)
+	c, created, err := s.d.Onboard.Onboard(r.Context(), login.Actor, req)
 	var oe *onboard.Error
 	switch {
 	case errors.As(err, &oe):

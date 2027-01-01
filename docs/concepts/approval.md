@@ -65,7 +65,7 @@ Some writes answer `202` whether they are gated or not: `DELETE` of an instance,
 
 - **Approved** (by poll or callback): the change runs like any other write, and the Operation ends `SUCCEEDED` or `FAILED`.
 - **Rejected**: the Operation is `FAILED` with "rejected by `<gate>`: `<message>`". Nothing changed, so there is nothing to undo.
-- **Cancel**: `POST /v1/operations/{id}:cancel` (the same role as the write) answers `200` with the Operation in `CANCELLED`.
+- **Cancel**: `POST /v1/operations/{id}:cancel` answers `200` with the Operation in `CANCELLED`.
 
 The callback answers `204` when it is taken, `401` for a bad signature or a ref that is not the Operation's, `404` for an unknown Operation, `409` when the Operation no longer waits, and `503` with `Retry-After` when the server is busy (send it again).
 

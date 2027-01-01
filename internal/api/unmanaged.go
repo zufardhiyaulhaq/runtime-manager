@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adopt"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
 )
 
 // listUnmanagedClusters lists the ArgoCD records runtime-manager does not
@@ -29,7 +30,7 @@ func (s *Server) adoptCluster(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	c, plan, created, err := s.d.Adopt.Adopt(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), req, dryRun)
+	c, plan, created, err := s.d.Adopt.Adopt(r.Context(), login.Actor, r.PathValue("c"), req, dryRun)
 	switch {
 	case err != nil:
 		s.adoptErr(w, r, err)

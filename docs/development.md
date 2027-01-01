@@ -2,7 +2,7 @@
 
 The UI is in `web/` (React, Vite, TypeScript). It needs Node 24 (`web/.node-version`). npm never runs package scripts here: use `npm ci --ignore-scripts`.
 
-1. Run the server on `:8080` with `external_url: http://localhost:5173` and `auth.oidc`, so the login returns to Vite. Add `http://localhost:5173/auth/callback` as a redirect URI at the provider.
+1. Run the server on `:8080` with `external_url: http://localhost:5173` in its config, and the env var `RM_ADMIN_TOKEN` with the token that you log in with. Without this `external_url` the login answers `403`, because Vite changes the `Host` header.
 2. In `web/`, run `npm ci --ignore-scripts`, then `npm run dev`. Vite serves the UI on `http://localhost:5173` and sends `/v1` and `/auth` to `http://localhost:8080`.
 
 Other commands:

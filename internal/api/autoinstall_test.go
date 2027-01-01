@@ -98,7 +98,7 @@ func TestAutoInstallsFinishedBySameCall(t *testing.T) {
 	if ai := autoInstalls(t, r); r.Code != 200 || len(ai) != 0 {
 		t.Errorf("third call: %d %s", r.Code, r.Body)
 	}
-	h.wantInstalledOnce("token:admin")
+	h.wantInstalledOnce("admin")
 	if n := h.pendingInstalls(); n != 0 {
 		t.Errorf("%d clusters wait for their installs", n)
 	}
@@ -200,7 +200,7 @@ func TestAutoInstallFailureShown(t *testing.T) {
 		t.Errorf("ETag %s, the answer had %s", got, etag(r))
 	}
 	if n := h.count(`SELECT count(*) FROM audit_log WHERE action = 'auto-install-failed' AND object_kind = 'cluster' AND object_key = 'c1'
-		AND actor = 'token:admin' AND after->>'addon' = 'a' AND after->>'error' LIKE '%` + text + `%'`); n != 1 {
+		AND actor = 'admin' AND after->>'addon' = 'a' AND after->>'error' LIKE '%` + text + `%'`); n != 1 {
 		t.Errorf("%d audit rows, want 1", n)
 	}
 	if n := strings.Count(h.logs.String(), "automatic install failed"); n != 1 {
@@ -384,7 +384,7 @@ func TestAutoInstallFailureOfDeletedAddon(t *testing.T) {
 	}
 }
 
-// Viewers see the error, so it names the field and never its value.
+// The UI shows the error, so it names the field and never its value.
 func TestAutoInstallErrorHasNoValue(t *testing.T) {
 	for name, values := range map[string]map[string]any{
 		"schema":   {"password": "hunter2"},
@@ -458,7 +458,7 @@ func TestAutoInstallsTwoRunsAtOnce(t *testing.T) {
 	if n != 1 {
 		t.Errorf("%d installs in the 2 answers, want 1", n)
 	}
-	h.wantInstalledOnce("token:admin")
+	h.wantInstalledOnce("admin")
 }
 
 // A run that lost its lock does not touch a cluster that got the name after it.
@@ -517,7 +517,7 @@ func TestOffboardEndsAutoInstalls(t *testing.T) {
 	if got := h.failedInstalls(); r.Code != 201 || len(got) != 0 {
 		t.Errorf("onboard again: %d, auto_install_errors = %v", r.Code, got)
 	}
-	h.wantInstalledOnce("token:admin")
+	h.wantInstalledOnce("admin")
 }
 
 // mode=orphan leaves the objects of an addon on the cluster. So the next cluster with the

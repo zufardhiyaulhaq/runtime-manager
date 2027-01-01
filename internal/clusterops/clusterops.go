@@ -224,7 +224,7 @@ func loginErr(err error) error {
 // only the login, so what the inventory wrote stays. The state and the endpoint
 // change only under the lock. They are checked for the case that the lock was
 // lost with its connection, and so is that the cluster is still the one of the call.
-func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluster, authConfig json.RawMessage, hash string, lastError *string, action string) (store.Cluster, error) {
+func (s *Service) save(ctx context.Context, actor string, cl store.Cluster, authConfig json.RawMessage, hash string, lastError *string, action string) (store.Cluster, error) {
 	ctx, cancel := s.finishCtx(ctx)
 	defer cancel()
 	var out store.Cluster
@@ -249,7 +249,7 @@ func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluste
 		}
 		// The audit row holds the cluster as the API shows it: no auth
 		// config, no material.
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: action, ObjectKind: "cluster", ObjectKey: cl.Name, After: out})
+		return tx.Audit(store.AuditEntry{Actor: actor, Action: action, ObjectKind: "cluster", ObjectKey: cl.Name, After: out})
 	})
 	return out, err
 }
@@ -257,7 +257,7 @@ func (s *Service) save(ctx context.Context, p adapter.Principal, cl store.Cluste
 // SetAuth changes how ArgoCD logs in to the cluster: a new auth config and/or
 // new material, pushed to ArgoCD. A strategy that rotates its own token uses
 // Rotate instead.
-func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster string, ifMatch int64, req AuthRequest) (store.Cluster, error) {
+func (s *Service) SetAuth(ctx context.Context, actor, cluster string, ifMatch int64, req AuthRequest) (store.Cluster, error) {
 	cl, unlock, err := s.target(ctx, cluster, ifMatch)
 	if err != nil {
 		return cl, err
@@ -296,7 +296,7 @@ func (s *Service) SetAuth(ctx context.Context, p adapter.Principal, cluster stri
 	if pushErr != "" {
 		msg = &pushErr
 	}
-	return s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, msg, "argocd-auth")
+	return s.save(ctx, actor, cl, cl.AuthConfig, res.RefsHash, msg, "argocd-auth")
 }
 
 // RotatedNote starts the text of keptNote, after store.NotePrefix or after an error
@@ -319,7 +319,7 @@ func keptNote(kept []string, shared string) string {
 // ones. If the push fails, the old token stays valid and stays in ArgoCD, and
 // the caller can retry. While another live cluster uses the same API server,
 // an old one that it may log in with stays, and a note in last_error names it.
-func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster string, ifMatch int64, in clusterlogin.Input) (store.Cluster, error) {
+func (s *Service) Rotate(ctx context.Context, actor, cluster string, ifMatch int64, in clusterlogin.Input) (store.Cluster, error) {
 	cl, unlock, err := s.target(ctx, cluster, ifMatch)
 	if err != nil {
 		return cl, err
@@ -362,7 +362,7 @@ func (s *Service) Rotate(ctx context.Context, p adapter.Principal, cluster strin
 	if msg == "" && finishErr != nil {
 		lastError = nil
 	}
-	out, err := s.save(ctx, p, cl, cl.AuthConfig, res.RefsHash, lastError, "rotate-token")
+	out, err := s.save(ctx, actor, cl, cl.AuthConfig, res.RefsHash, lastError, "rotate-token")
 	if err != nil {
 		return out, err
 	}

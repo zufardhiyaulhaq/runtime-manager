@@ -56,14 +56,6 @@ The chart runs the runtime-manager API, UI and reconciler. PostgreSQL is not par
 
    ```yaml
    existingSecret: runtime-manager-env
-   config:
-     auth:
-       static_tokens:
-         - name: admin
-           token_env: RM_ADMIN_TOKEN
-           groups: [admins]
-       roles:
-         admin: [admins]
    ```
 
 3. Install the chart. Before the first [release](https://github.com/zufardhiyaulhaq/runtime-manager/releases) there is no chart repository and no image: [install from a clone](https://github.com/zufardhiyaulhaq/runtime-manager/blob/main/docs/setup/install.md#install-from-a-clone).
@@ -74,7 +66,7 @@ The chart runs the runtime-manager API, UI and reconciler. PostgreSQL is not par
    helm install runtime-manager runtime-manager/runtime-manager -n runtime-manager -f values.yaml
    ```
 
-The chart fails with a clear message when `existingSecret` is empty, when `config.auth.oidc` is set without `config.external_url`, when the Ingress is on with no host, when `config.listen` or `config.ops_listen` uses a port other than 8080 or 9090, or when `serviceAccount.create` is false with no `serviceAccount.name` while the k8s-secret store reads this cluster.
+The chart fails with a clear message when `existingSecret` is empty, when `config` still has the removed `auth` block, when the Ingress is on with no host, when `config.listen` or `config.ops_listen` uses a port other than 8080 or 9090, or when `serviceAccount.create` is false with no `serviceAccount.name` while the k8s-secret store reads this cluster.
 
 ## What the chart creates
 
@@ -120,8 +112,8 @@ cosign verify ghcr.io/zufardhiyaulhaq/runtime-manager:v0.7.0 \
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | affinity | object | `{}` | Affinity of the pod. |
-| config | object | `{}` (listen and ops_listen are added) | The config file, written as it is to /etc/runtime-manager/config.yaml. The chart sets listen to ":8080" and ops_listen to ":9090" when they are absent; the container ports, Services and probes use these ports, so a listen or ops_listen with another port fails the install ("0.0.0.0:8080" is fine). Secrets never go here: name an env var of existingSecret instead. With credential_stores.k8s_secret and no kubeconfig_path, the chart lets the pod read Secrets in each listed namespace. auth.oidc needs external_url. |
-| existingSecret | string | `""` | Name of an existing Secret in the release namespace (required). The pod reads all of its keys as env vars (envFrom). It holds: DATABASE_URL (the PostgreSQL connection URL); RUNTIME_MANAGER_DB_KEY (32 random bytes, standard base64; it encrypts the credentials kept in the database); and every env var the config names: auth.static_tokens[*].token_env, auth.oidc.client_secret_env, approval.gates[*].secret_env and token_env, events.sinks[*].secret_env, inventories[*].token_env, catalog_sources[*].token_env. |
+| config | object | `{}` (listen and ops_listen are added) | The config file, written as it is to /etc/runtime-manager/config.yaml. The chart sets listen to ":8080" and ops_listen to ":9090" when they are absent; the container ports, Services and probes use these ports, so a listen or ops_listen with another port fails the install ("0.0.0.0:8080" is fine). Secrets never go here: name an env var of existingSecret instead. With credential_stores.k8s_secret and no kubeconfig_path, the chart lets the pod read Secrets in each listed namespace. |
+| existingSecret | string | `""` | Name of an existing Secret in the release namespace (required). The pod reads all of its keys as env vars (envFrom). It holds: DATABASE_URL (the PostgreSQL connection URL); RUNTIME_MANAGER_DB_KEY (32 random bytes, standard base64; it encrypts the credentials kept in the database); RM_ADMIN_TOKEN (the admin token, at least 32 characters; who has it can do everything); and every env var the config names: approval.gates[*].secret_env and token_env, events.sinks[*].secret_env, inventories[*].token_env, catalog_sources[*].token_env. |
 | extraEnv | list | `[]` | Extra env vars of the container, e.g. the OpenTelemetry `OTEL_*` vars. |
 | extraEnvFrom | list | `[]` | Extra envFrom sources of the container, read after existingSecret. |
 | extraVolumeMounts | list | `[]` | Extra volume mounts of the container. |

@@ -20,7 +20,7 @@ type Schema struct {
 	s   *jsonschema.Schema
 }
 
-// SchemaError lists the fields that failed validation, and why. Viewers can read it,
+// SchemaError lists the fields that failed validation, and why. The UI shows it,
 // so it holds no value of a field.
 type SchemaError struct {
 	Problems []string

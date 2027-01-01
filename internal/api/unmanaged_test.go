@@ -31,7 +31,7 @@ func (h *harness) putRow(name, instance, server, state string) {
 // unmanaged lists the unmanaged records of an instance by name.
 func (h *harness) unmanaged(instance string) map[string]map[string]any {
 	h.t.Helper()
-	r := h.as("viewer-token", "GET", "/v1/argocd-instances/"+instance+"/unmanaged-clusters", nil)
+	r := h.as("admin-token", "GET", "/v1/argocd-instances/"+instance+"/unmanaged-clusters", nil)
 	if r.Code != 200 {
 		h.t.Fatalf("unmanaged: %d %s", r.Code, r.Body)
 	}
@@ -206,7 +206,7 @@ func TestUnmanagedNeverReturnsLoginOrLabels(t *testing.T) {
 	c.Labels = map[string]string{"env": "prod", "team": "SENTINEL-LABEL"}
 	c.Config.BearerToken = "SENTINEL-TOKEN"
 	h.argo.PutCluster(c)
-	r := h.as("viewer-token", "GET", "/v1/argocd-instances/a1/unmanaged-clusters", nil)
+	r := h.as("admin-token", "GET", "/v1/argocd-instances/a1/unmanaged-clusters", nil)
 	if r.Code != 200 {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
@@ -219,7 +219,7 @@ func TestUnmanagedNeverReturnsLoginOrLabels(t *testing.T) {
 
 func TestUnmanagedUnknownInstance404(t *testing.T) {
 	h := newHarness(t)
-	if r := h.as("viewer-token", "GET", "/v1/argocd-instances/nope/unmanaged-clusters", nil); r.Code != 404 {
+	if r := h.as("admin-token", "GET", "/v1/argocd-instances/nope/unmanaged-clusters", nil); r.Code != 404 {
 		t.Errorf("code = %d %s, want 404", r.Code, r.Body)
 	}
 }
@@ -230,7 +230,7 @@ func TestUnmanagedArgoCDFailureIsBadGateway(t *testing.T) {
 		h.seedArgoCD("a1")
 		h.argo.PutCluster(rec("c1", "https://10.0.0.1:6443"))
 		h.argo.FailNext("/api/v1/clusters", code)
-		if r := h.as("viewer-token", "GET", "/v1/argocd-instances/a1/unmanaged-clusters", nil); r.Code != 502 {
+		if r := h.as("admin-token", "GET", "/v1/argocd-instances/a1/unmanaged-clusters", nil); r.Code != 502 {
 			t.Errorf("ArgoCD %d: code = %d %s, want 502", code, r.Code, r.Body)
 		}
 	}

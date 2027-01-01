@@ -5,15 +5,9 @@ import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router'
 import { server } from './msw'
 
-export type Role = 'viewer' | 'operator' | 'admin'
-
-// useMe answers with these roles.
-export function useUser(roles: Role[], subject = 'user:a@example.com') {
-  server.use(
-    http.get('/v1/me', () =>
-      HttpResponse.json({ subject, groups: [], roles, csrf_token: 'csrf-test' }),
-    ),
-  )
+// loggedIn answers /v1/me as for a browser with a session.
+export function loggedIn() {
+  server.use(http.get('/v1/me', () => HttpResponse.json({ csrf_token: 'csrf-test' })))
 }
 
 // renderWithProviders renders in a fresh query cache and a memory router. It

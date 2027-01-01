@@ -17,7 +17,7 @@ export default defineConfig({
   server: {
     port: 5173,
     // In dev the API is the Go server. Set external_url to
-    // http://localhost:5173 so the login returns here.
+    // http://localhost:5173, or the server refuses a login from this page.
     proxy: {
       '/v1': 'http://localhost:8080',
       '/auth': 'http://localhost:8080',

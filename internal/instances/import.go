@@ -8,7 +8,6 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/driver/argocdhelm"
 )
 
@@ -41,7 +40,7 @@ var releaseName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9](
 // other MANAGED row is 409. An existing row needs If-Match. Over an existing
 // row the generation moves on by one, as a PUT re-install does, so an adopt
 // starts from a generation no Application had before.
-func (s *Service) Import(ctx context.Context, p adapter.Principal, cluster, name string, req ImportRequest, ifMatch *int64) (inst store.Instance, created bool, err error) {
+func (s *Service) Import(ctx context.Context, actor, cluster, name string, req ImportRequest, ifMatch *int64) (inst store.Instance, created bool, err error) {
 	if err := s.importRules(ctx, cluster, name, &req); err != nil {
 		return inst, false, err
 	}
@@ -94,7 +93,7 @@ func (s *Service) Import(ctx context.Context, p adapter.Principal, cluster, name
 				return err
 			}
 		}
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "import", ObjectKind: "instance", ObjectKey: cluster + "/" + name, Before: before, After: inst})
+		return tx.Audit(store.AuditEntry{Actor: actor, Action: "import", ObjectKind: "instance", ObjectKey: cluster + "/" + name, Before: before, After: inst})
 	})
 	if err != nil {
 		return store.Instance{}, false, err

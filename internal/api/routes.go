@@ -3,134 +3,115 @@ package api
 import (
 	"net/http"
 	"strings"
-
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
-// route is one operation of api/openapi.yaml.
+// route is one operation of api/openapi.yaml. Every route needs the login,
+// except an open one: its handler checks the request itself, or does nothing
+// that a stranger may not do.
 type route struct {
 	method, template, opID string
-	action                 adapter.Action
+	open                   bool
 }
 
-const (
-	read  = adapter.ActionRead
-	write = adapter.ActionWriteInstance
-	admin = adapter.ActionAdmin
-)
-
-// ActionAnonymous is the action of a route that needs no login. The handler
-// of such a route must check the request itself (the approval callback checks
-// the gate's signature). Only routes that name it skip the login.
-const ActionAnonymous adapter.Action = "anonymous"
-
-// ActionSelf is the action of a route about the caller itself (GET /v1/me,
-// POST /auth/logout).
-// It needs a principal but no role.
-const ActionSelf adapter.Action = "self"
+// open marks the routes that need no login.
+const open = true
 
 var routes = []route{
-	{"GET", "/v1/argocd-instances", "listArgoCDInstances", read},
-	{"POST", "/v1/argocd-instances", "createArgoCDInstance", admin},
-	{"GET", "/v1/argocd-instances/{i}", "getArgoCDInstance", read},
-	{"PATCH", "/v1/argocd-instances/{i}", "updateArgoCDInstance", admin},
-	{"DELETE", "/v1/argocd-instances/{i}", "deleteArgoCDInstance", admin},
-	{"PUT", "/v1/argocd-instances/{i}/credentials", "putArgoCDCredentials", admin},
-	{"POST", "/v1/argocd-instances/{i}:reset-delete-breaker", "resetDeleteBreaker", admin},
-	{"GET", "/v1/argocd-instances/{i}/unmanaged-clusters", "listUnmanagedClusters", read},
-	{"GET", "/v1/addons", "listAddons", read},
-	{"POST", "/v1/addons", "createAddon", admin},
-	{"GET", "/v1/addons/{a}", "getAddon", read},
-	{"PATCH", "/v1/addons/{a}", "updateAddon", admin},
-	{"DELETE", "/v1/addons/{a}", "deleteAddon", admin},
-	{"GET", "/v1/addons/{a}/versions", "listAddonVersions", read},
-	{"POST", "/v1/addons/{a}/versions", "createAddonVersion", admin},
-	{"GET", "/v1/addons/{a}/versions/{v}", "getAddonVersion", read},
-	{"PATCH", "/v1/addons/{a}/versions/{v}", "updateAddonVersion", admin},
-	{"DELETE", "/v1/addons/{a}/versions/{v}", "deleteAddonVersion", admin},
-	{"GET", "/v1/addons/{a}/overlays", "listOverlays", read},
-	{"POST", "/v1/addons/{a}/overlays", "createOverlay", admin},
-	{"GET", "/v1/addons/{a}/overlays/{o}", "getOverlay", read},
-	{"PATCH", "/v1/addons/{a}/overlays/{o}", "updateOverlay", admin},
-	{"DELETE", "/v1/addons/{a}/overlays/{o}", "deleteOverlay", admin},
-	{"GET", "/v1/clusters", "listClusters", read},
-	{"POST", "/v1/clusters", "onboardCluster", admin},
-	{"GET", "/v1/clusters/{c}", "getCluster", read},
-	{"DELETE", "/v1/clusters/{c}", "offboardCluster", admin},
-	{"PUT", "/v1/clusters/{c}/argocd-auth", "putArgoCDAuth", admin},
-	{"PATCH", "/v1/clusters/{c}/argocd-endpoint", "patchArgoCDEndpoint", admin},
-	{"POST", "/v1/clusters/{c}:rotate-token", "rotateClusterToken", admin},
-	{"POST", "/v1/clusters/{c}:adopt", "adoptCluster", admin},
-	{"GET", "/v1/clusters/{c}/capabilities", "getCapabilities", read},
-	{"GET", "/v1/clusters/{c}/instances", "listInstances", read},
-	{"GET", "/v1/clusters/{c}/instances/{n}", "getInstance", read},
-	{"PUT", "/v1/clusters/{c}/instances/{n}", "putInstance", write},
-	{"DELETE", "/v1/clusters/{c}/instances/{n}", "deleteInstance", write},
-	{"POST", "/v1/clusters/{c}/instances/{n}:preview", "previewInstance", write},
-	{"POST", "/v1/clusters/{c}/instances/{n}:import", "importInstance", admin},
-	{"POST", "/v1/clusters/{c}/instances/{n}:adopt", "adoptInstance", write},
-	{"GET", "/v1/clusters/{c}/namespaces", "listNamespaces", read},
-	{"GET", "/v1/clusters/{c}/namespaces/{ns}", "getNamespace", read},
-	{"PUT", "/v1/clusters/{c}/namespaces/{ns}", "putNamespace", write},
-	{"DELETE", "/v1/clusters/{c}/namespaces/{ns}", "deleteNamespace", write},
-	{"GET", "/v1/operations", "listOperations", read},
-	{"GET", "/v1/operations/{id}", "getOperation", read},
-	// Cancel needs read here; the approval service checks the role of the
-	// original write (D6).
-	{"POST", "/v1/operations/{id}:cancel", "cancelOperation", read},
-	{"POST", "/v1/operations/{id}:approval-callback", "approvalCallback", ActionAnonymous},
-	{"GET", "/v1/audit", "listAudit", read},
-	{"GET", "/v1/orphans", "listOrphans", read},
-	{"GET", "/v1/inventories", "listInventories", read},
-	{"POST", "/v1/inventories", "createInventory", admin},
-	{"POST", "/v1/inventories:test", "testInventory", admin},
-	{"GET", "/v1/inventories/{i}", "getInventory", admin},
-	{"PATCH", "/v1/inventories/{i}", "updateInventory", admin},
-	{"DELETE", "/v1/inventories/{i}", "deleteInventory", admin},
+	{"GET", "/v1/argocd-instances", "listArgoCDInstances", false},
+	{"POST", "/v1/argocd-instances", "createArgoCDInstance", false},
+	{"GET", "/v1/argocd-instances/{i}", "getArgoCDInstance", false},
+	{"PATCH", "/v1/argocd-instances/{i}", "updateArgoCDInstance", false},
+	{"DELETE", "/v1/argocd-instances/{i}", "deleteArgoCDInstance", false},
+	{"PUT", "/v1/argocd-instances/{i}/credentials", "putArgoCDCredentials", false},
+	{"POST", "/v1/argocd-instances/{i}:reset-delete-breaker", "resetDeleteBreaker", false},
+	{"GET", "/v1/argocd-instances/{i}/unmanaged-clusters", "listUnmanagedClusters", false},
+	{"GET", "/v1/addons", "listAddons", false},
+	{"POST", "/v1/addons", "createAddon", false},
+	{"GET", "/v1/addons/{a}", "getAddon", false},
+	{"PATCH", "/v1/addons/{a}", "updateAddon", false},
+	{"DELETE", "/v1/addons/{a}", "deleteAddon", false},
+	{"GET", "/v1/addons/{a}/versions", "listAddonVersions", false},
+	{"POST", "/v1/addons/{a}/versions", "createAddonVersion", false},
+	{"GET", "/v1/addons/{a}/versions/{v}", "getAddonVersion", false},
+	{"PATCH", "/v1/addons/{a}/versions/{v}", "updateAddonVersion", false},
+	{"DELETE", "/v1/addons/{a}/versions/{v}", "deleteAddonVersion", false},
+	{"GET", "/v1/addons/{a}/overlays", "listOverlays", false},
+	{"POST", "/v1/addons/{a}/overlays", "createOverlay", false},
+	{"GET", "/v1/addons/{a}/overlays/{o}", "getOverlay", false},
+	{"PATCH", "/v1/addons/{a}/overlays/{o}", "updateOverlay", false},
+	{"DELETE", "/v1/addons/{a}/overlays/{o}", "deleteOverlay", false},
+	{"GET", "/v1/clusters", "listClusters", false},
+	{"POST", "/v1/clusters", "onboardCluster", false},
+	{"GET", "/v1/clusters/{c}", "getCluster", false},
+	{"DELETE", "/v1/clusters/{c}", "offboardCluster", false},
+	{"PUT", "/v1/clusters/{c}/argocd-auth", "putArgoCDAuth", false},
+	{"PATCH", "/v1/clusters/{c}/argocd-endpoint", "patchArgoCDEndpoint", false},
+	{"POST", "/v1/clusters/{c}:rotate-token", "rotateClusterToken", false},
+	{"POST", "/v1/clusters/{c}:adopt", "adoptCluster", false},
+	{"GET", "/v1/clusters/{c}/capabilities", "getCapabilities", false},
+	{"GET", "/v1/clusters/{c}/instances", "listInstances", false},
+	{"GET", "/v1/clusters/{c}/instances/{n}", "getInstance", false},
+	{"PUT", "/v1/clusters/{c}/instances/{n}", "putInstance", false},
+	{"DELETE", "/v1/clusters/{c}/instances/{n}", "deleteInstance", false},
+	{"POST", "/v1/clusters/{c}/instances/{n}:preview", "previewInstance", false},
+	{"POST", "/v1/clusters/{c}/instances/{n}:import", "importInstance", false},
+	{"POST", "/v1/clusters/{c}/instances/{n}:adopt", "adoptInstance", false},
+	{"GET", "/v1/clusters/{c}/namespaces", "listNamespaces", false},
+	{"GET", "/v1/clusters/{c}/namespaces/{ns}", "getNamespace", false},
+	{"PUT", "/v1/clusters/{c}/namespaces/{ns}", "putNamespace", false},
+	{"DELETE", "/v1/clusters/{c}/namespaces/{ns}", "deleteNamespace", false},
+	{"GET", "/v1/operations", "listOperations", false},
+	{"GET", "/v1/operations/{id}", "getOperation", false},
+	{"POST", "/v1/operations/{id}:cancel", "cancelOperation", false},
+	// The gate of the Operation checks its signature.
+	{"POST", "/v1/operations/{id}:approval-callback", "approvalCallback", open},
+	{"GET", "/v1/audit", "listAudit", false},
+	{"GET", "/v1/orphans", "listOrphans", false},
+	{"GET", "/v1/inventories", "listInventories", false},
+	{"POST", "/v1/inventories", "createInventory", false},
+	{"POST", "/v1/inventories:test", "testInventory", false},
+	{"GET", "/v1/inventories/{i}", "getInventory", false},
+	{"PATCH", "/v1/inventories/{i}", "updateInventory", false},
+	{"DELETE", "/v1/inventories/{i}", "deleteInventory", false},
 	// It calls the service, and its answer shows clusters that are not here.
-	{"GET", "/v1/inventories/{i}/clusters", "listInventoryClusters", admin},
-	{"GET", "/v1/catalog-sources", "listCatalogSources", read},
-	{"POST", "/v1/catalog-sources", "createCatalogSource", admin},
-	{"POST", "/v1/catalog-sources:test", "testCatalogSource", admin},
-	{"GET", "/v1/catalog-sources/{s}", "getCatalogSource", read},
-	{"PATCH", "/v1/catalog-sources/{s}", "updateCatalogSource", admin},
-	{"DELETE", "/v1/catalog-sources/{s}", "deleteCatalogSource", admin},
+	{"GET", "/v1/inventories/{i}/clusters", "listInventoryClusters", false},
+	{"GET", "/v1/catalog-sources", "listCatalogSources", false},
+	{"POST", "/v1/catalog-sources", "createCatalogSource", false},
+	{"POST", "/v1/catalog-sources:test", "testCatalogSource", false},
+	{"GET", "/v1/catalog-sources/{s}", "getCatalogSource", false},
+	{"PATCH", "/v1/catalog-sources/{s}", "updateCatalogSource", false},
+	{"DELETE", "/v1/catalog-sources/{s}", "deleteCatalogSource", false},
 	// A git webhook or a catalog service calls it with no token. The handler
 	// only looks the source up and sends one NOTIFY, and reads no body.
-	{"POST", "/v1/catalog-sources/{s}:sync", "syncCatalogSource", ActionAnonymous},
-	{"GET", "/v1/summary", "getSummary", read},
-	{"GET", "/v1/me", "getMe", ActionSelf},
-	// The browser login. Login and callback come before any login; the
-	// callback checks the state cookie itself. Logout is self, so a cookie
-	// caller needs the CSRF header.
-	{"GET", "/auth/login", "authLogin", ActionAnonymous},
-	{"GET", "/auth/callback", "authCallback", ActionAnonymous},
+	{"POST", "/v1/catalog-sources/{s}:sync", "syncCatalogSource", open},
+	{"GET", "/v1/summary", "getSummary", false},
+	{"GET", "/v1/me", "getMe", false},
 	// The token login checks the Origin and the token itself.
-	{"POST", "/auth/token-login", "authTokenLogin", ActionAnonymous},
-	{"POST", "/auth/logout", "authLogout", ActionSelf},
+	{"POST", "/auth/token-login", "authTokenLogin", open},
+	{"POST", "/auth/logout", "authLogout", false},
 }
 
-// Actions maps every operationId to the action it needs.
-func Actions() map[string]adapter.Action {
-	out := make(map[string]adapter.Action, len(routes))
+// Open tells for every operationId whether it needs no login.
+func Open() map[string]bool {
+	out := make(map[string]bool, len(routes))
 	for _, rt := range routes {
-		out[rt.opID] = rt.action
+		out[rt.opID] = rt.open
 	}
 	return out
 }
 
-// routeActions is Actions(), read once.
-var routeActions = Actions()
+// openRoutes is Open(), read once.
+var openRoutes = Open()
 
-// isAnonymous reports whether r goes to a route that needs no login. It runs
+// isOpen reports whether r goes to a route that needs no login. It runs
 // a copy of r through a mux built from the same routes as the real one, so
 // both pick the same route. A request the mux would redirect or not match is
-// not anonymous.
-func isAnonymous(r *http.Request) bool {
+// not open.
+func isOpen(r *http.Request) bool {
 	rec := &headerRecorder{h: http.Header{}}
 	matchMux.ServeHTTP(rec, r.Clone(r.Context()))
 	op := rec.h.Get("X-Op")
-	return op != "" && routeActions[op] == ActionAnonymous
+	return openRoutes[op]
 }
 
 // splitAction splits ".../{n}:preview" into ".../{n}", "n", "preview".

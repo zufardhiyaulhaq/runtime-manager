@@ -280,9 +280,6 @@ func TestEndpointStaleETag412(t *testing.T) {
 	if r := h.do("PATCH", "/v1/clusters/c1/argocd-endpoint", map[string]any{"argocd_endpoint": map[string]any{}}); r.Code != 428 {
 		t.Errorf("no If-Match: %d", r.Code)
 	}
-	if r := h.as("ops-token", "PATCH", "/v1/clusters/c1/argocd-endpoint", map[string]any{}, "If-Match", etag(cur)); r.Code != 403 {
-		t.Errorf("operator: %d", r.Code)
-	}
 }
 
 // TestEndpointRowSaveFails: ArgoCD took the new record, but the cluster row

@@ -205,7 +205,7 @@ func (v *view) reason(r api.Cluster) string {
 	if o, ok := v.liveBy[r.Name]; ok && o.ArgoCDInstance != v.instance {
 		return fmt.Sprintf("cluster %s of ArgoCD instance %s already has this name", o.Name, o.ArgoCDInstance)
 	}
-	// The cluster would show its server to every viewer, and no call can change
+	// The UI would show the server of the cluster, and no call can change
 	// the endpoint of an adopted one.
 	if err := validate.HTTPURL(clusterlogin.TrimServer(r.Server)); err != nil {
 		return "its server " + err.Error()

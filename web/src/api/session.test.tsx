@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { server } from '../test/msw'
 import { getCsrfToken } from './csrf'
-import { useMe } from './session'
+import { useSession } from './session'
 
 vi.mock('./redirect', () => ({ redirectToLogin: vi.fn() }))
 
@@ -16,22 +16,17 @@ function wrapper() {
   )
 }
 
-describe('useMe', () => {
-  it('loads the user once and keeps the CSRF token in memory only', async () => {
+describe('useSession', () => {
+  it('loads the session once and keeps the CSRF token in memory only', async () => {
     let calls = 0
     server.use(
       http.get('/v1/me', () => {
         calls++
-        return HttpResponse.json({
-          subject: 'user:a@example.com',
-          groups: ['g'],
-          roles: ['viewer'],
-          csrf_token: 'csrf-sentinel-7f3a9',
-        })
+        return HttpResponse.json({ csrf_token: 'csrf-sentinel-7f3a9' })
       }),
     )
-    const { result } = renderHook(() => useMe(), { wrapper: wrapper() })
-    await waitFor(() => expect(result.current.data?.subject).toBe('user:a@example.com'))
+    const { result } = renderHook(() => useSession(), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(getCsrfToken()).toBe('csrf-sentinel-7f3a9')
     expect(calls).toBe(1)
     for (const store of [localStorage, sessionStorage]) {

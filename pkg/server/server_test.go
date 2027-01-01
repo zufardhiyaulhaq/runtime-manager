@@ -34,6 +34,9 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/server"
 )
 
+// adminToken is the admin token of every test server.
+const adminToken = "admin-token-0123456789abcdef0123456789"
+
 type testStrategy struct{ name string }
 
 func (s testStrategy) Name() string         { return s.name }
@@ -60,13 +63,11 @@ func start(t *testing.T, opts ...server.Option) *running {
 func startWith(t *testing.T, extra string, opts ...server.Option) *running {
 	t.Helper()
 	schemaStore := dbEnv(t)
-	t.Setenv("TEST_ADMIN_TOKEN", "admin-token")
 	apiL, _ := net.Listen("tcp", "127.0.0.1:0")
-	return startConfig(t, apiL, schemaStore, "reconcile:\n  interval: 200ms\nauth:\n  static_tokens:\n  - {name: admin, token_env: TEST_ADMIN_TOKEN, groups: [admins]}\n  roles:\n    admin: [admins]\n"+extra, opts...)
+	return startConfig(t, apiL, schemaStore, "reconcile:\n  interval: 200ms\n"+extra, opts...)
 }
 
-// dbEnv makes a fresh schema and sets the database env vars of the config
-// to it.
+// dbEnv makes a fresh schema, and sets the env vars that every config needs.
 func dbEnv(t *testing.T) *store.Store {
 	t.Helper()
 	schemaStore := storetest.Open(t)
@@ -81,6 +82,7 @@ func dbEnv(t *testing.T) *store.Store {
 	_, _ = rand.Read(key)
 	t.Setenv("DATABASE_URL", url+sep+"search_path="+schema)
 	t.Setenv("RUNTIME_MANAGER_DB_KEY", base64.StdEncoding.EncodeToString(key))
+	t.Setenv("RM_ADMIN_TOKEN", adminToken)
 	return schemaStore
 }
 
@@ -118,7 +120,7 @@ func (r *running) call(t *testing.T, method, path string, body any) *http.Respon
 	t.Helper()
 	b, _ := json.Marshal(body)
 	req, _ := http.NewRequest(method, r.url+path, bytes.NewReader(b))
-	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("Authorization", "Bearer "+adminToken)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -156,6 +158,7 @@ func TestRunWithCustomStrategy(t *testing.T) {
 // does not answer (127.0.0.1:1).
 func TestDatabasePasswordIsNotShown(t *testing.T) {
 	t.Setenv("RUNTIME_MANAGER_DB_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	t.Setenv("RM_ADMIN_TOKEN", adminToken)
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(cfg, nil, 0o600); err != nil {
 		t.Fatal(err)

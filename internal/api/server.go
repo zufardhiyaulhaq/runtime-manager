@@ -13,17 +13,17 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
 	rmotel "github.com/zufardhiyaulhaq/runtime-manager/internal/otel"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 // Deps are the API's dependencies. Later tasks add services here.
 type Deps struct {
-	Logger         *slog.Logger
-	Store          *store.Store
-	Authenticators []adapter.Authenticator
-	Authorizer     adapter.Authorizer
+	Logger *slog.Logger
+	Store  *store.Store
+	// Login checks every request to a route that is not open.
+	Login *login.Login
 	// ExternalURL is the URL browsers use to reach the service
 	// (scheme://host[:port]). A change made with a session cookie must come
 	// from this Origin. Empty skips the Origin check.
@@ -49,7 +49,7 @@ func NewHandler(d Deps) http.Handler {
 		if !ok {
 			h = notImplemented
 		}
-		return s.authorize(rt.action, h)
+		return requireLogin(rt, h)
 	})
 	// Route names the server span after the matched route, never the path.
 	routed := rmotel.Route(mux)
@@ -69,8 +69,8 @@ func notImplemented(w http.ResponseWriter, _ *http.Request) {
 
 type logWriter struct {
 	http.ResponseWriter
-	status  int
-	subject string
+	status int
+	actor  string
 }
 
 func (l *logWriter) WriteHeader(code int) {
@@ -88,14 +88,14 @@ func (l *logWriter) Write(b []byte) (int, error) {
 }
 
 // logRequests logs method, path (no query: it may hold secrets), status,
-// duration and subject. Headers are never logged.
+// duration and actor. Headers are never logged.
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		lw := &logWriter{ResponseWriter: w}
 		next.ServeHTTP(lw, r)
 		s.log.Info("http", "method", r.Method, "path", r.URL.Path, "status", lw.status,
-			"duration_ms", time.Since(start).Milliseconds(), "subject", lw.subject)
+			"duration_ms", time.Since(start).Milliseconds(), "actor", lw.actor)
 	})
 }
 

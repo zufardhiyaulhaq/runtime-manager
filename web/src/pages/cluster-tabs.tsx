@@ -68,11 +68,9 @@ function CursorTable<T>({
 
 export function InstancesTab({
   cluster,
-  canWrite,
   onUninstall,
 }: {
   cluster: string
-  canWrite: boolean
   onUninstall: (instance: string) => void
 }) {
   const columns: Column<Instance>[] = [
@@ -100,9 +98,7 @@ export function InstancesTab({
       header: 'Health',
       cell: (i) => <StatusBadge value={healthOf(i)} kind="health" />,
     },
-  ]
-  if (canWrite) {
-    columns.push({
+    {
       id: 'actions',
       header: 'Actions',
       cell: (i) => (
@@ -115,8 +111,8 @@ export function InstancesTab({
           Uninstall
         </Button>
       ),
-    })
-  }
+    },
+  ]
   return (
     <CursorTable<Instance>
       path="/v1/clusters/{c}/instances"
@@ -154,7 +150,7 @@ const managedFirst = (rows: Namespace[]) =>
 type NamespaceAction =
   { kind: 'create' } | { kind: 'edit'; row: Namespace } | { kind: 'stop'; name: string }
 
-export function NamespacesTab({ cluster, canWrite }: { cluster: string; canWrite: boolean }) {
+export function NamespacesTab({ cluster }: { cluster: string }) {
   const [action, setAction] = useState<NamespaceAction | null>(null)
   const close = () => setAction(null)
   const columns: Column<Namespace>[] = [
@@ -166,9 +162,7 @@ export function NamespacesTab({ cluster, canWrite }: { cluster: string; canWrite
       header: 'State',
       cell: (n) => (n.desired === false ? 'Not managed' : 'Managed'),
     },
-  ]
-  if (canWrite) {
-    columns.push({
+    {
       id: 'actions',
       header: 'Actions',
       cell: (n) => {
@@ -206,8 +200,8 @@ export function NamespacesTab({ cluster, canWrite }: { cluster: string; canWrite
           </div>
         )
       },
-    })
-  }
+    },
+  ]
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-start justify-between gap-4">
@@ -215,11 +209,9 @@ export function NamespacesTab({ cluster, canWrite }: { cluster: string; canWrite
           runtime-manager makes a managed namespace on the cluster and sets its labels and
           annotations. runtime-manager never deletes a namespace.
         </p>
-        {canWrite && (
-          <Button size="sm" onClick={() => setAction({ kind: 'create' })}>
-            <Plus aria-hidden="true" /> Create namespace
-          </Button>
-        )}
+        <Button size="sm" onClick={() => setAction({ kind: 'create' })}>
+          <Plus aria-hidden="true" /> Create namespace
+        </Button>
       </div>
       <CursorTable<Namespace>
         path="/v1/clusters/{c}/namespaces"
@@ -234,13 +226,11 @@ export function NamespacesTab({ cluster, canWrite }: { cluster: string; canWrite
         sort={managedFirst}
         emptyTitle="No namespaces"
       />
-      {canWrite && action?.kind === 'create' && (
-        <NamespaceDialog cluster={cluster} onClose={close} />
-      )}
-      {canWrite && action?.kind === 'edit' && (
+      {action?.kind === 'create' && <NamespaceDialog cluster={cluster} onClose={close} />}
+      {action?.kind === 'edit' && (
         <NamespaceDialog cluster={cluster} existing={action.row} onClose={close} />
       )}
-      {canWrite && action?.kind === 'stop' && (
+      {action?.kind === 'stop' && (
         <StopManagingDialog cluster={cluster} name={action.name} onClose={close} />
       )}
     </div>

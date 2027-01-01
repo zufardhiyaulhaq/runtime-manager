@@ -144,16 +144,10 @@ func TestSetAuthMaterialNeverStored(t *testing.T) {
 	}
 }
 
-func TestSetAuthNeedsAdminAndIfMatch(t *testing.T) {
+func TestSetAuthNeedsIfMatch(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
-	cur := h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
-	if r := h.as("ops-token", "PUT", "/v1/clusters/c1/argocd-auth", map[string]any{}, "If-Match", etag(cur)); r.Code != 403 {
-		t.Errorf("operator set auth: %d", r.Code)
-	}
-	if r := h.as("ops-token", "POST", "/v1/clusters/c1:rotate-token", nil, "If-Match", etag(cur)); r.Code != 403 {
-		t.Errorf("operator rotate: %d", r.Code)
-	}
+	h.do("POST", "/v1/clusters", onboardBody("c1", "a1"))
 	if r := h.do("PUT", "/v1/clusters/c1/argocd-auth", map[string]any{}); r.Code != 428 {
 		t.Errorf("set auth without If-Match: %d", r.Code)
 	}

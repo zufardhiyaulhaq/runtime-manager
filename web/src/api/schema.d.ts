@@ -532,7 +532,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Ends a WAITING_APPROVAL Operation CANCELLED, so the change it holds is never applied. The caller needs the role of the original write: operator for install, update, uninstall, adopt and namespace-delete, admin for offboard and update-endpoint (else 403). An Operation that is not waiting is 409; to undo a running change, PUT the older version. Answers the cancelled Operation. */
+        /** @description Ends a WAITING_APPROVAL Operation CANCELLED, so the change it holds is never applied. An Operation that is not waiting is 409; to undo a running change, PUT the older version. Answers the cancelled Operation. */
         post: operations["cancelOperation"];
         delete?: never;
         options?: never;
@@ -766,42 +766,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Who the caller is. It needs a login but no role, so a user with no role gets 200 here and 403 on every other route. roles lists viewer, operator and admin, in that order, for each role the Authorizer allows (read, write-instance, admin); it is [] when there is none. csrf_token is the value to send in the X-CSRF-Token header with a session cookie, and null for a bearer token. */
+        /** @description Whether the caller is logged in: 401 when it is not. csrf_token is the value to send in the X-CSRF-Token header with a session cookie, and null for a bearer token. */
         get: operations["getMe"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/auth/login": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** @description Starts a browser login with the configured identity provider (authorization code with PKCE S256). It sets a login cookie for this login, rm_login_<8 hex characters of the SHA-256 of the state> (with the __Host- prefix when external_url is https), for 10 minutes and redirects to the provider. Each login has its own cookie, so several tabs can log in at once. About 10 000 logins are kept pending; a new one ends the oldest. 404 when auth.oidc is not configured; 503 while the provider is not ready. */
-        get: operations["authLogin"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/auth/callback": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** @description The provider sends the browser here. The state must equal the login cookie; the login state is then used once. On success it creates a session, sets the session cookie rm_session (__Host-rm_session when external_url is https) for session_max_age, clears the login cookie and redirects to return_to. 400 for a missing or wrong state or code, a used or expired login, a refused code exchange, a wrong nonce, or an error from the provider (the detail names only its error code, never its description). 401 when the ID token or its claims are not accepted. 503 while the provider is not ready. */
-        get: operations["authCallback"];
         put?: never;
         post?: never;
         delete?: never;
@@ -819,7 +785,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Starts a browser session with a static token of the config, so a person can use the UI with no identity provider. It sets the session cookie rm_session (__Host-rm_session when external_url is https), for session_max_age of auth.oidc, or 12 hours without it. The session has the subject and the groups that the token has in the config now, and it ends when the token is changed or removed there. 400 for a body that is not JSON, 401 for a wrong token, 403 when the Origin header is not external_url (or, without external_url, not the host of the request), 404 when auth.static_tokens is empty, 415 for another Content-Type. */
+        /** @description Starts a browser session with the admin token. It sets the session cookie rm_session (__Host-rm_session when external_url is https). The session ends after 12 hours, after 2 hours with no request, and when the admin token changes. 400 for a body that is not JSON, 401 for a wrong token, 403 when the Origin header is not external_url (or, without external_url, not the host of the request), 415 for another Content-Type. */
         post: operations["authTokenLogin"];
         delete?: never;
         options?: never;
@@ -836,7 +802,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Ends the session of the session cookie, if the request has one, and clears the cookie. It ends nothing at the identity provider. With the session cookie it needs the X-CSRF-Token header (see cookieAuth). */
+        /** @description Ends the session of the session cookie, if the request has one, and clears the cookie. With the session cookie it needs the X-CSRF-Token header (see cookieAuth). */
         post: operations["authLogout"];
         delete?: never;
         options?: never;
@@ -849,10 +815,6 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         Me: {
-            /** @description For example "token:ci" or "user:alice@example.com" */
-            subject: string;
-            groups: string[];
-            roles: ("viewer" | "operator" | "admin")[];
             csrf_token: string | null;
         };
         Summary: {
@@ -921,7 +883,6 @@ export interface components {
             type: string;
             target_namespace: string;
             depends_on?: string[] | null;
-            allow_freeform_values?: boolean;
             install_selector?: string;
             /** @enum {string} */
             uninstall_policy?: "cascade" | "orphan";
@@ -3140,70 +3101,6 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
-    authLogin: {
-        parameters: {
-            query?: {
-                /** @description Where the browser goes after the login. Only a path that starts with one / and has no \ and no control character is used; anything else becomes /. */
-                return_to?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description To the identity provider */
-            302: {
-                headers: {
-                    /** @description The provider's authorization URL */
-                    Location: string;
-                    /** @description The login cookie (HttpOnly */
-                    "Set-Cookie"?: string;
-                    /** @description Always no-store */
-                    "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            404: components["responses"]["Problem"];
-            503: components["responses"]["Problem"];
-            default: components["responses"]["Problem"];
-        };
-    };
-    authCallback: {
-        parameters: {
-            query?: {
-                code?: string;
-                state?: string;
-                /** @description The provider's error code */
-                error?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description To return_to */
-            302: {
-                headers: {
-                    /** @description The return_to of the login */
-                    Location: string;
-                    /** @description The session cookie */
-                    "Set-Cookie"?: string;
-                    /** @description Always no-store */
-                    "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            400: components["responses"]["Problem"];
-            401: components["responses"]["Problem"];
-            404: components["responses"]["Problem"];
-            503: components["responses"]["Problem"];
-            default: components["responses"]["Problem"];
-        };
-    };
     authTokenLogin: {
         parameters: {
             query?: never;
@@ -3232,7 +3129,6 @@ export interface operations {
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
-            404: components["responses"]["Problem"];
             default: components["responses"]["Problem"];
         };
     };
@@ -3254,7 +3150,6 @@ export interface operations {
                 };
                 content?: never;
             };
-            404: components["responses"]["Problem"];
             default: components["responses"]["Problem"];
         };
     };

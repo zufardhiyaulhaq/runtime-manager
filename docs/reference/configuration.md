@@ -6,17 +6,14 @@ Secrets never go in the file. A key that ends in `_env` holds the name of an env
 
 Durations use Go syntax: `30s`, `5m`, `1h`. Lists of objects are written `name[].key` here: `inventories[].name` is the `name` of each item in `inventories`.
 
-## Roles
-
-There are 3 global roles: `viewer`, `operator` and `admin`. They come from groups (see `auth.roles`). There is no scope per team or per cluster in this release: a role applies to every cluster and every addon. Scopes are planned for a later release.
-
 ## Server
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `listen` | string | `:8080` | Address of the API and the UI. With the chart, the port must stay 8080. |
 | `ops_listen` | string | `:9090` | Address of `/healthz`, `/readyz` and `/metrics`. With the chart, the port must stay 9090. |
-| `external_url` | string | empty | How users reach the service: `scheme://host[:port]`, no path. Required when `auth.oidc` is set. It builds the login callback and sets the cookie flags. |
+| `external_url` | string | empty | How users reach the service: `scheme://host[:port]`, no path. Optional. When it is set, the [login](../setup/login.md#in-the-browser) works only at this address, and with `https` the cookie is `Secure`. |
+| `admin_token_env` | string | `RM_ADMIN_TOKEN` | Name of the env var that holds the admin token, at least 32 characters. See [Login](../setup/login.md). |
 | `database_url_env` | string | `DATABASE_URL` | Name of the env var that holds the PostgreSQL URL. A file-only key: you rarely change it. |
 | `db_key_env` | string | `RUNTIME_MANAGER_DB_KEY` | Name of the env var that holds the key for stored credentials: 32 random bytes in standard base64. A file-only key. Keep a copy of the key: the credentials in the database cannot be read without it. |
 
@@ -45,30 +42,6 @@ The `db` store is always on. Its key is `db_key_env`.
 | `credential_stores.k8s_secret` | object | off | Read refs `k8s-secret://<namespace>/<name>/<key>` from Kubernetes Secrets. |
 | `credential_stores.k8s_secret.kubeconfig_path` | string | empty | A kubeconfig for the cluster that holds the Secrets. Empty means the cluster the service runs in. The chart then gives the pod read access to Secrets. |
 | `credential_stores.k8s_secret.namespaces` | list of strings | none | The namespaces a ref may use. Required, at least one. A ref in any other namespace is refused. Never list the release namespace: the pod would then read the Secret with the database key and the tokens. |
-
-## Auth
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `auth` | object | | Login and roles. |
-| `auth.static_tokens` | list | none | Tokens for scripts and services, and for the [login page](../setup/login.md#log-in-with-a-token) of the UI. |
-| `auth.static_tokens[].name` | string | none | Name of the token. It shows in the audit log. |
-| `auth.static_tokens[].token_env` | string | none | Env var that holds the token. It must be set. |
-| `auth.static_tokens[].groups` | list of strings | none | The groups this token has. |
-| `auth.roles` | object | none | Maps groups to roles. |
-| `auth.roles.admin` | list of strings | none | Groups that are `admin`. |
-| `auth.roles.operator` | list of strings | none | Groups that are `operator`. |
-| `auth.roles.viewer` | list of strings | none | Groups that are `viewer`. |
-| `auth.oidc` | object | off | Browser login with OpenID Connect. See [Login](../setup/login.md#log-in-with-a-provider). |
-| `auth.oidc.issuer` | string | none | The issuer URL, exactly as the `iss` claim. |
-| `auth.oidc.client_id` | string | none | The OIDC client id. Required. |
-| `auth.oidc.client_secret_env` | string | empty | Env var that holds the client secret. Leave it out for a public client. |
-| `auth.oidc.scopes` | list of strings | `openid, email, profile, groups` | Scopes to ask for. Must hold `openid`. |
-| `auth.oidc.audiences` | list of strings | `[client_id]` | Accepted `aud` of bearer JWTs. |
-| `auth.oidc.subject_claim` | string | `email` | The claim that names the user. |
-| `auth.oidc.groups_claim` | string | `groups` | The claim, in the ID token, that holds the groups. |
-| `auth.oidc.session_max_age` | duration | `12h` | A session ends this long after login. |
-| `auth.oidc.session_idle_timeout` | duration | `2h` | A session ends after this long with no request. Not longer than `session_max_age`. |
 
 ## Approval
 

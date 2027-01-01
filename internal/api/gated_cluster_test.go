@@ -268,7 +268,7 @@ func TestGatedNamespaceDelete(t *testing.T) {
 	}
 	del := func() resp {
 		cur := h.do("GET", "/v1/clusters/c1/namespaces/team-a", nil)
-		return h.as("ops-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil, "If-Match", etag(cur))
+		return h.as("admin-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil, "If-Match", etag(cur))
 	}
 	first := del()
 	r := del()
@@ -325,7 +325,7 @@ func TestCancelGatedOffboard(t *testing.T) {
 	before := h.cluster("c1")
 	id := h.offboardOp(h.offboard("c1", ""))
 	h.waitingOp(id, "offboard")
-	op, err := h.approval.Cancel(context.Background(), adapter.Principal{Subject: "token:admin", Groups: []string{"admins"}}, id)
+	op, err := h.approval.Cancel(context.Background(), "admin", id)
 	if err != nil || op.State != store.OpCancelled {
 		t.Fatalf("cancel = %+v, %v", op, err)
 	}
@@ -420,7 +420,7 @@ func TestOffboardEndsClusterChanges(t *testing.T) {
 	running := h.approveEndpoint()
 	waitingEP := h.requestEndpointTo("https://10.0.0.12:6443")
 	cur := h.do("GET", "/v1/clusters/c1/namespaces/team-a", nil)
-	d := h.as("ops-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil, "If-Match", etag(cur))
+	d := h.as("admin-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil, "If-Match", etag(cur))
 	nsOp := h.waitingOp(opOf(t, d)["id"].(string), "namespace-delete")
 
 	// Offboard is not gated on this cluster: it starts at once.

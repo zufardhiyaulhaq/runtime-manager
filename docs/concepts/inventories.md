@@ -41,7 +41,7 @@ In the UI, choose the inventory in **From** and pick the cluster. See [Onboard a
 {"name": "c1", "inventory": "cmdb", "argocd_instance": "a1", "auth": {"strategy": "serviceaccount-token"}}
 ```
 
-`GET /v1/inventories/{i}/clusters` lists the clusters that the inventory has now. It is for admins only.
+`GET /v1/inventories/{i}/clusters` lists the clusters that the inventory has now.
 
 runtime-manager asks the inventory for the cluster before it writes anything.
 

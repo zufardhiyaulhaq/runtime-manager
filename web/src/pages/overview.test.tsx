@@ -2,7 +2,7 @@ import { screen, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
 import { server } from '../test/msw'
-import { renderWithProviders, useUser } from '../test/utils'
+import { renderWithProviders } from '../test/utils'
 import Overview from './overview'
 
 vi.mock('../api/redirect', () => ({ redirectToLogin: vi.fn() }))
@@ -69,7 +69,6 @@ function mock(opts: { ops?: unknown[]; audit?: unknown[]; summary?: unknown } = 
 
 describe('Overview', () => {
   it('shows a stat card for each count in the summary', async () => {
-    useUser(['viewer'])
     mock()
     renderWithProviders(<Overview />)
     const clusters = (
@@ -98,7 +97,6 @@ describe('Overview', () => {
   })
 
   it('lists recent operations with a link to View all', async () => {
-    useUser(['viewer'])
     mock()
     renderWithProviders(<Overview />)
     const section = await screen.findByRole('region', { name: 'Recent operations' })
@@ -116,7 +114,6 @@ describe('Overview', () => {
   })
 
   it('lists recent activity and links cluster and addon rows only', async () => {
-    useUser(['viewer'])
     mock()
     renderWithProviders(<Overview />)
     const section = await screen.findByRole('region', { name: 'Recent activity' })
@@ -134,7 +131,6 @@ describe('Overview', () => {
   })
 
   it('shows empty states', async () => {
-    useUser(['viewer'])
     mock({
       ops: [],
       audit: [],
@@ -151,7 +147,6 @@ describe('Overview', () => {
   })
 
   it('shows a problem when the summary fails', async () => {
-    useUser(['viewer'])
     mock()
     server.use(
       http.get('/v1/summary', () =>
@@ -163,7 +158,6 @@ describe('Overview', () => {
   })
 
   it('renders hostile text as text', async () => {
-    useUser(['viewer'])
     mock({
       audit: [
         {

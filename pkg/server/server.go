@@ -35,12 +35,10 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/ui"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/statictoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/clientcert"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/exec"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/providedtoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/satoken"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/db"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/k8ssecret"
@@ -173,20 +171,14 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	promReg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	m := metrics.New(promReg)
 
-	// lp is nil with no auth.oidc and no static token: no login, no sessions.
-	lp := buildLogin(&cfg, st, m, log, o.oidcRetry)
-	authn := authChain(o.authn, statictoken.New(staticTokens(&cfg)), lp)
-	authz := o.authz
-	if authz == nil {
-		authz = roles.New(cfg.Auth.Roles.Admin, cfg.Auth.Roles.Operator, cfg.Auth.Roles.Viewer)
-	}
+	lg := &login.Login{Store: st, Token: cfg.AdminToken, Key: cfg.Credentials.DBKey, ExternalURL: cfg.ExternalURL, Metrics: m, Logger: log}
 
 	reg := registry.NewBuiltin(st, creds)
 	hc := &http.Client{Transport: rmotel.Transport(nil), Timeout: argoCDTimeout}
 	newArgo := func(i adapter.ArgoCDInstance) *argocd.Client {
 		return argocd.New(i, hc).WithTargetTimeout(argocd.TargetTimeout)
 	}
-	inst := &instances.Service{Store: st, Drivers: drivers, Authorizer: authz, NamespaceChart: cfg.NamespaceChart(),
+	inst := &instances.Service{Store: st, Drivers: drivers, NamespaceChart: cfg.NamespaceChart(),
 		AppNamespace: func(ctx context.Context, name string) (string, error) {
 			i, err := st.GetArgoCDInstance(ctx, name)
 			return i.Namespace, err
@@ -200,7 +192,7 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 	cops := &clusterops.Service{Store: st, Registry: reg, Login: clusterLogin, NewArgoCD: newArgo, Log: log, OperationTimeout: cfg.Reconcile.OperationTimeout}
 	nss := &namespaces.Service{Store: st}
 	// With no rules the policy gates nothing, so every write runs as before.
-	appr := &approval.Service{Store: st, Policy: policy, Gates: gates, Authz: authz,
+	appr := &approval.Service{Store: st, Policy: policy, Gates: gates,
 		CallbackBase: cfg.Approval.CallbackBaseURL, Log: log,
 		Appliers: map[string]approval.Applier{
 			approval.KindInstall: inst.Apply, approval.KindUpdate: inst.Apply, approval.KindUninstall: inst.Apply, approval.KindAdopt: inst.Apply,
@@ -209,19 +201,14 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		}}
 	inst.Approval, cops.Approval, nss.Approval = appr, appr, appr
 
-	var flow *login.Flow
-	if lp != nil {
-		flow = lp.flow
-	}
-	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Authenticators: authn, Authorizer: authz, ExternalURL: cfg.ExternalURL,
+	apiH := api.NewHandler(api.Deps{Logger: log, Store: st, Login: lg, ExternalURL: cfg.ExternalURL,
 		Services: api.Services{Creds: creds, Registry: reg, NewArgoCD: newArgo, Adopt: &adopt.Service{Store: st, Registry: reg, NewArgoCD: newArgo, Instances: inst}, Onboard: ob, Instances: inst, ClusterOps: cops,
-			Namespaces: nss, Approval: appr, Inventory: invs, Catalog: cats, Login: flow}})
+			Namespaces: nss, Approval: appr, Inventory: invs, Catalog: cats}})
 	// /v1/ and /auth/ go to the API; every other path is the UI.
 	uiMux := http.NewServeMux()
 	uiMux.Handle("/v1/", apiH)
 	uiMux.Handle("/auth/", apiH)
-	uiMux.Handle("/", ui.Handler(ui.Config{
-		Login: lp != nil && lp.provider != nil, TokenLogin: lp != nil && len(lp.flow.Tokens) > 0, Version: o.version}))
+	uiMux.Handle("/", ui.Handler(ui.Config{Version: o.version}))
 	opsH := api.NewOpsHandler(st, promReg)
 
 	apiL, opsL := o.apiL, o.opsL
@@ -253,24 +240,14 @@ func Run(ctx context.Context, configPath string, opts ...Option) error {
 		// and deletes old ones, so the outbox does not grow.
 		Events:         &events.Deliverer{Store: st, Sinks: sinks, Filters: filters, Metrics: m, Logger: log},
 		EventsInterval: cfg.Events.Interval,
-		Inventory:      invs, Catalog: cats}
-	if lp != nil {
-		// The leader counts and purges the sessions only when login is on.
-		rdeps.Sessions, rdeps.SessionIdle = st, lp.flow.Idle
-	}
+		Inventory:      invs, Catalog: cats,
+		Sessions: st, SessionIdle: login.Idle}
 	mgr := reconcile.New(rdeps)
 	// The reconciler has its own context: it stops before the running calls end.
 	mctx, mcancel := context.WithCancel(rctx)
 	defer mcancel()
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
-	if lp != nil && lp.provider != nil {
-		// Discovery runs on every replica, not only the leader, until it
-		// works. rctx lives as long as the server: go-oidc fetches signing
-		// keys with it later.
-		wg.Add(1)
-		go func() { defer wg.Done(); lp.provider.Run(rctx) }()
-	}
 	wg.Add(3)
 	go func() { defer wg.Done(); _ = mgr.Run(mctx) }()
 	go func() { defer wg.Done(); errs <- serve(apiSrv, apiL) }()

@@ -1,16 +1,14 @@
 import { useEffect } from 'react'
 import { useLocation } from 'react-router'
 import { ApiError } from '@/api/errors'
-import { readConfig } from '@/api/config'
 import { LOGIN_PATH } from '@/api/redirect'
-import { useMe } from '@/api/session'
+import { useSession } from '@/api/session'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { Layout } from '@/components/layout'
 import { Problem } from '@/components/problem'
 import { Skeleton } from '@/components/ui/skeleton'
 import { applyTheme } from '@/lib/theme'
 import Login from '@/pages/login'
-import LoginOff from '@/pages/login-off'
 import { AppRoutes } from './routes'
 
 function Splash({ children }: { children: React.ReactNode }) {
@@ -20,38 +18,34 @@ function Splash({ children }: { children: React.ReactNode }) {
 export function App() {
   const { pathname } = useLocation()
   useEffect(() => applyTheme(), [])
-  const { login, tokenLogin } = readConfig()
-  // The login page needs no user, so it does not ask who the user is.
-  if (pathname === LOGIN_PATH) return login || tokenLogin ? <Login /> : <LoginOff />
-  return <SignedIn pathname={pathname} canLogin={login || tokenLogin} />
+  // The login page needs no session, so it does not ask for one.
+  if (pathname === LOGIN_PATH) return <Login />
+  return <LoggedIn pathname={pathname} />
 }
 
-function SignedIn({ pathname, canLogin }: { pathname: string; canLogin: boolean }) {
-  const me = useMe()
+function LoggedIn({ pathname }: { pathname: string }) {
+  const session = useSession()
 
-  if (me.isPending) {
+  if (session.isPending) {
     return (
       <Splash>
         <Skeleton aria-busy="true" className="h-8 w-48" />
       </Splash>
     )
   }
-  if (me.error) {
-    const unauthorized = me.error instanceof ApiError && me.error.status === 401
-    if (unauthorized) {
-      // With a login, the client is already sending the browser there.
-      return canLogin ? (
+  if (session.error) {
+    if (session.error instanceof ApiError && session.error.status === 401) {
+      // The client is already sending the browser there.
+      return (
         <Splash>
-          <p className="text-muted-foreground text-sm">Taking you to sign in…</p>
+          <p className="text-muted-foreground text-sm">Taking you to the login page…</p>
         </Splash>
-      ) : (
-        <LoginOff />
       )
     }
     return (
       <Splash>
         <div className="w-full max-w-md">
-          <Problem error={me.error} onRetry={() => void me.refetch()} />
+          <Problem error={session.error} onRetry={() => void session.refetch()} />
         </div>
       </Splash>
     )

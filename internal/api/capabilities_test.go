@@ -46,7 +46,7 @@ func TestCapabilitiesHealthyOnly(t *testing.T) {
 	h.setStatus("b", store.StateReady, "Healthy")
 	h.exec(`UPDATE instances SET desired = false WHERE instance IN ('a2', 'b')`)
 
-	r := h.as("viewer-token", "GET", "/v1/clusters/c1/capabilities", nil)
+	r := h.as("admin-token", "GET", "/v1/clusters/c1/capabilities", nil)
 	if r.Code != 200 {
 		t.Fatalf("capabilities: %d %s", r.Code, r.Body)
 	}

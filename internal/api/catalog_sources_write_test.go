@@ -108,23 +108,6 @@ func gitSource(over map[string]any) map[string]any {
 	return b
 }
 
-func TestCatalogSourceRoles(t *testing.T) {
-	h := newHarness(t)
-	for _, token := range []string{"viewer-token", "ops-token", ""} {
-		want := 403
-		if token == "" {
-			want = 401
-		}
-		for _, c := range [][2]string{{"POST", sources}, {"PATCH", sources + "/platform"}, {"DELETE", sources + "/platform"}, {"POST", sources + ":test"}} {
-			if r := h.as(token, c[0], c[1], gitSource(nil), "If-Match", `"1"`); r.Code != want {
-				t.Errorf("%q %s %s = %d, want %d", token, c[0], c[1], r.Code, want)
-			}
-		}
-	}
-	h.wantCode(t, h.do("POST", sources, gitSource(nil)), 201, "")
-	h.wantCode(t, h.as("viewer-token", "GET", sources+"/platform", nil), 200, `"platform"`)
-}
-
 func TestCatalogSourceCreate(t *testing.T) {
 	h := newHarness(t)
 	storetest.Exec(t, h.store, `INSERT INTO sync_status (kind, name, error) VALUES ('catalog', 'platform', 'an old error of a source with this name')`)

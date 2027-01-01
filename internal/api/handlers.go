@@ -47,9 +47,6 @@ type Services struct {
 	Inventory  *inventory.Service
 	// Catalog lists the catalog sources; the leader runs their syncs.
 	Catalog *catalog.Syncer
-	// Login is the browser login. Nil means that neither auth.oidc nor
-	// auth.static_tokens is configured, and every /auth route answers 404.
-	Login *login.Flow
 }
 
 // handlers maps operationIds to their handlers; others answer 501.
@@ -120,22 +117,9 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"syncCatalogSource":     s.syncCatalogSource,
 		"getMe":                 s.getMe,
 		"getSummary":            s.getSummary,
-		"authLogin":             s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.Start }),
-		"authCallback":          s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.Callback }),
-		"authTokenLogin":        s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.TokenLogin }),
-		"authLogout":            s.withLogin(func(f *login.Flow) http.HandlerFunc { return f.Logout }),
+		"authTokenLogin":        s.d.Login.TokenLogin,
+		"authLogout":            s.d.Login.Logout,
 	}
-}
-
-// withLogin serves a route of the browser login, or 404 when login is not
-// configured.
-func (s *Server) withLogin(h func(*login.Flow) http.HandlerFunc) http.HandlerFunc {
-	if s.d.Login == nil {
-		return func(w http.ResponseWriter, _ *http.Request) {
-			WriteProblem(w, http.StatusNotFound, "", "login is not configured")
-		}
-	}
-	return h(s.d.Login)
 }
 
 // boolQuery reads a query parameter that is true or false; without it, it is false. ok is
@@ -258,5 +242,5 @@ func (s *Server) listOrphans(w http.ResponseWriter, r *http.Request) {
 
 // audit writes an audit row for the caller in tx.
 func audit(tx *store.Tx, r *http.Request, action, kind, key string, before, after any) error {
-	return tx.Audit(store.AuditEntry{Actor: PrincipalFrom(r.Context()).Subject, Action: action, ObjectKind: kind, ObjectKey: key, Before: before, After: after})
+	return tx.Audit(store.AuditEntry{Actor: login.Actor, Action: action, ObjectKind: kind, ObjectKey: key, Before: before, After: after})
 }

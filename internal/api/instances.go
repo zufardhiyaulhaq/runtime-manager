@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
@@ -54,7 +55,7 @@ func (s *Server) putInstance(w http.ResponseWriter, r *http.Request) {
 	if present {
 		ifMatch = &rv
 	}
-	inst, op, created, err := s.d.Instances.Put(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), req, ifMatch, instances.PutOptions{})
+	inst, op, created, err := s.d.Instances.Put(r.Context(), login.Actor, r.PathValue("c"), r.PathValue("n"), req, ifMatch, instances.PutOptions{})
 	if err != nil {
 		s.instErr(w, r, err)
 		return
@@ -79,7 +80,7 @@ func (s *Server) deleteInstance(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	inst, op, err := s.d.Instances.Delete(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), rv)
+	inst, op, err := s.d.Instances.Delete(r.Context(), login.Actor, r.PathValue("c"), r.PathValue("n"), rv)
 	if err != nil {
 		s.instErr(w, r, err)
 		return
@@ -122,7 +123,7 @@ func (s *Server) importInstance(w http.ResponseWriter, r *http.Request) {
 	if present {
 		ifMatch = &rv
 	}
-	inst, created, err := s.d.Instances.Import(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), req, ifMatch)
+	inst, created, err := s.d.Instances.Import(r.Context(), login.Actor, r.PathValue("c"), r.PathValue("n"), req, ifMatch)
 	if err != nil {
 		s.instErr(w, r, err)
 		return
@@ -146,7 +147,7 @@ func (s *Server) adoptInstance(w http.ResponseWriter, r *http.Request) {
 	if !decodeOptional(w, r, &req) {
 		return
 	}
-	op, err := s.d.Instances.Adopt(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), rv, req)
+	op, err := s.d.Instances.Adopt(r.Context(), login.Actor, r.PathValue("c"), r.PathValue("n"), rv, req)
 	if err != nil {
 		s.instErr(w, r, err)
 		return
@@ -167,7 +168,7 @@ func (s *Server) previewInstance(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	pv, err := s.d.Instances.Preview(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("n"), req, instances.PreviewOptions{AllowInvalid: allowInvalid})
+	pv, err := s.d.Instances.Preview(r.Context(), r.PathValue("c"), r.PathValue("n"), req, instances.PreviewOptions{AllowInvalid: allowInvalid})
 	if err != nil {
 		s.instErr(w, r, err)
 		return

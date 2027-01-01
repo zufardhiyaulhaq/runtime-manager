@@ -61,7 +61,7 @@ var allowed = map[attribute.Key]bool{
 // provider, with an OTLP exporter (OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
 // by default, or grpc), and the W3C TraceContext propagator only. Baggage is
 // not propagated: a caller's baggage header must never be forwarded to
-// ArgoCD, an adapter or the OIDC provider. The sampler comes from
+// ArgoCD or an adapter. The sampler comes from
 // OTEL_TRACES_SAMPLER (default parentbased_always_on). The caller must call
 // shutdown on exit; it sends the spans still in the buffer.
 func Setup(ctx context.Context, version string) (shutdown func(context.Context) error, err error) {

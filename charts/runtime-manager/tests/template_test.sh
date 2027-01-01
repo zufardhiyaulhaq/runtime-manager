@@ -113,7 +113,7 @@ cm=$(only configmap.yaml)
 has "ConfigMap name <fullname>-config" '^  name: t-runtime-manager-config$' "$cm"
 has "ConfigMap listen \":8080\"" '^    listen: ":8080"$' "$cm"
 has "ConfigMap ops_listen \":9090\"" '^    ops_listen: ":9090"$' "$cm"
-has "ConfigMap keeps the given config" 'token_env: RM_ADMIN_TOKEN' "$cm"
+has "ConfigMap keeps the given config" 'external_url: https://rm.example.com' "$(render --set config.external_url=https://rm.example.com)"
 svc=$(only service.yaml)
 has "Service <fullname>" '^  name: t-runtime-manager$' "$svc"
 has "Service port 8080" 'port: 8080' "$svc"
@@ -164,10 +164,7 @@ hasnt "podDisruptionBudget.enabled=false: no PDB" 'kind: PodDisruptionBudget' "$
 
 echo "== guards"
 fails "existingSecret empty" "existingSecret is required" --set existingSecret=
-fails "oidc without external_url" "config.external_url is required when config.auth.oidc is set" \
-  --set config.auth.oidc.issuer=https://idp.example.com
-renders "oidc with external_url" --set config.auth.oidc.issuer=https://idp.example.com \
-  --set config.external_url=https://rm.example.com
+fails "the removed auth block" "config.auth is gone" --set config.auth.roles.admin[0]=admins
 fails "ingress without hosts" "ingress.hosts" --set ingress.enabled=true
 fails "listen on another port" "config.listen must use port 8080" --set config.listen=:8081
 fails "ops_listen on another port" "config.ops_listen must use port 9090" --set config.ops_listen=:9091
