@@ -4,13 +4,10 @@ import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { server } from '../../test/msw'
-import { renderWithProviders, useUser, type Role } from '../../test/utils'
+import { loggedIn, renderWithProviders } from '../../test/utils'
 import Addon from './addon'
 
 vi.mock('../../api/redirect', () => ({ redirectToLogin: vi.fn() }))
-
-// useUser is a test helper, not a hook.
-const loginAs = useUser
 
 type Row = Record<string, unknown>
 
@@ -53,7 +50,6 @@ function mock(o: Opts = {}) {
           type: 'argocd-helm',
           target_namespace: 'web',
           depends_on: ['dns'],
-          allow_freeform_values: false,
           install_selector: '',
           uninstall_policy: 'cascade',
           source: o.source ?? 'api',
@@ -97,8 +93,8 @@ function mock(o: Opts = {}) {
   )
 }
 
-function show(roles: Role[], opts: Opts = {}, route = '/admin/addons/web') {
-  loginAs(roles)
+function show(opts: Opts = {}, route = '/admin/addons/web') {
+  loggedIn()
   mock(opts)
   return renderWithProviders(
     <Routes>
@@ -116,16 +112,26 @@ const row = (table: HTMLElement, text: RegExp) => within(table).getByRole('row',
 
 describe('Addon page, an addon of the API', () => {
   it('shows the addon and its versions with status badges', async () => {
-    show(['admin'])
+    show()
     const table = await screen.findByRole('table', { name: 'Versions' })
     expect(within(row(table, /1\.0\.0/)).getByText('Default')).toBeInTheDocument()
     expect(within(row(table, /0\.9\.0/)).getByText('Deprecated')).toBeInTheDocument()
     expect(screen.getByText('ingress')).toBeInTheDocument()
     expect(screen.queryByText(/Owned by catalog source/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/free-form/i)).not.toBeInTheDocument()
+    for (const name of [
+      'Edit addon',
+      'Delete addon',
+      'Add version',
+      'Edit 1.0.0',
+      'Delete 1.0.0',
+    ]) {
+      expect(screen.getByRole('button', { name })).toBeEnabled()
+    }
   })
 
   it('edits the addon with the ETag it read and sends only what changed', async () => {
-    show(['admin'])
+    show()
     let ifMatch: string | null = null
     let body: unknown
     server.use(
@@ -138,6 +144,7 @@ describe('Addon page, an addon of the API', () => {
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Edit addon' }))
     const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByRole('checkbox')).not.toBeInTheDocument()
     const cat = within(dialog).getByLabelText('Category')
     await user.clear(cat)
     await user.type(cat, 'edge')
@@ -149,7 +156,7 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('says someone else changed it on a 412', async () => {
-    show(['admin'])
+    show()
     server.use(
       http.patch('/v1/addons/web', () =>
         HttpResponse.json({ title: 'x', status: 412, detail: 'rv' }, { status: 412 }),
@@ -167,7 +174,7 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('deletes the addon after a confirm and goes to the list', async () => {
-    show(['admin'])
+    show()
     let ifMatch: string | null = null
     server.use(
       http.delete('/v1/addons/web', ({ request }) => {
@@ -185,7 +192,7 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('shows the server reason when a delete is refused', async () => {
-    show(['admin'])
+    show()
     server.use(
       http.delete('/v1/addons/web', () =>
         HttpResponse.json(
@@ -203,7 +210,7 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('creates a version from checked YAML', async () => {
-    show(['admin'])
+    show()
     let body: Row | undefined
     server.use(
       http.post('/v1/addons/web/versions', async ({ request }) => {
@@ -255,7 +262,7 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('edits a version with the ETag read when the dialog opened', async () => {
-    show(['admin'])
+    show()
     let ifMatch: string | null = null
     let body: unknown
     server.use(
@@ -277,7 +284,7 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('shows 412 on a version edit and keeps the dialog', async () => {
-    show(['admin'])
+    show()
     server.use(
       http.patch('/v1/addons/web/versions/0.9.0', () =>
         HttpResponse.json({ title: 'x', status: 412, detail: 'rv' }, { status: 412 }),
@@ -295,7 +302,7 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('disables Save when the version has no ETag', async () => {
-    show(['admin'])
+    show()
     server.use(
       http.get('/v1/addons/web/versions/0.9.0', () =>
         HttpResponse.json(version('0.9.0', 'deprecated')),
@@ -309,7 +316,7 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('deletes a version with its own ETag', async () => {
-    show(['admin'])
+    show()
     let ifMatch: string | null = null
     server.use(
       http.delete('/v1/addons/web/versions/0.9.0', ({ request }) => {
@@ -328,7 +335,7 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('creates an overlay with a selector, a priority and YAML values', async () => {
-    show(['admin'])
+    show()
     let body: unknown
     server.use(
       http.post('/v1/addons/web/overlays', async ({ request }) => {
@@ -362,7 +369,7 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('edits an overlay with the ETag read when the dialog opened', async () => {
-    show(['admin'])
+    show()
     let ifMatch: string | null = null
     let body: unknown
     server.use(
@@ -389,7 +396,7 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('deletes an overlay after a warning and its typed name', async () => {
-    show(['admin'])
+    show()
     let ifMatch: string | null = null
     server.use(
       http.delete('/v1/addons/web/overlays/prod', ({ request }) => {
@@ -416,7 +423,7 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('shows why the server refuses the delete of an overlay in use', async () => {
-    show(['admin'])
+    show()
     const detail = 'in use: overlay web/prod matches cluster c1'
     server.use(
       http.delete('/v1/addons/web/overlays/prod', () =>
@@ -435,7 +442,7 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('shows the audit rows of the addon on the Activity tab', async () => {
-    show(['admin'])
+    show()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('tab', { name: 'Activity' }))
     const table = await screen.findByRole('table', { name: 'Activity' })
@@ -443,17 +450,17 @@ describe('Addon page, an addon of the API', () => {
   })
 
   it('keeps the tab in the URL and ignores a tab that does not exist', async () => {
-    show(['admin'], {}, '/admin/addons/web?tab=overlays')
+    show({}, '/admin/addons/web?tab=overlays')
     expect(await screen.findByRole('table', { name: 'Overlays' })).toBeInTheDocument()
   })
 
   it('falls back to Versions for a bad tab', async () => {
-    show(['admin'], {}, '/admin/addons/web?tab=nope')
+    show({}, '/admin/addons/web?tab=nope')
     expect(await screen.findByRole('table', { name: 'Versions' })).toBeInTheDocument()
   })
 
   it('renders hostile text as text', async () => {
-    const { container } = show(['admin'], {
+    const { container } = show({
       versions: [
         {
           ...version('1.0.0', 'available'),
@@ -471,7 +478,7 @@ describe('Addon page, an addon of a catalog source', () => {
   const owned = { source: 'git-main', sources: ['git-main'] }
 
   it('is read only and says who owns it', async () => {
-    show(['admin'], { ...owned, versions: [version('1.0.0', 'default')] })
+    show({ ...owned, versions: [version('1.0.0', 'default')] })
     expect(
       await screen.findByText('Owned by catalog source git-main; change it in the source.'),
     ).toBeInTheDocument()
@@ -484,7 +491,7 @@ describe('Addon page, an addon of a catalog source', () => {
   })
 
   it('allows only the delete of a missing version', async () => {
-    show(['admin'], {
+    show({
       ...owned,
       versions: [version('1.0.0', 'default'), version('0.5.0', 'missing')],
     })
@@ -496,13 +503,13 @@ describe('Addon page, an addon of a catalog source', () => {
   })
 
   it('allows the delete of the addon when every version is missing', async () => {
-    show(['admin'], { ...owned, versions: [version('0.5.0', 'missing')] })
+    show({ ...owned, versions: [version('0.5.0', 'missing')] })
     expect(await screen.findByRole('button', { name: 'Delete addon' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Edit addon' })).not.toBeInTheDocument()
   })
 
   it('shows the overlays read only', async () => {
-    show(['admin'], owned)
+    show(owned)
     const user = userEvent.setup()
     await user.click(await screen.findByRole('tab', { name: 'Overlays' }))
     await screen.findByRole('table', { name: 'Overlays' })
@@ -512,7 +519,7 @@ describe('Addon page, an addon of a catalog source', () => {
   })
 
   it('shows the server reason in the dialog when the delete is refused', async () => {
-    show(['admin'], { ...owned, versions: [version('0.5.0', 'missing')] })
+    show({ ...owned, versions: [version('0.5.0', 'missing')] })
     server.use(
       http.delete('/v1/addons/web/versions/0.5.0', () =>
         HttpResponse.json(
@@ -533,7 +540,7 @@ describe('Addon page, an addon of a catalog source', () => {
 
 describe('Addon page, a released addon', () => {
   it('says it is released and may be edited', async () => {
-    show(['admin'], { source: 'gone', sources: ['git-main'] })
+    show({ source: 'gone', sources: ['git-main'] })
     expect(
       await screen.findByText('Released: its catalog source is no longer configured.'),
     ).toBeInTheDocument()
@@ -541,24 +548,9 @@ describe('Addon page, a released addon', () => {
   })
 })
 
-describe('Addon page, other roles', () => {
-  it.each<Role>(['viewer', 'operator'])('has no write button for a %s', async (role) => {
-    show([role])
-    await screen.findByRole('table', { name: 'Versions' })
-    for (const name of [
-      'Edit addon',
-      'Delete addon',
-      'Add version',
-      'Edit 1.0.0',
-      'Delete 1.0.0',
-    ]) {
-      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
-    }
-    expect(screen.getByText('Read only. Only an admin can change the catalog.')).toBeInTheDocument()
-  })
-
+describe('Addon page, a failed read', () => {
   it('shows the problem when the addon does not load', async () => {
-    loginAs(['admin'])
+    loggedIn()
     server.use(
       http.get('/v1/addons/web', () =>
         HttpResponse.json(

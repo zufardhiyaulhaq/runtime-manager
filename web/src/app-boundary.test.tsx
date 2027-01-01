@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from './app'
 import { server } from './test/msw'
-import { renderWithProviders, useUser } from './test/utils'
+import { loggedIn, renderWithProviders } from './test/utils'
 
 vi.mock('./api/redirect', async (original) => ({
   ...(await original<typeof import('./api/redirect')>()),
@@ -22,7 +22,7 @@ afterEach(() => vi.restoreAllMocks())
 
 describe('error boundary', () => {
   it('clears when the user goes to another page by the sidebar', async () => {
-    useUser(['viewer'])
+    loggedIn()
     server.use(http.get('/v1/operations', () => HttpResponse.json({ items: [] })))
     renderWithProviders(<App />, '/clusters')
     expect(await screen.findByText('This page could not load')).toBeInTheDocument()

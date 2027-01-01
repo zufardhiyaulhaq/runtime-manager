@@ -1,7 +1,7 @@
 // Drafts keep unsaved form state in sessionStorage, so a login in the middle
 // of a form does not lose it (D16). A draft never holds a token of the session.
 // But it holds what the user typed and copies of the values of the instance, and
-// these can have a password. So it stays in this tab, and a sign out clears it.
+// these can have a password. So it stays in this tab, and a log out clears it.
 const PREFIX = 'rm-draft:'
 
 export function saveDraft(path: string, data: unknown): void {
@@ -29,7 +29,7 @@ export function clearDraft(path: string): void {
   }
 }
 
-// clearDrafts removes every draft of this tab. It is for a sign out by hand, and
+// clearDrafts removes every draft of this tab. It is for a log out by hand, and
 // not for a session that expired: a draft must be there after the next login.
 export function clearDrafts(): void {
   try {

@@ -3,7 +3,6 @@ import { Boxes, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router'
 import { api } from '@/api/client'
-import { readConfig } from '@/api/config'
 import { ApiError } from '@/api/errors'
 import { localPath, openPath } from '@/api/redirect'
 import { Button } from '@/components/ui/button'
@@ -61,7 +60,7 @@ function TokenForm({ returnTo }: { returnTo: string }) {
           onChange={(e) => setToken(e.target.value)}
         />
         <p id="token-hint" className="text-muted-foreground text-sm">
-          Use the admin token from the install, or another token from the server config.
+          Use the admin token of this server.
         </p>
       </div>
       {login.error && (
@@ -80,7 +79,6 @@ function TokenForm({ returnTo }: { returnTo: string }) {
 export default function Login() {
   const [params] = useSearchParams()
   const returnTo = localPath(params.get('return_to'))
-  const config = readConfig()
   return (
     <main className="flex min-h-screen items-center justify-center p-6">
       <div className="flex w-full max-w-sm flex-col gap-6">
@@ -89,12 +87,7 @@ export default function Login() {
           <h1 className="text-xl font-semibold">Log in to runtime-manager</h1>
         </div>
         <Card className="gap-4 p-6">
-          {config.tokenLogin && <TokenForm returnTo={returnTo} />}
-          {config.login && (
-            <Button asChild variant={config.tokenLogin ? 'outline' : 'default'}>
-              <a href={'/auth/login?return_to=' + encodeURIComponent(returnTo)}>Log in with SSO</a>
-            </Button>
-          )}
+          <TokenForm returnTo={returnTo} />
         </Card>
       </div>
     </main>

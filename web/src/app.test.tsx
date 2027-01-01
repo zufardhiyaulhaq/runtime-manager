@@ -1,10 +1,11 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from './app'
+import { getCsrfToken } from './api/csrf'
 import { redirectToLogin } from './api/redirect'
 import { server } from './test/msw'
-import { renderWithProviders, useUser } from './test/utils'
+import { loggedIn, renderWithProviders } from './test/utils'
 
 vi.mock('./api/redirect', async (original) => ({
   ...(await original<typeof import('./api/redirect')>()),
@@ -39,7 +40,7 @@ afterEach(() => setMeta(null))
 
 describe('App shell', () => {
   it('renders the brand, the main navigation and a main area', async () => {
-    useUser(['viewer'])
+    loggedIn()
     overviewData()
     renderWithProviders(<App />)
     const nav = await screen.findByRole('navigation', { name: 'Main' })
@@ -50,62 +51,56 @@ describe('App shell', () => {
   })
 
   it('shows the version from the page config in the footer', async () => {
-    setMeta('{"login":true,"version":"v1.2.3"}')
-    useUser(['viewer'])
+    setMeta('{"version":"v1.2.3"}')
+    loggedIn()
     overviewData()
     renderWithProviders(<App />)
     expect(await screen.findByText('v1.2.3')).toBeInTheDocument()
   })
 
-  it('says browser login is off on a 401 when the server has no login', async () => {
-    setMeta('{"login":false,"version":"v1"}')
+  it('goes to the login page on a 401, and shows no page', async () => {
     server.use(
       http.get('/v1/me', () =>
         HttpResponse.json({ title: 'Unauthorized', status: 401 }, { status: 401 }),
       ),
     )
     renderWithProviders(<App />)
-    expect(
-      await screen.findByText('Browser login is not configured on this server'),
-    ).toBeInTheDocument()
-  })
-
-  it('waits for the redirect on a 401 when the server has a login', async () => {
-    setMeta('{"login":true,"version":"v1"}')
-    server.use(
-      http.get('/v1/me', () =>
-        HttpResponse.json({ title: 'Unauthorized', status: 401 }, { status: 401 }),
-      ),
-    )
-    renderWithProviders(<App />)
-    expect(await screen.findByText(/Taking you to sign in/)).toBeInTheDocument()
-    expect(redirectToLogin).toHaveBeenCalled()
-  })
-
-  it('waits for the login page on a 401 when only a token works', async () => {
-    setMeta('{"login":false,"token_login":true,"version":"v1"}')
-    server.use(
-      http.get('/v1/me', () =>
-        HttpResponse.json({ title: 'Unauthorized', status: 401 }, { status: 401 }),
-      ),
-    )
-    renderWithProviders(<App />)
-    expect(await screen.findByText(/Taking you to sign in/)).toBeInTheDocument()
-  })
-
-  it('shows the login page at /login and no navigation', async () => {
-    setMeta('{"login":false,"token_login":true,"version":"v1"}')
-    renderWithProviders(<App />, '/login')
-    expect(await screen.findByLabelText('Token')).toBeInTheDocument()
+    expect(await screen.findByText('Taking you to the login page…')).toBeInTheDocument()
+    expect(redirectToLogin).toHaveBeenCalledWith('/')
     expect(screen.queryByRole('navigation', { name: 'Main' })).not.toBeInTheDocument()
   })
 
-  it('says login is off at /login when the server has no login', async () => {
-    setMeta('{"login":false,"token_login":false,"version":"v1"}')
+  // A page can send a change, and a change needs the CSRF token.
+  it('opens no page before the CSRF token is in memory', async () => {
+    let answer = () => {}
+    let asked = false
+    const tokens: (string | null)[] = []
+    overviewData()
+    server.use(
+      http.get('/v1/me', async () => {
+        asked = true
+        await new Promise<void>((done) => (answer = done))
+        return HttpResponse.json({ csrf_token: 'csrf-test' })
+      }),
+      // The Overview page reads this when it opens.
+      http.get('/v1/summary', () => {
+        tokens.push(getCsrfToken())
+        return HttpResponse.json({})
+      }),
+    )
+    renderWithProviders(<App />)
+    await waitFor(() => expect(asked).toBe(true))
+    expect(screen.queryByRole('main')).not.toBeInTheDocument()
+    expect(tokens).toEqual([])
+    answer()
+    expect(await screen.findByRole('heading', { name: 'Overview' })).toBeInTheDocument()
+    await waitFor(() => expect(tokens).toEqual(['csrf-test']))
+  })
+
+  it('shows the login page at /login and no navigation', async () => {
     renderWithProviders(<App />, '/login')
-    expect(
-      await screen.findByText('Browser login is not configured on this server'),
-    ).toBeInTheDocument()
+    expect(await screen.findByLabelText('Token')).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Main' })).not.toBeInTheDocument()
   })
 
   it('shows a Retry button when the server cannot be reached', async () => {
@@ -117,8 +112,8 @@ describe('App shell', () => {
 
 describe('hostile config', () => {
   it('keeps hostile text as plain text', async () => {
-    setMeta(JSON.stringify({ login: true, version: '"><script>x</script>' }))
-    useUser(['viewer'])
+    setMeta(JSON.stringify({ version: '"><script>x</script>' }))
+    loggedIn()
     overviewData()
     renderWithProviders(<App />)
     expect(await screen.findByText('"><script>x</script>')).toBeInTheDocument()

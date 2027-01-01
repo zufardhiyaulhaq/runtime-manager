@@ -3,7 +3,6 @@ import { useId, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { useCursorList } from '@/api/cursor-list'
 import type { components } from '@/api/schema'
-import { useMe } from '@/api/session'
 import { DataTable, type Column } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { FilterBox, matches } from '@/components/filter-box'
@@ -15,7 +14,6 @@ import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { can } from '@/lib/roles'
 import { OnboardDialog } from './onboard'
 
 type Cluster = components['schemas']['Cluster']
@@ -82,7 +80,6 @@ const ORIGINS = [
 ] as const
 
 export default function Clusters() {
-  const { data: me } = useMe()
   const [params, setParams] = useSearchParams()
   const rawOrigin = params.get('origin') ?? ''
   const origin = ORIGINS.some(([v]) => v === rawOrigin) ? rawOrigin : ''
@@ -102,7 +99,6 @@ export default function Clusters() {
       title="Clusters"
       subtitle="Every cluster that runtime-manager manages."
       actions={
-        can(me, 'admin') &&
         !noArgo && (
           <>
             <Button asChild variant="outline">
@@ -127,11 +123,9 @@ export default function Clusters() {
             title="Add an ArgoCD instance first"
             description="A cluster needs an ArgoCD instance before you can onboard it."
             action={
-              can(me, 'admin') ? (
-                <Button asChild>
-                  <Link to="/admin/argocd">Add an ArgoCD instance</Link>
-                </Button>
-              ) : undefined
+              <Button asChild>
+                <Link to="/admin/argocd">Add an ArgoCD instance</Link>
+              </Button>
             }
           />
         </Card>

@@ -4,11 +4,8 @@ import { http, HttpResponse } from 'msw'
 import { Route, Routes, useLocation } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { server } from '../test/msw'
-import { renderWithProviders, useUser } from '../test/utils'
+import { renderWithProviders } from '../test/utils'
 import Operations from './operations'
-
-// useUser is a test helper, not a hook.
-const loginAs = useUser
 
 vi.mock('../api/redirect', () => ({ redirectToLogin: vi.fn() }))
 
@@ -29,7 +26,6 @@ function Where() {
 }
 
 function show(route = '/operations') {
-  loginAs(['viewer'])
   return renderWithProviders(
     <>
       <Routes>

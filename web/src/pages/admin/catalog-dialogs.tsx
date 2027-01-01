@@ -151,10 +151,9 @@ export function AddonDialog({
   const [category, setCategory] = useState(addon?.category ?? '')
   const [ns, setNs] = useState(addon?.target_namespace ?? '')
   const [deps, setDeps] = useState((addon?.depends_on ?? []).join(', '))
-  const [freeform, setFreeform] = useState(addon?.allow_freeform_values ?? false)
   const [selector, setSelector] = useState(addon?.install_selector ?? '')
   const [policy, setPolicy] = useState<string>(addon?.uninstall_policy || 'cascade')
-  const freeId = useId()
+  const policyId = useId()
 
   const nameBad = !edit && name !== '' && !NAME_PATTERN.test(name)
   const body: Body = edit
@@ -162,9 +161,6 @@ export function AddonDialog({
         ...(category !== (addon.category ?? '') ? { category } : {}),
         ...(ns !== (addon.target_namespace ?? '') ? { target_namespace: ns } : {}),
         ...(!same(list(deps), addon.depends_on ?? []) ? { depends_on: list(deps) } : {}),
-        ...(freeform !== (addon.allow_freeform_values ?? false)
-          ? { allow_freeform_values: freeform }
-          : {}),
         ...(selector !== (addon.install_selector ?? '') ? { install_selector: selector } : {}),
         ...(policy !== (addon.uninstall_policy || 'cascade') ? { uninstall_policy: policy } : {}),
       }
@@ -173,7 +169,6 @@ export function AddonDialog({
         category,
         target_namespace: ns,
         depends_on: list(deps),
-        allow_freeform_values: freeform,
         install_selector: selector,
         uninstall_policy: policy,
       }
@@ -229,14 +224,10 @@ export function AddonDialog({
         />
         <TextField label="Install selector" value={selector} onChange={setSelector} />
         <div className="flex flex-col gap-1.5">
-          <label htmlFor={`${freeId}-p`} className="text-sm font-medium">
+          <label htmlFor={policyId} className="text-sm font-medium">
             Uninstall policy
           </label>
-          <NativeSelect
-            id={`${freeId}-p`}
-            value={policy}
-            onChange={(e) => setPolicy(e.target.value)}
-          >
+          <NativeSelect id={policyId} value={policy} onChange={(e) => setPolicy(e.target.value)}>
             {POLICIES.map((p) => (
               <option key={p} value={p}>
                 {p}
@@ -244,15 +235,6 @@ export function AddonDialog({
             ))}
           </NativeSelect>
         </div>
-        <label htmlFor={freeId} className="flex items-center gap-2 text-sm">
-          <input
-            id={freeId}
-            type="checkbox"
-            checked={freeform}
-            onChange={(e) => setFreeform(e.target.checked)}
-          />
-          Allow free-form values
-        </label>
       </div>
       {edit && <NoRv etag={etag} />}
       {mutation.error && <MutationError error={mutation.error} />}

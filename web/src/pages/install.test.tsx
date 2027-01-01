@@ -5,13 +5,10 @@ import { Link, Route, Routes, useLocation, useParams } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { redirectToLogin } from '../api/redirect'
 import { server } from '../test/msw'
-import { renderWithProviders, useUser, type Role } from '../test/utils'
+import { loggedIn, renderWithProviders } from '../test/utils'
 import Install from './install'
 
 vi.mock('../api/redirect', () => ({ redirectToLogin: vi.fn() }))
-
-// useUser is a test helper, not a hook.
-const loginAs = useUser
 
 afterEach(() => {
   vi.useRealTimers()
@@ -51,12 +48,11 @@ const VERSIONS = [
   version('0.8.0', 'missing'),
 ]
 
-const addon = (name: string, freeform = false) => ({
+const addon = (name: string) => ({
   name,
   category: 'web',
   type: 'argocd-helm',
   target_namespace: name,
-  allow_freeform_values: freeform,
   uninstall_policy: 'cascade',
   source: 'api',
 })
@@ -116,7 +112,7 @@ function mock(o: Opts = {}) {
   const list = o.versions ?? VERSIONS
   server.use(
     http.get('/v1/addons', () =>
-      HttpResponse.json({ items: [addon('podinfo'), addon('demo', true)], next_cursor: '' }),
+      HttpResponse.json({ items: [addon('podinfo'), addon('demo')], next_cursor: '' }),
     ),
     http.get('/v1/addons/:a', ({ params }) => HttpResponse.json(addon(String(params.a)))),
     http.get('/v1/addons/:a/versions', () => HttpResponse.json({ items: list, next_cursor: '' })),
@@ -177,8 +173,8 @@ function OperationPage() {
   )
 }
 
-function show(roles: Role[], route = '/clusters/c1/install', opts: Opts = {}) {
-  loginAs(roles)
+function show(route = '/clusters/c1/install', opts: Opts = {}) {
+  loggedIn()
   const calls = mock(opts)
   const view = renderWithProviders(
     <Routes>
@@ -207,7 +203,7 @@ async function setReplicas(user: ReturnType<typeof userEvent.setup>, value: stri
 
 describe('Install a new addon', () => {
   it('picks the addon, then the version, with badges', async () => {
-    const { previews } = show(['operator'])
+    const { previews } = show()
     const user = userEvent.setup()
     expect(await screen.findByRole('heading', { name: 'Install' })).toBeInTheDocument()
     await pickAddon(user)
@@ -222,7 +218,7 @@ describe('Install a new addon', () => {
   })
 
   it('offers only the versions the server takes for a new install', async () => {
-    show(['operator'])
+    show()
     const user = userEvent.setup()
     await pickAddon(user)
     const versions = await screen.findByRole('radiogroup', { name: 'Version' })
@@ -237,7 +233,7 @@ describe('Install a new addon', () => {
   })
 
   it('gets the base from :preview with empty values, again when the version changes', async () => {
-    const { previews } = show(['operator'])
+    const { previews } = show()
     const user = userEvent.setup()
     await pickAddon(user)
     expect(await screen.findByLabelText('Replicas')).toHaveValue(1)
@@ -259,7 +255,7 @@ describe('Install a new addon', () => {
   })
 
   it('renders the form from values_schema', async () => {
-    show(['operator'])
+    show()
     const user = userEvent.setup()
     await pickAddon(user)
     expect(await screen.findByLabelText('Replicas')).toBeInTheDocument()
@@ -268,7 +264,7 @@ describe('Install a new addon', () => {
   })
 
   it('shows schema errors as hints and keeps Preview and Install on', async () => {
-    show(['operator'])
+    show()
     const user = userEvent.setup()
     await pickAddon(user)
     await setReplicas(user, '0')
@@ -278,7 +274,7 @@ describe('Install a new addon', () => {
   })
 
   it('sends PUT with the diff and no If-Match, then opens the Operation', async () => {
-    const { puts } = show(['operator'])
+    const { puts } = show()
     const user = userEvent.setup()
     await pickAddon(user)
     await setReplicas(user, '3')
@@ -296,7 +292,7 @@ describe('Install a new addon', () => {
   })
 
   it('sends no If-Match when no instance has the name', async () => {
-    const { puts } = show(['operator'])
+    const { puts } = show()
     server.use(
       http.get('/v1/clusters/c1/instances/podinfo', () =>
         HttpResponse.json({ title: 'x', status: 404, detail: 'not found' }, { status: 404 }),
@@ -311,7 +307,7 @@ describe('Install a new addon', () => {
   })
 
   it('installs over an uninstalled instance with its rv', async () => {
-    const { puts } = show(['operator'], '/clusters/c1/install', {
+    const { puts } = show('/clusters/c1/install', {
       instance: { ...instance, desired: false, state: 'DISABLED', health: '' },
     })
     const user = userEvent.setup()
@@ -325,7 +321,7 @@ describe('Install a new addon', () => {
   })
 
   it('does not install over a live instance with the same name', async () => {
-    const { puts } = show(['operator'], '/clusters/c1/install', {
+    const { puts } = show('/clusters/c1/install', {
       instance: { ...instance, desired: true },
     })
     const user = userEvent.setup()
@@ -341,7 +337,7 @@ describe('Install a new addon', () => {
   })
 
   it('uses the name the user typed', async () => {
-    const { puts } = show(['operator'])
+    const { puts } = show()
     const user = userEvent.setup()
     await pickAddon(user)
     const name = screen.getByLabelText('Name')
@@ -357,7 +353,7 @@ describe('Install a new addon', () => {
   })
 
   it('gets the base under the typed name when an instance has the addon name', async () => {
-    const { previewNames, puts } = show(['operator'], '/clusters/c1/install', {
+    const { previewNames, puts } = show('/clusters/c1/install', {
       preview: (_body, name) =>
         name === 'podinfo'
           ? HttpResponse.json(
@@ -387,7 +383,7 @@ describe('Install a new addon', () => {
   })
 
   it('shows the conflict of the typed name, and gets no base for a bad name', async () => {
-    const { previewNames } = show(['operator'], '/clusters/c1/install', {
+    const { previewNames } = show('/clusters/c1/install', {
       preview: (_body, name) =>
         name === 'taken'
           ? HttpResponse.json(
@@ -424,7 +420,7 @@ describe('Install a new addon', () => {
   })
 
   it('goes to the waiting Operation on a 202', async () => {
-    show(['operator'], '/clusters/c1/install', {
+    show('/clusters/c1/install', {
       put: () =>
         HttpResponse.json(
           { operation: { id: 'op-w', state: 'WAITING_APPROVAL', kind: 'install' } },
@@ -439,7 +435,7 @@ describe('Install a new addon', () => {
   })
 
   it('stays and says so when nothing changed', async () => {
-    show(['operator'], '/clusters/c1/install', {
+    show('/clusters/c1/install', {
       put: () => HttpResponse.json({ instance, operation: null }, { status: 200 }),
     })
     const user = userEvent.setup()
@@ -450,7 +446,7 @@ describe('Install a new addon', () => {
   })
 
   it('shows a 422 next to the form', async () => {
-    show(['operator'], '/clusters/c1/install', {
+    show('/clusters/c1/install', {
       put: () =>
         HttpResponse.json(
           { title: 'x', status: 422, detail: 'values: replicas must be 1 or more' },
@@ -468,7 +464,7 @@ describe('Install a new addon', () => {
 
 describe('Preview', () => {
   it('shows merged values, the Application, the Secrets checklist and warnings', async () => {
-    const { previews, container } = show(['operator'])
+    const { previews, container } = show()
     const user = userEvent.setup()
     await pickAddon(user)
     await setReplicas(user, '3')
@@ -489,7 +485,7 @@ describe('Preview', () => {
   })
 
   it('shows a 422 from the preview next to the form', async () => {
-    show(['operator'], '/clusters/c1/install', {
+    show('/clusters/c1/install', {
       preview: (body) =>
         body.values && Object.keys(body.values).length > 0
           ? HttpResponse.json(
@@ -507,23 +503,17 @@ describe('Preview', () => {
 })
 
 describe('Free-form values', () => {
-  it('is hidden when the addon does not allow it and the user is not admin', async () => {
-    show(['operator'])
-    const user = userEvent.setup()
-    await pickAddon(user)
-    await screen.findByLabelText('Replicas')
-    expect(screen.queryByLabelText('Free-form values (YAML)')).not.toBeInTheDocument()
+  it('is always there, for a new instance and for an existing one', async () => {
+    const first = show()
+    await pickAddon(userEvent.setup())
+    expect(await screen.findByLabelText('Free-form values (YAML)')).toBeEnabled()
+    first.unmount()
+    show('/clusters/c1/instances/podinfo')
+    expect(await screen.findByLabelText('Free-form values (YAML)')).toBeEnabled()
   })
 
-  it('shows for an addon that allows it', async () => {
-    show(['operator'])
-    const user = userEvent.setup()
-    await pickAddon(user, 'demo')
-    expect(await screen.findByLabelText('Free-form values (YAML)')).toBeInTheDocument()
-  })
-
-  it('shows for an admin, merges on top of the diff and blocks on bad YAML', async () => {
-    const { puts } = show(['admin'])
+  it('merges on top of the diff and blocks on bad YAML', async () => {
+    const { puts } = show()
     const user = userEvent.setup()
     await pickAddon(user)
     await setReplicas(user, '3')
@@ -554,7 +544,7 @@ describe('Schema that cannot be a form', () => {
   }
 
   it('falls back to a YAML box with a note and still shows hints', async () => {
-    const { puts } = show(['operator'], '/clusters/c1/install', {
+    const { puts } = show('/clusters/c1/install', {
       versions: [version('1.1.0', 'default', broken)],
     })
     const user = userEvent.setup()
@@ -576,7 +566,7 @@ describe('Update an existing instance', () => {
   const route = '/clusters/c1/instances/podinfo'
 
   it('shows the instance with a fixed name and addon', async () => {
-    show(['operator'], route)
+    show(route)
     expect(await screen.findByRole('heading', { name: 'podinfo' })).toBeInTheDocument()
     expect(screen.queryByLabelText('Addon')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Name')).not.toBeInTheDocument()
@@ -585,7 +575,7 @@ describe('Update an existing instance', () => {
   })
 
   it('shows a blocked version only as the current one', async () => {
-    const { previews } = show(['operator'], route, { instance: { ...instance, version: '0.9.0' } })
+    const { previews } = show(route, { instance: { ...instance, version: '0.9.0' } })
     const versions = await screen.findByRole('radiogroup', { name: 'Version' })
     const current = await within(versions).findByRole('radio', { name: /^0\.9\.0/ })
     expect(current).not.toBeChecked()
@@ -605,7 +595,7 @@ describe('Update an existing instance', () => {
   })
 
   it('moves an instance on a deprecated version to the default when it changes', async () => {
-    const { puts, previews } = show(['operator'], route, {
+    const { puts, previews } = show(route, {
       instance: { ...instance, version: '1.0.0', values: { replicas: 3 } },
     })
     const versions = await screen.findByRole('radiogroup', { name: 'Version' })
@@ -637,7 +627,7 @@ describe('Update an existing instance', () => {
   })
 
   it('shows the instance values read-only when the base fails', async () => {
-    show(['operator'], route, {
+    show(route, {
       instance: { ...instance, values: { replicas: 4 } },
       preview: (body) =>
         body.values && Object.keys(body.values).length === 0
@@ -655,7 +645,7 @@ describe('Update an existing instance', () => {
   })
 
   it('upgrades with If-Match and keeps the pinned value', async () => {
-    const { puts } = show(['operator'], route)
+    const { puts } = show(route)
     const user = userEvent.setup()
     await screen.findByLabelText('Replicas')
     await user.click(screen.getByRole('radio', { name: /^1\.2\.0/ }))
@@ -673,7 +663,7 @@ describe('Update an existing instance', () => {
   })
 
   it('says someone else changed it on a 412', async () => {
-    show(['operator'], route, {
+    show(route, {
       put: () => HttpResponse.json({ title: 'x', status: 412, detail: 'rv' }, { status: 412 }),
     })
     const user = userEvent.setup()
@@ -682,19 +672,8 @@ describe('Update an existing instance', () => {
     expect(await screen.findByText('Someone else changed this. Reload.')).toBeInTheDocument()
   })
 
-  it('gives a viewer a read-only view', async () => {
-    const { previews } = show(['viewer'], route)
-    expect(await screen.findByLabelText('Replicas')).toHaveValue(1)
-    expect(screen.getByLabelText('Replicas')).toBeDisabled()
-    expect(screen.queryByRole('button', { name: 'Update' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Preview' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('radiogroup', { name: 'Version' })).not.toBeInTheDocument()
-    expect(screen.getByText('1.1.0')).toBeInTheDocument()
-    expect(previews).toHaveLength(0)
-  })
-
   it('renders hostile text as text', async () => {
-    const { container } = show(['viewer'], route, {
+    const { container } = show(route, {
       instance: {
         ...instance,
         last_error: '<script>alert(1)</script>',
@@ -709,7 +688,7 @@ describe('Update an existing instance', () => {
 
 describe('Drafts', () => {
   it('restores the draft after login', async () => {
-    const first = show(['operator'], '/clusters/c1/install', {
+    const first = show('/clusters/c1/install', {
       preview: (body) =>
         body.values && Object.keys(body.values).length > 0
           ? HttpResponse.json({ title: 'x', status: 401 }, { status: 401 })
@@ -732,7 +711,7 @@ describe('Drafts', () => {
     first.unmount()
 
     // After login the page loads again, fresh.
-    const { puts } = show(['operator'])
+    const { puts } = show()
     expect(await screen.findByLabelText('Addon')).toHaveValue('podinfo')
     expect(await screen.findByRole('radio', { name: /^1\.2\.0/ })).toBeChecked()
     await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(5))
@@ -745,7 +724,7 @@ describe('Drafts', () => {
   })
 
   it('does not save a draft before the user changes something', async () => {
-    show(['operator'], '/clusters/c1/instances/podinfo')
+    show('/clusters/c1/instances/podinfo')
     await screen.findByLabelText('Replicas')
     expect(sessionStorage.length).toBe(0)
   })
@@ -758,21 +737,21 @@ describe('The addon in the link', () => {
     JSON.stringify({ addon, version: '', name: null, diff: { replicas: 7 }, freeform: '' })
 
   it('is chosen already', async () => {
-    show(['operator'], route)
+    show(route)
     await waitFor(() => expect(screen.getByLabelText('Addon')).toHaveValue('podinfo'))
     expect(await screen.findByLabelText('Replicas')).toHaveValue(1)
   })
 
   it('wins over a draft of another addon', async () => {
     sessionStorage.setItem(key, draft('other'))
-    show(['operator'], route)
+    show(route)
     await waitFor(() => expect(screen.getByLabelText('Addon')).toHaveValue('podinfo'))
     expect(await screen.findByLabelText('Replicas')).toHaveValue(1)
   })
 
   it('keeps a draft of the same addon', async () => {
     sessionStorage.setItem(key, draft('podinfo'))
-    show(['operator'], route)
+    show(route)
     expect(await screen.findByLabelText('Replicas')).toHaveValue(7)
   })
 
@@ -780,7 +759,7 @@ describe('The addon in the link', () => {
     function Search() {
       return <p>search {useLocation().search || 'none'}</p>
     }
-    loginAs(['operator'])
+    loggedIn()
     mock({})
     renderWithProviders(
       <Routes>
@@ -808,7 +787,7 @@ describe('Fix round 1', () => {
   const draftKey = `rm-draft:${route}`
 
   it('reads the instance again after a write, so the next write uses the new rv', async () => {
-    const { puts } = show(['operator'], route)
+    const { puts } = show(route)
     // The server state: the write moves the instance to 1.2.0 and rv 6.
     let gets = 0
     let current: Record<string, unknown> = instance
@@ -853,7 +832,7 @@ describe('Fix round 1', () => {
   })
 
   it('does not let an empty fallback box remove every value', async () => {
-    show(['operator'], '/clusters/c1/install', {
+    show('/clusters/c1/install', {
       versions: [
         version('1.1.0', 'default', {
           type: 'object',
@@ -878,7 +857,7 @@ describe('Fix round 1', () => {
   })
 
   it('warns when the values remove a key', async () => {
-    show(['operator'])
+    show()
     const user = userEvent.setup()
     await pickAddon(user)
     expect(await screen.findByLabelText('Tag')).toHaveValue('v1')
@@ -899,7 +878,7 @@ describe('Fix round 1', () => {
         etag: '"4"',
       }),
     )
-    const { puts } = show(['operator'], route)
+    const { puts } = show(route)
     const user = userEvent.setup()
     await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(7))
     expect(
@@ -933,7 +912,7 @@ describe('Fix round 1', () => {
         etag: '"4"',
       }),
     )
-    show(['operator'], route)
+    show(route)
     const user = userEvent.setup()
     await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(7))
     await user.click(screen.getByRole('button', { name: 'Discard draft' }))
@@ -955,14 +934,14 @@ describe('Fix round 1', () => {
         etag: '"5"',
       }),
     )
-    show(['operator'], route)
+    show(route)
     await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(7))
     expect(screen.queryByText(/This instance changed/)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled()
   })
 
   it('blocks sending and shows the error when the base of a new version fails', async () => {
-    show(['operator'], '/clusters/c1/install', {
+    show('/clusters/c1/install', {
       preview: (body) =>
         body.version === '1.2.0'
           ? HttpResponse.json(
@@ -1010,7 +989,7 @@ describe('The state of the instance', () => {
   }
 
   it('shows no old health when the state is unknown', async () => {
-    show(['viewer'], route, { instance: { ...instance, state: 'UNKNOWN', health: 'Healthy' } })
+    show(route, { instance: { ...instance, state: 'UNKNOWN', health: 'Healthy' } })
     await screen.findByLabelText('Replicas')
     expect(screen.queryByText('Healthy')).not.toBeInTheDocument()
     expect(screen.getAllByText('Unknown')).toHaveLength(2)
@@ -1018,7 +997,7 @@ describe('The state of the instance', () => {
 
   it('follows the state, health, last error and warnings, and leaves the form alone', async () => {
     const user = clock()
-    const { puts } = show(['operator'], route)
+    const { puts } = show(route)
     const row = live()
     await setReplicas(user, '7')
     const input = screen.getByLabelText('Replicas')
@@ -1052,7 +1031,7 @@ describe('The state of the instance', () => {
 
   it('keeps the form and says so when a poll fails', async () => {
     const user = clock()
-    show(['operator'], route)
+    show(route)
     const row = live()
     await setReplicas(user, '7')
     row.fail = true
@@ -1067,7 +1046,7 @@ describe('The state of the instance', () => {
 
   it('reloads a change of somebody else under what the user typed', async () => {
     const user = clock()
-    const { puts } = show(['operator'], route)
+    const { puts } = show(route)
     const row = live()
     row.instance = { ...instance, values: { replicas: 1, image: { tag: 'v5' } } }
     await setReplicas(user, '7')
@@ -1095,7 +1074,7 @@ describe('The state of the instance', () => {
   })
 
   it('offers the reload right after a 412', async () => {
-    show(['operator'], route, {
+    show(route, {
       put: () => HttpResponse.json({ title: 'x', status: 412, detail: 'rv' }, { status: 412 }),
     })
     const row = live()
@@ -1113,7 +1092,7 @@ describe('The state of the instance', () => {
 
   it('reloads the version too, unless the user picked one', async () => {
     const user = clock()
-    show(['operator'], route)
+    show(route)
     const row = live()
     await screen.findByLabelText('Replicas')
     row.instance = { ...instance, version: '1.2.0' }
@@ -1158,7 +1137,7 @@ describe('The state of the instance', () => {
 
   it('asks when somebody else changed the same list', async () => {
     const user = clock()
-    const { puts } = show(['operator'], route, { versions: [version('1.1.0', 'default', HOSTS)] })
+    const { puts } = show(route, { versions: [version('1.1.0', 'default', HOSTS)] })
     const row = live()
     row.instance = { ...instance, values: { hosts: ['a', 'b'] } }
     await user.type(await screen.findByDisplayValue('a'), '2')
@@ -1188,7 +1167,7 @@ describe('The state of the instance', () => {
 
   it('asks when somebody else changed the same field, and can take the other value', async () => {
     const user = clock()
-    show(['operator'], route)
+    show(route)
     const row = live()
     await setReplicas(user, '7')
     await change(user, row, { values: { replicas: 4, debug: true } })
@@ -1208,7 +1187,7 @@ describe('The state of the instance', () => {
 
   it('does not ask when both made the same change', async () => {
     const user = clock()
-    show(['operator'], route)
+    show(route)
     const row = live()
     await setReplicas(user, '7')
     await change(user, row, { values: { replicas: 7 } })
@@ -1218,7 +1197,7 @@ describe('The state of the instance', () => {
 
   it('asks after a change of a value that is inside the one of the user', async () => {
     const user = clock()
-    show(['operator'], route)
+    show(route)
     const row = live()
     row.instance = { ...instance, values: { image: { tag: 'v5' } } }
     await user.type(await screen.findByLabelText('Tag'), '-mine')
@@ -1231,7 +1210,7 @@ describe('The state of the instance', () => {
 
   it('asks when the free-form text has the same value', async () => {
     const user = clock()
-    show(['admin'], route)
+    show(route)
     const row = live()
     await screen.findByLabelText('Replicas')
     await user.click(screen.getByLabelText('Free-form values (YAML)'))
@@ -1243,7 +1222,7 @@ describe('The state of the instance', () => {
 
   it('does not show the value of a field that the form hides', async () => {
     const user = clock()
-    show(['operator'], route, { versions: [version('1.1.0', 'default', HOSTS)] })
+    show(route, { versions: [version('1.1.0', 'default', HOSTS)] })
     const row = live()
     row.instance = { ...instance, values: { key: 'old' } }
     const key = await screen.findByLabelText('Key')
@@ -1258,7 +1237,7 @@ describe('The state of the instance', () => {
 
   it('asks when the user picked a version and somebody else moved it', async () => {
     const user = clock()
-    show(['operator'], route, {
+    show(route, {
       versions: [...VERSIONS, version('1.3.0', 'available')],
     })
     const row = live()
@@ -1271,7 +1250,7 @@ describe('The state of the instance', () => {
 
   it('asks before it installs an uninstalled instance again', async () => {
     const user = clock()
-    const { puts } = show(['operator'], route)
+    const { puts } = show(route)
     const row = live()
     await screen.findByLabelText('Replicas')
     await change(user, row, { desired: false, state: 'DISABLED', health: '' })
@@ -1289,7 +1268,7 @@ describe('The state of the instance', () => {
 
   it('lists what changed when nothing is in conflict, and puts the focus there', async () => {
     const user = clock()
-    show(['operator'], route)
+    show(route)
     const row = live()
     await setReplicas(user, '7')
     row.instance = { ...instance, version: '1.2.0', values: { replicas: 1, image: { tag: 'v9' } } }
@@ -1325,7 +1304,7 @@ describe('The state of the instance', () => {
     ['a form', schema],
   ])('keeps the text in the YAML box when the new version has %s', async (_, next) => {
     const user = clock()
-    const { puts } = show(['operator'], route, { versions: boxed(next) })
+    const { puts } = show(route, { versions: boxed(next) })
     const row = live()
     await waitFor(() => expect(screen.getByLabelText('Values (YAML)')).toBeEnabled())
     await user.clear(screen.getByLabelText('Values (YAML)'))
@@ -1362,7 +1341,7 @@ describe('The state of the instance', () => {
 
   it('asks about the text in the YAML box when only the version moved', async () => {
     const user = clock()
-    show(['operator'], route, { versions: boxed({}) })
+    show(route, { versions: boxed({}) })
     const row = live()
     await waitFor(() => expect(screen.getByLabelText('Values (YAML)')).toBeEnabled())
     await user.clear(screen.getByLabelText('Values (YAML)'))
@@ -1374,7 +1353,7 @@ describe('The state of the instance', () => {
 
   it('shows the form of the new version when the user throws the text away', async () => {
     const user = clock()
-    show(['operator'], route, { versions: boxed(schema) })
+    show(route, { versions: boxed(schema) })
     const row = live()
     await waitFor(() => expect(screen.getByLabelText('Values (YAML)')).toBeEnabled())
     await user.clear(screen.getByLabelText('Values (YAML)'))
@@ -1388,7 +1367,7 @@ describe('The state of the instance', () => {
 
   it('merges a restored draft too, and lists what changed', async () => {
     const user = clock()
-    const first = show(['operator'], route)
+    const first = show(route)
     const row = live()
     await setReplicas(user, '7')
     await waitFor(() =>
@@ -1396,7 +1375,7 @@ describe('The state of the instance', () => {
     )
     first.unmount()
 
-    show(['operator'], route)
+    show(route)
     const now = live()
     now.instance = { ...row.instance, values: { replicas: 1, debug: true } }
     now.rv = 6
@@ -1411,14 +1390,14 @@ describe('The state of the instance', () => {
 
   it('asks for a restored draft that is in conflict', async () => {
     const user = clock()
-    const first = show(['operator'], route)
+    const first = show(route)
     live()
     await setReplicas(user, '7')
     await waitFor(() =>
       expect(sessionStorage.getItem(`rm-draft:${route}`)).toContain('"replicas":7'),
     )
     first.unmount()
-    show(['operator'], route)
+    show(route)
     const now = live()
     now.instance = { ...instance, values: { replicas: 4 } }
     now.rv = 6
@@ -1442,14 +1421,13 @@ describe('The state of the instance', () => {
         pin: { etag: '"4"', copy },
       }),
     )
-    show(['operator'], route, { instance: { ...instance, values: { replicas: 4 } } })
-    server.use(http.get('/v1/addons/:a', () => HttpResponse.json(addon('podinfo', true))))
+    show(route, { instance: { ...instance, values: { replicas: 4 } } })
     expect(await conflict()).toHaveTextContent('replicas')
   })
 
   it('asks when the other change went back to the default of a new version', async () => {
     const user = clock()
-    show(['operator'], route)
+    show(route)
     const row = live()
     row.instance = { ...instance, values: { replicas: 5 } }
     await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(5))
@@ -1464,7 +1442,7 @@ describe('The state of the instance', () => {
 
   it('starts again when the name has another addon now, and says so first', async () => {
     const user = clock()
-    const { puts } = show(['operator'], route)
+    const { puts } = show(route)
     const row = live()
     await setReplicas(user, '7')
     row.instance = { ...instance, addon: 'demo', values: { replicas: 2 } }
@@ -1484,23 +1462,9 @@ describe('The state of the instance', () => {
     expect(puts[0]?.body).toMatchObject({ addon: 'demo', values: { replicas: 2 } })
   })
 
-  it('shows a viewer the note and the new values, with no write button', async () => {
-    const user = clock()
-    show(['viewer'], route)
-    const row = live()
-    expect(await screen.findByLabelText('Replicas')).toHaveValue(1)
-    row.instance = { ...instance, values: { replicas: 4 } }
-    row.rv = 6
-    await nextPoll()
-    await user.click(await screen.findByRole('button', { name: 'Reload' }))
-    await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(4))
-    expect(screen.queryByRole('button')).not.toBeInTheDocument()
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-  })
-
   it('does not take the own save of the user for a change of somebody else', async () => {
     const user = clock()
-    show(['operator'], route)
+    show(route)
     const row = live()
     await setReplicas(user, '7')
     let answer = () => {}
@@ -1523,7 +1487,7 @@ describe('The state of the instance', () => {
 
   it('reads the instance again on the next visit', async () => {
     const user = userEvent.setup()
-    show(['operator'], route)
+    show(route)
     const row = live()
     await screen.findByLabelText('Replicas')
     await user.click(screen.getByRole('button', { name: 'Update' }))
@@ -1556,7 +1520,7 @@ describe('The version of an existing instance', () => {
       .map((r) => r.getAttribute('value'))
 
   it('picks nothing when the version takes no changes and there is no default', async () => {
-    const { previews } = show(['operator'], route, { versions: noDefault, ...on('v1.14.0') })
+    const { previews } = show(route, { versions: noDefault, ...on('v1.14.0') })
     expect(await order()).toEqual(['v1.15.0', 'v1.14.0', 'v1.13.0', 'v1.9.0'])
     for (const r of screen.getAllByRole('radio')) expect(r).not.toBeChecked()
     expect(
@@ -1578,7 +1542,7 @@ describe('The version of an existing instance', () => {
   it('says that the edits come back after a reload to a version that takes no changes', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
-    show(['operator'], route, { versions: noDefault, ...on('v1.13.0') })
+    show(route, { versions: noDefault, ...on('v1.13.0') })
     let row = { ...instance, version: 'v1.13.0' }
     let rv = 5
     server.use(
@@ -1611,7 +1575,7 @@ describe('The version of an existing instance', () => {
         etag: '"5"',
       }),
     )
-    show(['operator'], route, {
+    show(route, {
       versions: [version('v1.14.0', 'deprecated')],
       ...on('v1.14.0'),
     })
@@ -1623,7 +1587,7 @@ describe('The version of an existing instance', () => {
   })
 
   it('names the move on the button and in the note', async () => {
-    const { puts } = show(['operator'], route, { versions: noDefault, ...on('v1.14.0') })
+    const { puts } = show(route, { versions: noDefault, ...on('v1.14.0') })
     const user = userEvent.setup()
     await user.click(await screen.findByRole('radio', { name: /^v1\.15\.0/ }))
     const up = await screen.findByRole('button', { name: 'Update to v1.15.0' })
@@ -1648,7 +1612,7 @@ describe('The version of an existing instance', () => {
   })
 
   it('says Update with no version when the version stays', async () => {
-    show(['operator'], route, { versions: noDefault, ...on('v1.13.0') })
+    show(route, { versions: noDefault, ...on('v1.13.0') })
     expect(await screen.findByRole('radio', { name: /^v1\.13\.0/ })).toBeChecked()
     expect(screen.getByRole('button', { name: 'Update' })).toBeInTheDocument()
     expect(screen.queryByText(/moves the instance/)).not.toBeInTheDocument()
@@ -1666,7 +1630,7 @@ describe('The version of an existing instance', () => {
         etag: '"5"',
       }),
     )
-    show(['operator'], route, on('1.2.0'))
+    show(route, on('1.2.0'))
     await waitFor(() => expect(screen.getByLabelText('Replicas')).toHaveValue(7))
     expect(screen.getByRole('radio', { name: /^1\.2\.0/ })).toBeChecked()
   })
@@ -1674,7 +1638,7 @@ describe('The version of an existing instance', () => {
 
 describe('The version of a new install', () => {
   it('is the newest release when there is no default', async () => {
-    show(['operator'], '/clusters/c1/install', {
+    show('/clusters/c1/install', {
       versions: [
         version('1.10.0', 'available'),
         version('1.9.0', 'available'),
@@ -1740,7 +1704,7 @@ describe('A schema with a required key and no default', () => {
 
   it('opens the form, marks the field, and installs after a valid preview', async () => {
     const s = needsKey()
-    const { puts } = show(['operator'], '/clusters/c1/install', s.opts)
+    const { puts } = show('/clusters/c1/install', s.opts)
     s.use()
     const user = userEvent.setup()
     await pickAddon(user)
@@ -1788,7 +1752,7 @@ describe('A schema with a required key and no default', () => {
 
   it('needs a new preview when the name changes', async () => {
     const s = needsKey()
-    show(['operator'], '/clusters/c1/install', s.opts)
+    show('/clusters/c1/install', s.opts)
     s.use()
     const user = userEvent.setup()
     await pickAddon(user)
@@ -1802,7 +1766,7 @@ describe('A schema with a required key and no default', () => {
 
   it('changes an instance that has the key', async () => {
     const s = needsKey({ instance: { ...instance, values: { clusterID: 'abc' } } })
-    const { puts } = show(['operator'], '/clusters/c1/instances/podinfo', s.opts)
+    const { puts } = show('/clusters/c1/instances/podinfo', s.opts)
     s.use()
     const user = userEvent.setup()
     expect(await screen.findByLabelText(/^Cluster ID/)).toHaveValue('abc')
@@ -1819,7 +1783,7 @@ describe('A schema with a required key and no default', () => {
   })
 
   it('asks for no preview when the base is valid', async () => {
-    const { invalidAllowed } = show(['operator'])
+    const { invalidAllowed } = show()
     await pickAddon(userEvent.setup())
     await screen.findByLabelText('Replicas')
     expect(invalidAllowed).toEqual([true])

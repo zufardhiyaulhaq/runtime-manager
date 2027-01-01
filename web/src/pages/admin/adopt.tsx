@@ -5,7 +5,6 @@ import { Link, useSearchParams } from 'react-router'
 import { api } from '@/api/client'
 import { useCursorList } from '@/api/cursor-list'
 import type { components } from '@/api/schema'
-import { useMe } from '@/api/session'
 import { Field } from '@/components/cluster-fields'
 import { KeyValueRows, toMap, type KeyValue } from '@/components/key-value-rows'
 import { DataTable, type Column } from '@/components/data-table'
@@ -26,7 +25,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
-import { can } from '@/lib/roles'
 
 type ArgoCDInstance = components['schemas']['ArgoCDInstance']
 type UnmanagedCluster = components['schemas']['UnmanagedCluster']
@@ -212,7 +210,7 @@ function AdoptForm({
   )
 }
 
-function Records({ instance, isAdmin }: { instance: string; isAdmin: boolean }) {
+function Records({ instance }: { instance: string }) {
   const list = useCursorList<UnmanagedCluster>(UNMANAGED, { i: instance }, UNMANAGED_POLL_MS)
   const [filter, setFilter] = useState('')
   // The form keeps its name, so it stays when its row leaves the list.
@@ -245,7 +243,6 @@ function Records({ instance, isAdmin }: { instance: string; isAdmin: boolean }) 
       className: 'min-w-48 max-w-sm break-words whitespace-normal',
       cell: (r) => {
         if (!r.adoptable) return <span className="text-muted-foreground">{r.reason}</span>
-        if (!isAdmin) return 'Can be adopted'
         return (
           <Button
             variant="outline"
@@ -336,8 +333,6 @@ function Records({ instance, isAdmin }: { instance: string; isAdmin: boolean }) 
 }
 
 export default function Adopt() {
-  const { data: me } = useMe()
-  const isAdmin = can(me, 'admin')
   const [params, setParams] = useSearchParams()
   const argocd = useCursorList<ArgoCDInstance>('/v1/argocd-instances', { limit: 500 })
 
@@ -353,11 +348,7 @@ export default function Adopt() {
       <PageHeader
         breadcrumb={[{ label: 'Admin' }, { label: 'Adopt clusters' }]}
         title="Adopt clusters"
-        subtitle={
-          isAdmin
-            ? 'Clusters that ArgoCD has and runtime-manager does not manage yet.'
-            : 'Read only. Only an admin can adopt clusters.'
-        }
+        subtitle="Clusters that ArgoCD has and runtime-manager does not manage yet."
       />
       {argocd.error ? (
         <Problem error={argocd.error} onRetry={argocd.refetch} />
@@ -369,11 +360,9 @@ export default function Adopt() {
             icon={GitBranch}
             title="Add an ArgoCD instance first"
             action={
-              isAdmin ? (
-                <Button asChild>
-                  <Link to="/admin/argocd">Add an ArgoCD instance</Link>
-                </Button>
-              ) : undefined
+              <Button asChild>
+                <Link to="/admin/argocd">Add an ArgoCD instance</Link>
+              </Button>
             }
           />
         </Card>
@@ -402,7 +391,7 @@ export default function Adopt() {
             </Field>
           </div>
           {/* The key starts clean for each instance. */}
-          {instance && <Records key={instance} instance={instance} isAdmin={isAdmin} />}
+          {instance && <Records key={instance} instance={instance} />}
         </div>
       )}
     </>

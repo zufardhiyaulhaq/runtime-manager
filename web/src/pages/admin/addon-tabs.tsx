@@ -29,12 +29,10 @@ type Dialog = { kind: 'add' | 'edit' | 'delete'; name: string } | null
 export function VersionsTab({
   addon,
   query,
-  isAdmin,
   owned,
 }: {
   addon: string
   query: UseQueryResult<AddonVersion[]>
-  isAdmin: boolean
   owned: boolean
 }) {
   const [dialog, setDialog] = useState<Dialog>(null)
@@ -42,8 +40,7 @@ export function VersionsTab({
   if (!query.data) return <Skeleton aria-busy="true" className="h-40" />
 
   // An owned addon allows one write: delete a version that is missing.
-  const canEdit = isAdmin && !owned
-  const canDelete = (v: AddonVersion) => isAdmin && (!owned || v.status === 'missing')
+  const canDelete = (v: AddonVersion) => !owned || v.status === 'missing'
   const columns: Column<AddonVersion>[] = [
     {
       id: 'version',
@@ -73,14 +70,12 @@ export function VersionsTab({
         </span>
       ),
     },
-  ]
-  if (isAdmin) {
-    columns.push({
+    {
       id: 'actions',
       header: 'Actions',
       cell: (v) => (
         <span className="flex gap-2">
-          {canEdit && (
+          {!owned && (
             <Button
               variant="outline"
               size="sm"
@@ -102,12 +97,12 @@ export function VersionsTab({
           )}
         </span>
       ),
-    })
-  }
+    },
+  ]
   const close = () => setDialog(null)
   return (
     <div className="flex flex-col gap-3">
-      {canEdit && (
+      {!owned && (
         <div>
           <Button onClick={() => setDialog({ kind: 'add', name: '' })}>Add version</Button>
         </div>

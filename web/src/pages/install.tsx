@@ -5,7 +5,6 @@ import { api } from '@/api/client'
 import { ApiError } from '@/api/errors'
 import { POLL_MS, usePollInterval } from '@/api/polling'
 import type { components } from '@/api/schema'
-import { useMe } from '@/api/session'
 import { NativeSelect } from '@/components/native-select'
 import { PageHeader, type Crumb } from '@/components/page-header'
 import { PreviewPanel } from '@/components/preview-panel'
@@ -31,13 +30,11 @@ import {
   type Conflict,
   type Copy,
 } from '@/lib/instance-merge'
-import { can } from '@/lib/roles'
 import { hasMissing, isMasked, schemaErrors, schemaHints } from '@/lib/schema-validator'
 import { AMBER, cn } from '@/lib/utils'
 import { applyValues, diffValues, isMap, mergeValues, same, type Values } from '@/lib/values-diff'
 import { isOlder, newestVersion, sortVersions } from '@/lib/versions'
 import { MutationError, RELOAD } from './cluster-actions'
-import Forbidden from './forbidden'
 
 type Addon = components['schemas']['Addon']
 type AddonVersion = components['schemas']['AddonVersion']
@@ -114,22 +111,12 @@ async function allPages<T>(get: (cursor?: string) => Promise<Page<T>>): Promise<
 // /clusters/:c/instances/:n (an existing one: upgrade or change values).
 export default function Install() {
   const { c = '', n } = useParams()
-  const { data: me, isPending } = useMe()
   const crumbs: Crumb[] = [
     { label: 'Clusters', to: '/clusters' },
     { label: c, to: `/clusters/${encodeURIComponent(c)}` },
     { label: n ?? 'Install' },
   ]
-  if (isPending) {
-    return (
-      <>
-        <PageHeader breadcrumb={crumbs} title={n ?? 'Install'} />
-        <Skeleton aria-busy="true" className="h-40" />
-      </>
-    )
-  }
   if (n === undefined) {
-    if (!can(me, 'write')) return <Forbidden />
     return (
       <>
         <PageHeader
@@ -137,34 +124,14 @@ export default function Install() {
           title="Install"
           subtitle="Install an addon on this cluster."
         />
-        <Editor cluster={c} canWrite isAdmin={can(me, 'admin')} />
+        <Editor cluster={c} />
       </>
     )
   }
-  return (
-    <Existing
-      cluster={c}
-      name={n}
-      crumbs={crumbs}
-      canWrite={can(me, 'write')}
-      isAdmin={can(me, 'admin')}
-    />
-  )
+  return <Existing cluster={c} name={n} crumbs={crumbs} />
 }
 
-function Existing({
-  cluster,
-  name,
-  crumbs,
-  canWrite,
-  isAdmin,
-}: {
-  cluster: string
-  name: string
-  crumbs: Crumb[]
-  canWrite: boolean
-  isAdmin: boolean
-}) {
+function Existing({ cluster, name, crumbs }: { cluster: string; name: string; crumbs: Crumb[] }) {
   const qc = useQueryClient()
   const interval = usePollInterval()
   const [reloaded, setReloaded] = useState<string>()
@@ -240,7 +207,7 @@ function Existing({
             ))}
           </ul>
         )}
-        {canWrite && !etag && <p role="alert">{RELOAD}</p>}
+        {!etag && <p role="alert">{RELOAD}</p>}
       </div>
       <Editor
         key={instance.addon}
@@ -254,8 +221,6 @@ function Existing({
           setReloaded(live.data?.etag)
           qc.setQueryData(key, live.data)
         }}
-        canWrite={canWrite}
-        isAdmin={isAdmin}
       />
     </>
   )
@@ -472,8 +437,6 @@ function Editor({
   live,
   reloaded,
   onReload,
-  canWrite,
-  isAdmin,
 }: {
   cluster: string
   instanceName?: string
@@ -485,8 +448,6 @@ function Editor({
   // reloaded is the ETag that the last reload gave.
   reloaded?: string
   onReload?: () => void
-  canWrite: boolean
-  isAdmin: boolean
 }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -506,7 +467,6 @@ function Editor({
 
   // The draft is read once, when the page opens.
   const [draft] = useState<Draft | null>(() => {
-    if (!canWrite) return null
     const d = loadDraft(pathname)
     if (!isDraft(d)) return null
     if (instance && d.addon !== instance.addon) return null
@@ -590,10 +550,9 @@ function Editor({
   // current is the version the instance runs now.
   const current = versions.find((v) => v.version === instance?.version)
   const stuck = current !== undefined && !installable(current)
-  const chosen = canWrite
-    ? (choices.find((v) => v.version === version) ??
-      startVersion(choices, existing ? (instance.version ?? '') : undefined))
-    : current
+  const chosen =
+    choices.find((v) => v.version === version) ??
+    startVersion(choices, existing ? (instance.version ?? '') : undefined)
   const chosenVersion = chosen?.version ?? ''
   // shownVersion gives the schema for the values on the page.
   const shownVersion = chosen ?? current
@@ -616,7 +575,7 @@ function Editor({
   // comes with the reason (invalid), and the form opens on it.
   const baseQ = useQuery({
     queryKey: ['instance-base', cluster, baseName, addonName, chosenVersion, namespace],
-    enabled: canWrite && addon !== undefined && chosenVersion !== '',
+    enabled: addon !== undefined && chosenVersion !== '',
     staleTime: Infinity,
     queryFn: async () => {
       const { data } = await api.POST('/v1/clusters/{c}/instances/{n}:preview', {
@@ -628,9 +587,8 @@ function Editor({
   })
 
   // withFree lays the free-form values on top, as a write does.
-  const showFreeform = canWrite && (addon?.allow_freeform_values === true || isAdmin)
   const free = useMemo(() => parseYamlMap(freeform), [freeform])
-  const withFree = (v: Values) => (showFreeform && free.value ? mergeValues(v, free.value) : v)
+  const withFree = (v: Values) => (free.value ? mergeValues(v, free.value) : v)
   const pickedVersion = (from: string, to: string) =>
     from !== to && version !== '' && version !== from && version !== to
 
@@ -669,12 +627,10 @@ function Editor({
       (seen.copy.desired && !here.copy.desired) ||
       (changes > 0 && (typed || free.error !== '')) ||
       pickedVersion(seen.copy.version, here.copy.version) ||
-      // The box has text only when the user may use it. The addon of a restored
-      // draft is not read yet, so showFreeform does not count here.
       conflictsOf(defaults, values, mergeValues(next, free.value ?? EMPTY), news?.paths ?? [])
         .length > 0
-    setMerged(canWrite && ask ? null : (news ?? null))
-    if (!canWrite || !ask) setSeen(here)
+    setMerged(ask ? null : (news ?? null))
+    if (!ask) setSeen(here)
     // A new base (the first one, or another version's) rebuilds the form and
     // keeps the user's edits and the pinned instance values on top of it.
   } else if (base && base !== formBase && keepText && fallbackText !== null) {
@@ -690,8 +646,8 @@ function Editor({
   // The form is ready once a base came. Until then an existing instance
   // shows its values read-only when no base can come: the base failed, or no
   // version takes changes.
-  const editing = canWrite && formData !== null
-  const readOnly = existing && (!canWrite || (formData === null && (baseQ.isError || !chosen)))
+  const editing = formData !== null
+  const readOnly = existing && !editing && (baseQ.isError || !chosen)
   const shown = editing ? formData : readOnly ? existingValues : null
   const usable = hasSchema(schema)
   const problem = useMemo(() => (hasSchema(schema) ? formProblem(schema) : ''), [schema])
@@ -705,7 +661,7 @@ function Editor({
     if (fallbackText.trim() === '') return 'Write {} to remove every value.'
     return parseYamlMap(fallbackText).error
   }, [fallbackText])
-  const yamlBad = (showFreeform && free.error !== '') || fallbackError !== ''
+  const yamlBad = free.error !== '' || fallbackError !== ''
 
   const diff = useMemo(
     () => (formData && formBase ? diffValues(formBase, formData, existingValues) : null),
@@ -713,15 +669,15 @@ function Editor({
   )
   const body = useMemo<InstancePut | null>(() => {
     if (!diff) return null
-    const values = showFreeform && free.value ? mergeValues(diff, free.value) : diff
+    const values = free.value ? mergeValues(diff, free.value) : diff
     return { addon: addonName, version: chosenVersion, namespace, values }
-  }, [diff, showFreeform, free.value, addonName, chosenVersion, namespace])
+  }, [diff, free.value, addonName, chosenVersion, namespace])
   const removed = useMemo(() => (body?.values ? nullPaths(body.values) : []), [body])
 
   // Schema errors are hints (D11). They check the final values.
   const final = useMemo(
-    () => (shown && showFreeform && free.value ? applyValues(shown, free.value) : shown),
-    [shown, showFreeform, free.value],
+    () => (shown && free.value ? applyValues(shown, free.value) : shown),
+    [shown, free.value],
   )
   const hints = useMemo(
     () => (usable && final ? schemaHints(schema as object, final) : []),
@@ -885,7 +841,7 @@ function Editor({
   const nameBad = nameShown !== '' && !validName(nameShown)
   const busy = put.isPending || preview.isPending
   // The instance changed after the edits began (a draft made on an older rv).
-  const changed = existing && canWrite && etag !== undefined && seen.etag !== etag
+  const changed = existing && etag !== undefined && seen.etag !== etag
   const news = changed && seen.copy ? newsOf(seen.copy, here.copy) : null
   const sends = body?.values ?? withFree(pending)
   const conflicts =
@@ -937,7 +893,7 @@ function Editor({
     .join(' ')
   const why = [needsPreview && `${notes}-preview`, whyPreview].filter(Boolean).join(' ')
   // With no version to change, the form shows the instance, and the edits wait.
-  const waiting = canWrite && readOnly && !chosen && !same(pending, existingValues)
+  const waiting = readOnly && !chosen && !same(pending, existingValues)
   const versionNote = [
     stuck && `Version ${from} takes no changes.`,
     choices.length === 0
@@ -1003,27 +959,18 @@ function Editor({
             <Problem error={versionsQ.error} onRetry={() => void versionsQ.refetch()} />
           )}
           {versionsQ.isPending && <Skeleton aria-busy="true" className="h-24" />}
-          {versionsQ.data &&
-            (canWrite ? (
-              <VersionPicker
-                versions={versions}
-                value={chosenVersion}
-                current={instance?.version}
-                onChange={(v) => {
-                  setVersion(v)
-                  edited()
-                }}
-              />
-            ) : (
-              <dl className="grid grid-cols-[max-content_1fr] gap-x-4 text-sm">
-                <dt className="font-medium">Version</dt>
-                <dd className="flex items-center gap-2">
-                  <span className="font-mono">{instance?.version}</span>
-                  {chosen?.status && <StatusBadge value={chosen.status} kind="version" />}
-                </dd>
-              </dl>
-            ))}
-          {canWrite && versionsQ.data && versionNote && (
+          {versionsQ.data && (
+            <VersionPicker
+              versions={versions}
+              value={chosenVersion}
+              current={instance?.version}
+              onChange={(v) => {
+                setVersion(v)
+                edited()
+              }}
+            />
+          )}
+          {versionsQ.data && versionNote && (
             <p role="status" className={cn(AMBER, 'self-start px-3 py-2')}>
               {versionNote}
             </p>
@@ -1041,9 +988,7 @@ function Editor({
           >
             Values
           </h2>
-          {canWrite && baseQ.error && (
-            <Problem error={baseQ.error} onRetry={() => void baseQ.refetch()} />
-          )}
+          {baseQ.error && <Problem error={baseQ.error} onRetry={() => void baseQ.refetch()} />}
           {waiting && (
             <p role="status" className={cn(AMBER, 'self-start px-3 py-2')}>
               These are the values of the instance. What you typed is kept, and it comes back when{' '}
@@ -1108,20 +1053,18 @@ function Editor({
             </div>
           )}
 
-          {showFreeform && (
-            <YamlBox
-              label="Free-form values (YAML)"
-              hint="Merged on top of the form values when you send. Keys outside the schema are allowed here."
-              value={freeform}
-              error={free.error}
-              onChange={(t) => {
-                setFreeform(t)
-                edited()
-              }}
-            />
-          )}
+          <YamlBox
+            label="Free-form values (YAML)"
+            hint="Merged on top of the form values when you send. Keys outside the schema are allowed here."
+            value={freeform}
+            error={free.error}
+            onChange={(t) => {
+              setFreeform(t)
+              edited()
+            }}
+          />
 
-          {canWrite && needsPreview && (
+          {needsPreview && (
             <div
               id={`${notes}-preview`}
               role="status"
@@ -1152,10 +1095,9 @@ function Editor({
               <p>
                 The instance changed after you opened this page. Reload it to get its values and
                 version.
-                {canWrite &&
-                  (otherAddon
-                    ? ` It has the addon ${live?.instance.addon} now, so Reload throws away what you typed.`
-                    : ' What you typed stays.')}
+                {otherAddon
+                  ? ` It has the addon ${live?.instance.addon} now, so Reload throws away what you typed.`
+                  : ' What you typed stays.'}
               </p>
               <Button
                 type="button"
@@ -1233,46 +1175,44 @@ function Editor({
               </div>
             </div>
           )}
-          {canWrite && removed.length > 0 && (
+          {removed.length > 0 && (
             <p role="status" className={cn(AMBER, 'self-start px-3 py-2')}>
               {removalText(removed)}
             </p>
           )}
 
-          {canWrite && (
-            <div className="flex gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={blocked}
-                aria-describedby={whyPreview || undefined}
-                onClick={() => {
-                  if (!body) return
-                  put.reset()
-                  preview.mutate(body)
-                }}
-              >
-                Preview
-              </Button>
-              <Button
-                type="button"
-                disabled={blocked || needsPreview}
-                aria-describedby={why || undefined}
-                onClick={() => {
-                  if (!body) return
-                  preview.reset()
-                  put.mutate(body)
-                }}
-              >
-                {action}
-              </Button>
-              {busy && (
-                <span role="status" className="text-muted-foreground self-center text-sm">
-                  Sending…
-                </span>
-              )}
-            </div>
-          )}
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={blocked}
+              aria-describedby={whyPreview || undefined}
+              onClick={() => {
+                if (!body) return
+                put.reset()
+                preview.mutate(body)
+              }}
+            >
+              Preview
+            </Button>
+            <Button
+              type="button"
+              disabled={blocked || needsPreview}
+              aria-describedby={why || undefined}
+              onClick={() => {
+                if (!body) return
+                preview.reset()
+                put.mutate(body)
+              }}
+            >
+              {action}
+            </Button>
+            {busy && (
+              <span role="status" className="text-muted-foreground self-center text-sm">
+                Sending…
+              </span>
+            )}
+          </div>
         </section>
       )}
 

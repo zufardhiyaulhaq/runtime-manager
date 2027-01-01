@@ -3,12 +3,10 @@ import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../test/msw'
-import { renderWithProviders, useUser } from '../../test/utils'
+import { loggedIn, renderWithProviders } from '../../test/utils'
 import { DeleteInventoryDialog, InventoryDialog } from './inventory-dialog'
 
 vi.mock('../../api/redirect', () => ({ redirectToLogin: vi.fn() }))
-
-const loginAs = useUser
 
 const cmdb = {
   name: 'cmdb',
@@ -37,7 +35,7 @@ let calls: Call[] = []
 
 beforeEach(() => {
   calls = []
-  loginAs(['admin'])
+  loggedIn()
 })
 
 // answer records each write and gives it this answer.

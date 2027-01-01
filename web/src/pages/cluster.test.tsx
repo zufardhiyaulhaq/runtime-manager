@@ -4,13 +4,10 @@ import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { server } from '../test/msw'
-import { renderWithProviders, useUser, type Role } from '../test/utils'
+import { loggedIn, renderWithProviders } from '../test/utils'
 import Cluster from './cluster'
 
 vi.mock('../api/redirect', () => ({ redirectToLogin: vi.fn() }))
-
-// useUser is a test helper, not a hook.
-const loginAs = useUser
 
 const cluster = {
   name: 'c1',
@@ -105,8 +102,8 @@ function mock(o: Opts = {}) {
   )
 }
 
-function show(roles: Role[], opts: Opts = {}, route = '/clusters/c1') {
-  loginAs(roles)
+function show(opts: Opts = {}, route = '/clusters/c1') {
+  loggedIn()
   mock(opts)
   return renderWithProviders(
     <Routes>
@@ -119,7 +116,7 @@ function show(roles: Role[], opts: Opts = {}, route = '/clusters/c1') {
 
 describe('Cluster header', () => {
   it('shows state, labels and inventory flags', async () => {
-    show(['viewer'])
+    show()
     expect(await screen.findByRole('heading', { name: 'c1' })).toBeInTheDocument()
     expect(await screen.findByText('Ready')).toBeInTheDocument()
     expect(screen.getByText('tier=one')).toBeInTheDocument()
@@ -128,7 +125,7 @@ describe('Cluster header', () => {
   })
 
   it('renders hostile text as text', async () => {
-    const { container } = show(['viewer'], {
+    const { container } = show({
       cluster: {
         ...cluster,
         labels: { x: '<script>alert(1)</script>' },
@@ -141,7 +138,7 @@ describe('Cluster header', () => {
   })
 
   it('shows the problem detail when the cluster is not found', async () => {
-    useUser(['viewer'])
+    loggedIn()
     server.use(
       http.get('/v1/clusters/c1', () =>
         HttpResponse.json(
@@ -162,7 +159,7 @@ describe('Cluster header', () => {
 
 describe('Cluster tabs', () => {
   it('shows the health as unknown when the state is unknown', async () => {
-    show(['viewer'], { instances: [{ ...instance('cm-a'), state: 'UNKNOWN' }, instance('cm-b')] })
+    show({ instances: [{ ...instance('cm-a'), state: 'UNKNOWN' }, instance('cm-b')] })
     const table = await screen.findByRole('table', { name: 'Instances' })
     const row = (n: string) => within(table).getByRole('link', { name: n }).closest('tr')!
     expect(within(row('cm-a')).getAllByText('Unknown')).toHaveLength(2)
@@ -171,7 +168,7 @@ describe('Cluster tabs', () => {
   })
 
   it('lists instances first and loads more', async () => {
-    show(['viewer'], { next: 'p2' })
+    show({ next: 'p2' })
     const user = userEvent.setup()
     const table = await screen.findByRole('table', { name: 'Instances' })
     const link = within(table).getByRole('link', { name: 'cm-a' })
@@ -182,7 +179,7 @@ describe('Cluster tabs', () => {
   })
 
   it('shows each other tab and keeps the tab in the URL', async () => {
-    show(['viewer'])
+    show()
     const user = userEvent.setup()
     await screen.findByRole('table', { name: 'Instances' })
 
@@ -216,38 +213,31 @@ describe('Cluster tabs', () => {
   })
 
   it('opens the tab named in the URL', async () => {
-    show(['viewer'], {}, '/clusters/c1?tab=orphans')
+    show({}, '/clusters/c1?tab=orphans')
     expect(await screen.findByText('stray-app')).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Orphans' })).toHaveAttribute('aria-selected', 'true')
   })
 })
 
-describe('Cluster actions by role', () => {
-  it('shows a viewer no actions', async () => {
-    show(['viewer'])
-    await screen.findByRole('table', { name: 'Instances' })
-    expect(screen.queryByRole('link', { name: 'Install' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Uninstall/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Rotate token' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Offboard' })).not.toBeInTheDocument()
-  })
-
-  it('gives an operator Install and Uninstall only', async () => {
-    show(['operator'])
+describe('Cluster actions', () => {
+  it('has every action', async () => {
+    show()
     expect(await screen.findByRole('link', { name: 'Install' })).toHaveAttribute(
       'href',
       '/clusters/c1/install',
     )
     expect(await screen.findAllByRole('button', { name: /^Uninstall/ })).toHaveLength(2)
-    expect(screen.queryByRole('button', { name: 'Rotate token' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Offboard' })).not.toBeInTheDocument()
-  })
-
-  it('gives an admin every action', async () => {
-    show(['admin'])
-    expect(await screen.findByRole('link', { name: 'Install' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Rotate token' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Offboard' })).toBeInTheDocument()
+  })
+
+  it('has none in the header of an offboarded cluster', async () => {
+    show({ cluster: { ...cluster, state: 'OFFBOARDED' } })
+    expect(await screen.findByText('Offboarded')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Install' })).not.toBeInTheDocument()
+    for (const name of ['Rotate token', 'Change address', 'Change login', 'Offboard', 'Release']) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+    }
   })
 })
 
@@ -256,7 +246,7 @@ describe('Uninstall', () => {
     ['cascade', /deletes the objects on the cluster/i],
     ['orphan', /leaves the objects on the cluster/i],
   ])('names the %s policy and sends DELETE with If-Match', async (policy, text) => {
-    show(['operator'], { policy })
+    show({ policy })
     let ifMatch: string | null = null
     server.use(
       http.delete('/v1/clusters/c1/instances/cm-a', ({ request }) => {
@@ -277,7 +267,7 @@ describe('Uninstall', () => {
   })
 
   it('goes to the waiting Operation when the answer holds the instance and the Operation', async () => {
-    show(['operator'])
+    show()
     server.use(
       http.delete('/v1/clusters/c1/instances/cm-a', () =>
         HttpResponse.json(
@@ -295,7 +285,7 @@ describe('Uninstall', () => {
   })
 
   it('says someone else changed it on a 412', async () => {
-    show(['operator'])
+    show()
     server.use(
       http.delete('/v1/clusters/c1/instances/cm-a', () =>
         HttpResponse.json({ title: 'x', status: 412, detail: 'rv differs' }, { status: 412 }),
@@ -312,7 +302,7 @@ describe('Uninstall', () => {
   })
 
   it('shows the problem detail on another error', async () => {
-    show(['operator'])
+    show()
     server.use(
       http.delete('/v1/clusters/c1/instances/cm-a', () =>
         HttpResponse.json({ title: 'x', status: 409, detail: 'dependents exist' }, { status: 409 }),
@@ -334,7 +324,7 @@ describe('Offboard', () => {
   }
 
   it('defaults to orphan, waits for the name and sends the mode', async () => {
-    show(['admin'])
+    show()
     let url: URL | undefined
     let ifMatch: string | null = null
     server.use(
@@ -363,7 +353,7 @@ describe('Offboard', () => {
   })
 
   it('sends mode uninstall when chosen', async () => {
-    show(['admin'])
+    show()
     let mode: string | null = null
     server.use(
       http.delete('/v1/clusters/c1', ({ request }) => {
@@ -381,7 +371,7 @@ describe('Offboard', () => {
   })
 
   it('says someone else changed it on a 412', async () => {
-    show(['admin'])
+    show()
     server.use(
       http.delete('/v1/clusters/c1', () =>
         HttpResponse.json({ title: 'x', status: 412, detail: 'rv' }, { status: 412 }),
@@ -401,26 +391,20 @@ describe('An adopted cluster', () => {
   const adopted = { ...cluster, origin: 'adopted' }
 
   it('shows the badge', async () => {
-    show(['viewer'], { cluster: adopted })
+    show({ cluster: adopted })
     expect(await screen.findByText('Adopted')).toBeInTheDocument()
   })
 
   it('has Release, and no Rotate token or Offboard', async () => {
-    show(['admin'], { cluster: adopted })
+    show({ cluster: adopted })
     expect(await screen.findByRole('button', { name: 'Release' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Install' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Rotate token' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Offboard' })).not.toBeInTheDocument()
   })
 
-  it('hides Release from an operator', async () => {
-    show(['operator'], { cluster: adopted })
-    await screen.findByRole('link', { name: 'Install' })
-    expect(screen.queryByRole('button', { name: 'Release' })).not.toBeInTheDocument()
-  })
-
   it('says what a release removes and keeps, and sends the mode', async () => {
-    show(['admin'], { cluster: adopted })
+    show({ cluster: adopted })
     let url: URL | undefined
     server.use(
       http.delete('/v1/clusters/c1', ({ request }) => {
@@ -442,7 +426,7 @@ describe('An adopted cluster', () => {
   })
 
   it('can be released while its adopt is not finished, and says so', async () => {
-    show(['admin'], { cluster: { ...adopted, state: 'ONBOARDING' } })
+    show({ cluster: { ...adopted, state: 'ONBOARDING' } })
     expect(await screen.findByText(/The adopt of this cluster is not finished/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Release' })).toBeEnabled()
   })
@@ -458,7 +442,7 @@ describe('Automatic installs that failed', () => {
   }
 
   it('lists each addon with its error, and links to its install page', async () => {
-    show(['operator'], { cluster: failed })
+    show({ cluster: failed })
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('These addons were not installed when the cluster became ready')
     const items = within(alert).getAllByRole('listitem')
@@ -473,16 +457,8 @@ describe('Automatic installs that failed', () => {
     )
   })
 
-  it('shows a viewer the errors, without a link', async () => {
-    show(['viewer'], { cluster: failed })
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('cert-manager')
-    expect(alert).not.toHaveTextContent('Install each one')
-    expect(within(alert).queryByRole('link')).not.toBeInTheDocument()
-  })
-
   it('shows nothing when none failed', async () => {
-    show(['operator'], { cluster: { ...cluster, auto_install_errors: [] } })
+    show({ cluster: { ...cluster, auto_install_errors: [] } })
     expect(await screen.findByText('Ready')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
@@ -492,7 +468,7 @@ describe('An onboarded cluster that is ONBOARDING', () => {
   const onboarding = { ...cluster, origin: 'onboarded', state: 'ONBOARDING' }
 
   it('can be offboarded, and says so', async () => {
-    show(['admin'], { cluster: onboarding })
+    show({ cluster: onboarding })
     server.use(
       http.delete('/v1/clusters/c1', () =>
         HttpResponse.json({ id: 'op-off', state: 'SUCCEEDED', kind: 'offboard' }, { status: 202 }),
@@ -510,18 +486,12 @@ describe('An onboarded cluster that is ONBOARDING', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Offboard cluster' }))
     expect(await screen.findByText('operation page')).toBeInTheDocument()
   })
-
-  it.each<Role>(['viewer', 'operator'])('has no Offboard for a %s', async (role) => {
-    show([role], { cluster: onboarding })
-    expect(await screen.findByText('Onboarding')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Offboard' })).not.toBeInTheDocument()
-  })
 })
 
 describe('last_error', () => {
   const note = 'token rotated; the old token Secret kube-system/x was kept'
   const withError = (last_error: string) => {
-    show(['admin'])
+    show()
     server.use(
       http.get('/v1/clusters/c1', () =>
         HttpResponse.json({ ...cluster, last_error }, { headers: { ETag: '"7"' } }),
@@ -543,7 +513,7 @@ describe('last_error', () => {
 
 describe('Rotate token', () => {
   it('asks to confirm and sends POST with If-Match', async () => {
-    show(['admin'])
+    show()
     let ifMatch: string | null = null
     server.use(
       http.post('/v1/clusters/c1\\:rotate-token', ({ request }) => {
@@ -561,7 +531,7 @@ describe('Rotate token', () => {
   })
 
   it('goes to the Operation page when the answer carries an Operation', async () => {
-    show(['admin'])
+    show()
     server.use(
       http.post('/v1/clusters/c1\\:rotate-token', () =>
         HttpResponse.json({ operation: { id: 'op-r', state: 'RUNNING' } }),
@@ -575,7 +545,7 @@ describe('Rotate token', () => {
   })
 
   it('shows the problem detail on an error', async () => {
-    show(['admin'])
+    show()
     server.use(
       http.post('/v1/clusters/c1\\:rotate-token', () =>
         HttpResponse.json(
@@ -599,7 +569,7 @@ describe('Failed reads and the rv', () => {
   }
 
   it('keeps Uninstall enabled when the addon read fails, and still sends If-Match', async () => {
-    show(['operator'])
+    show()
     let ifMatch: string | null = null
     server.use(
       http.get('/v1/addons/cert-manager', () =>
@@ -621,7 +591,7 @@ describe('Failed reads and the rv', () => {
   })
 
   it('disables Uninstall when the instance read fails', async () => {
-    show(['operator'])
+    show()
     server.use(
       http.get('/v1/clusters/c1/instances/cm-a', () =>
         HttpResponse.json({ title: 'x', status: 500, detail: 'instance down' }, { status: 500 }),
@@ -634,7 +604,7 @@ describe('Failed reads and the rv', () => {
   })
 
   it('disables Uninstall when the instance answer has no ETag', async () => {
-    show(['operator'])
+    show()
     server.use(
       http.get('/v1/clusters/c1/instances/cm-a', () => HttpResponse.json(instance('cm-a'))),
     )
@@ -645,7 +615,7 @@ describe('Failed reads and the rv', () => {
   })
 
   it('disables Offboard and Rotate when the cluster answer has no ETag', async () => {
-    show(['admin'])
+    show()
     server.use(http.get('/v1/clusters/c1', () => HttpResponse.json(cluster)))
     expect(await screen.findByText('Reload the page to continue.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Offboard' })).toBeDisabled()
@@ -655,7 +625,7 @@ describe('Failed reads and the rv', () => {
   it.each(['offboard', 'rotate'])(
     'sends the ETag seen when the %s dialog opened',
     async (which) => {
-      show(['admin'])
+      show()
       const seen: (string | null)[] = []
       server.use(
         http.delete('/v1/clusters/c1', ({ request }) => {
@@ -759,7 +729,7 @@ async function openDialog(button: string) {
 
 describe('Rotate token with a pasted kubeconfig', () => {
   it('sends no body without one', async () => {
-    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    show({ cluster: withLogin('serviceaccount-token') })
     const sent = record()
     const t = await openDialog('Rotate token')
     await t.click('Rotate')
@@ -768,7 +738,7 @@ describe('Rotate token with a pasted kubeconfig', () => {
   })
 
   it('sends it, and keeps it in no cache', async () => {
-    const { client } = show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    const { client } = show({ cluster: withLogin('serviceaccount-token') })
     const sent = record()
     const t = await openDialog('Rotate token')
     await t.paste('Kubeconfig', KUBECONFIG)
@@ -785,7 +755,7 @@ describe('Rotate token with a pasted kubeconfig', () => {
   })
 
   it('does not send a kubeconfig that it cannot use', async () => {
-    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    show({ cluster: withLogin('serviceaccount-token') })
     const t = await openDialog('Rotate token')
     await t.paste('Kubeconfig', 'nonsense')
     expect(t.dialog.getByRole('button', { name: 'Rotate' })).toBeDisabled()
@@ -794,7 +764,7 @@ describe('Rotate token with a pasted kubeconfig', () => {
 
 describe('Change address', () => {
   it('sends only what changed, and opens the Operation', async () => {
-    show(['admin'], {
+    show({
       cluster: withLogin('serviceaccount-token', { server_name: 'keep', ca_data: btoa('PEM') }),
     })
     const sent = record()
@@ -817,7 +787,7 @@ describe('Change address', () => {
   })
 
   it('fills the fields from a pasted kubeconfig, and clears the CA ref', async () => {
-    show(['admin'], {
+    show({
       cluster: withLogin('serviceaccount-token', { ca_ref: 'k8s-secret://n/ca/ca.crt' }),
     })
     const sent = record()
@@ -840,7 +810,7 @@ describe('Change address', () => {
   })
 
   it('clears the CA when a CA ref takes its place', async () => {
-    show(['admin'], { cluster: withLogin('exec', { ca_data: btoa('PEM') }) })
+    show({ cluster: withLogin('exec', { ca_data: btoa('PEM') }) })
     const sent = record()
     const t = await openDialog('Change address')
     expect(t.dialog.queryByLabelText('Kubeconfig')).not.toBeInTheDocument()
@@ -853,7 +823,7 @@ describe('Change address', () => {
   })
 
   it('sends a token, or a certificate and key, for these logins', async () => {
-    show(['admin'], { cluster: withLogin('provided-token') })
+    show({ cluster: withLogin('provided-token') })
     const sent = record()
     const t = await openDialog('Change address')
     await t.user.type(t.dialog.getByLabelText('Token'), 'PASTED')
@@ -863,19 +833,19 @@ describe('Change address', () => {
   })
 
   it('asks a client-cert cluster for its certificate only when it has no ref', async () => {
-    show(['admin'], { cluster: withLogin('client-cert', { client_cert_ref: 'k8s-secret://a/b' }) })
+    show({ cluster: withLogin('client-cert', { client_cert_ref: 'k8s-secret://a/b' }) })
     const t = await openDialog('Change address')
     expect(t.dialog.queryByLabelText('Client certificate (PEM)')).not.toBeInTheDocument()
   })
 
   it('says so when nothing changed', async () => {
-    show(['admin'], { cluster: withLogin('exec') })
+    show({ cluster: withLogin('exec') })
     const t = await openDialog('Change address')
     expect(t.dialog.getByText(/Nothing changed yet/)).toBeInTheDocument()
   })
 
   it('names refs when the server refuses pasted login text', async () => {
-    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    show({ cluster: withLogin('serviceaccount-token') })
     record(() =>
       HttpResponse.json(
         {
@@ -898,7 +868,7 @@ describe('Change address', () => {
 
 describe('Change login', () => {
   it('replaces a token ref with a pasted token', async () => {
-    show(['admin'], { cluster: withLogin('provided-token') })
+    show({ cluster: withLogin('provided-token') })
     const sent = record()
     const t = await openDialog('Change login')
     expect(t.dialog.getByRole('button', { name: 'Change login' })).toBeDisabled()
@@ -916,7 +886,7 @@ describe('Change login', () => {
   })
 
   it('sends a token ref', async () => {
-    show(['admin'], { cluster: withLogin('provided-token') })
+    show({ cluster: withLogin('provided-token') })
     const sent = record()
     const t = await openDialog('Change login')
     await t.user.type(t.dialog.getByLabelText('Token ref'), 'k8s-secret://a/b/c')
@@ -926,7 +896,7 @@ describe('Change login', () => {
   })
 
   it('refuses a token and a ref together', async () => {
-    show(['admin'], { cluster: withLogin('provided-token') })
+    show({ cluster: withLogin('provided-token') })
     const t = await openDialog('Change login')
     await t.user.type(t.dialog.getByLabelText('Token'), 'x')
     await t.user.type(t.dialog.getByLabelText('Token ref'), 'k8s-secret://a/b/c')
@@ -937,7 +907,7 @@ describe('Change login', () => {
   const material = { cert_data: btoa('CERT'), key_data: btoa('KEY') }
 
   it('sends a certificate and key', async () => {
-    show(['admin'], { cluster: withLogin('client-cert') })
+    show({ cluster: withLogin('client-cert') })
     const sent = record()
     const t = await openDialog('Change login')
     await t.paste('Client certificate (PEM)', 'CERT')
@@ -950,7 +920,7 @@ describe('Change login', () => {
   })
 
   it('clears the client cert ref in the same call', async () => {
-    show(['admin'], { cluster: withLogin('client-cert', { client_cert_ref: 'k8s-secret://a/b' }) })
+    show({ cluster: withLogin('client-cert', { client_cert_ref: 'k8s-secret://a/b' }) })
     const sent = record()
     const t = await openDialog('Change login')
     await t.paste('Client certificate (PEM)', 'CERT')
@@ -967,16 +937,15 @@ describe('Change login', () => {
   })
 })
 
-describe('Who can change the address and the login', () => {
+describe('Which cluster can change the address and the login', () => {
   const gone = (name: string) =>
     expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
 
   it.each([
-    ['an operator', ['operator'], {}],
-    ['an adopted cluster', ['admin'], { origin: 'adopted' }],
-    ['a cluster that is not READY', ['admin'], { state: 'ONBOARDING' }],
-  ] as [string, Role[], Json][])('hides both for %s', async (_n, roles, patch) => {
-    show(roles, { cluster: { ...withLogin('provided-token'), ...patch } })
+    ['an adopted cluster', { origin: 'adopted' }],
+    ['a cluster that is not READY', { state: 'ONBOARDING' }],
+  ] as [string, Json][])('hides both for %s', async (_n, patch) => {
+    show({ cluster: { ...withLogin('provided-token'), ...patch } })
     await screen.findByRole('heading', { name: 'c1' })
     await screen.findByRole('link', { name: 'Install' })
     gone('Change address')
@@ -984,7 +953,7 @@ describe('Who can change the address and the login', () => {
   })
 
   it.each(['serviceaccount-token', 'exec'])('has no Change login for %s', async (strategy) => {
-    show(['admin'], { cluster: withLogin(strategy) })
+    show({ cluster: withLogin(strategy) })
     await screen.findByRole('button', { name: 'Change address' })
     gone('Change login')
   })
@@ -992,7 +961,7 @@ describe('Who can change the address and the login', () => {
 
 describe('What an offboard leaves on the cluster', () => {
   it('warns about the ServiceAccount and links to the cleanup', async () => {
-    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    show({ cluster: withLogin('serviceaccount-token') })
     const t = await openDialog('Offboard')
     expect(t.dialog.getByText(/its token keep working|token keeps working/)).toBeInTheDocument()
     expect(t.dialog.getByText(/cluster-admin, unless you chose another role/)).toBeInTheDocument()
@@ -1006,7 +975,7 @@ describe('What an offboard leaves on the cluster', () => {
     ['provided-token', 'onboarded', 'Offboard'],
     ['serviceaccount-token', 'adopted', 'Release'],
   ])('does not warn for %s, %s', async (strategy, origin, button) => {
-    show(['admin'], { cluster: { ...withLogin(strategy), origin } })
+    show({ cluster: { ...withLogin(strategy), origin } })
     const t = await openDialog(button)
     expect(t.dialog.queryByRole('link', { name: /remove them/ })).not.toBeInTheDocument()
   })
@@ -1016,7 +985,7 @@ describe('What an offboard leaves on the cluster', () => {
 // a new version, and it was this call that made it.
 describe('A second try after a 502', () => {
   it.each(['Rotate token', 'Change address'])('%s uses the new version', async (button) => {
-    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    show({ cluster: withLogin('serviceaccount-token') })
     let etag = '"7"'
     let calls = 0
     const sent = record(() => {
@@ -1050,7 +1019,7 @@ describe('A second try after a 502', () => {
   })
 
   it('keeps the version after any other error', async () => {
-    show(['admin'], { cluster: withLogin('serviceaccount-token') })
+    show({ cluster: withLogin('serviceaccount-token') })
     let etag = '"7"'
     const sent = record(() => {
       etag = '"9"'
@@ -1074,13 +1043,13 @@ describe('A cluster of an inventory', () => {
   const of = (inventory: string) => ({ ...withLogin('serviceaccount-token'), inventory })
 
   it.each(['Rotate token', 'Change address'])('needs no kubeconfig for %s', async (action) => {
-    show(['admin'], { cluster: of('cmdb') })
+    show({ cluster: of('cmdb') })
     const t = await openDialog(action)
     expect(t.dialog.getByText(/Leave it empty to get it from cmdb/)).toBeInTheDocument()
   })
 
   it.each(['Rotate token', 'Change address'])('says when %s needs one', async (action) => {
-    show(['admin'], { cluster: of('builtin') })
+    show({ cluster: of('builtin') })
     const t = await openDialog(action)
     expect(
       t.dialog.getByText(/Needed when the cluster was onboarded with a pasted kubeconfig/),
@@ -1088,7 +1057,7 @@ describe('A cluster of an inventory', () => {
   })
 
   it('says what an offboard does with the ServiceAccount', async () => {
-    show(['admin'], { cluster: of('cmdb') })
+    show({ cluster: of('cmdb') })
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Offboard' }))
     const dialog = await screen.findByRole('dialog', { name: 'Offboard cluster' })

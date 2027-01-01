@@ -3,13 +3,10 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
 import { server } from '../../test/msw'
-import { renderWithProviders, useUser, type Role } from '../../test/utils'
+import { loggedIn, renderWithProviders } from '../../test/utils'
 import ArgoCD from './argocd'
 
 vi.mock('../../api/redirect', () => ({ redirectToLogin: vi.fn() }))
-
-// useUser is a test helper, not a hook.
-const loginAs = useUser
 
 const instances = [
   {
@@ -32,15 +29,15 @@ const instances = [
   },
 ]
 
-function show(roles: Role[], items: unknown[] = instances) {
-  loginAs(roles)
+function show(items: unknown[] = instances) {
+  loggedIn()
   server.use(http.get('/v1/argocd-instances', () => HttpResponse.json({ items })))
   return renderWithProviders(<ArgoCD />, '/admin/argocd')
 }
 
 describe('ArgoCD page', () => {
   it('lists the instances with status, credentials and breaker', async () => {
-    show(['viewer'])
+    show()
     const table = await screen.findByRole('table', { name: 'ArgoCD instances' })
     const main = within(table).getByRole('row', { name: /main/ })
     expect(within(main).getByText('Active')).toBeInTheDocument()
@@ -50,7 +47,7 @@ describe('ArgoCD page', () => {
     const second = within(table).getByRole('row', { name: /second/ })
     expect(within(second).getByText('Draining')).toBeInTheDocument()
     expect(within(second).getByText('No credentials')).toBeInTheDocument()
-    const waits = 'Nothing runs on its clusters until an admin sets the token.'
+    const waits = 'Nothing runs on its clusters until you set the token.'
     expect(within(second).getByText(waits)).toBeInTheDocument()
     expect(within(main).queryByText(waits)).not.toBeInTheDocument()
     expect(within(second).queryByText('Breaker tripped')).not.toBeInTheDocument()
@@ -60,17 +57,8 @@ describe('ArgoCD page', () => {
     expect(screen.queryByText(/through the API/)).not.toBeInTheDocument()
   })
 
-  it('has no write button for a viewer or an operator', async () => {
-    show(['operator'])
-    await screen.findByRole('table', { name: 'ArgoCD instances' })
-    expect(screen.queryByRole('button', { name: 'Create instance' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Reset breaker/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /Adopt clusters/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /token for/ })).not.toBeInTheDocument()
-  })
-
-  it('links admins from each instance to its adopt page', async () => {
-    show(['admin'])
+  it('links from each instance to its adopt page', async () => {
+    show()
     expect(await screen.findByRole('link', { name: 'Adopt clusters of second' })).toHaveAttribute(
       'href',
       '/admin/adopt?instance=second',
@@ -79,7 +67,7 @@ describe('ArgoCD page', () => {
   })
 
   it('shows Reset breaker only on a tripped instance, and asks first', async () => {
-    show(['admin'])
+    show()
     await screen.findByRole('table', { name: 'ArgoCD instances' })
     expect(screen.getAllByRole('button', { name: /Reset breaker/ })).toHaveLength(1)
     let called = 0
@@ -99,7 +87,7 @@ describe('ArgoCD page', () => {
   })
 
   it('shows the problem when the reset fails', async () => {
-    show(['admin'])
+    show()
     server.use(
       http.post('/v1/argocd-instances/main\\:reset-delete-breaker', () =>
         HttpResponse.json({ title: 'x', status: 500, detail: 'store down' }, { status: 500 }),
@@ -113,7 +101,7 @@ describe('ArgoCD page', () => {
   })
 
   it('creates an instance without a token, and sends no token call', async () => {
-    show(['admin'])
+    show()
     let body: unknown
     let tokenCalls = 0
     server.use(
@@ -145,7 +133,7 @@ describe('ArgoCD page', () => {
   })
 
   it('creates an instance and stores its token', async () => {
-    show(['admin'])
+    show()
     const calls: string[] = []
     let token: unknown
     server.use(
@@ -176,7 +164,7 @@ describe('ArgoCD page', () => {
   })
 
   it('keeps the instance when ArgoCD refuses the token, and lets you try another', async () => {
-    show(['admin'])
+    show()
     let creates = 0
     const tokens: unknown[] = []
     server.use(
@@ -218,7 +206,7 @@ describe('ArgoCD page', () => {
   })
 
   it('sets or changes the token of an instance from its row', async () => {
-    show(['admin'])
+    show()
     await screen.findByRole('table', { name: 'ArgoCD instances' })
     expect(screen.getByRole('button', { name: 'Change token for main' })).toHaveTextContent(
       'Change token',
@@ -248,7 +236,7 @@ describe('ArgoCD page', () => {
   })
 
   it('shows why ArgoCD refused a token from the row', async () => {
-    show(['admin'])
+    show()
     server.use(
       http.put('/v1/argocd-instances/second/credentials', () =>
         HttpResponse.json(
@@ -266,7 +254,7 @@ describe('ArgoCD page', () => {
   })
 
   it('shows the server problem when create fails', async () => {
-    show(['admin'])
+    show()
     server.use(
       http.post('/v1/argocd-instances', () =>
         HttpResponse.json(
@@ -285,16 +273,15 @@ describe('ArgoCD page', () => {
   })
 
   it('renders hostile text as text', async () => {
-    const { container } = show(
-      ['viewer'],
-      [{ ...instances[1], name: 'x', delete_breaker_message: '<img src=x onerror=alert(1)>' }],
-    )
+    const { container } = show([
+      { ...instances[1], name: 'x', delete_breaker_message: '<img src=x onerror=alert(1)>' },
+    ])
     await screen.findByRole('table', { name: 'ArgoCD instances' })
     expect(container.querySelector('img')).toBeNull()
   })
 
   it('shows an empty state', async () => {
-    show(['viewer'], [])
+    show([])
     expect(await screen.findByText('No ArgoCD instances')).toBeInTheDocument()
   })
 })
@@ -338,14 +325,8 @@ describe('Edit and delete an ArgoCD instance', () => {
     return { user, dialog }
   }
 
-  it('hides both from an operator', async () => {
-    show(['operator'])
-    await screen.findByRole('table', { name: 'ArgoCD instances' })
-    expect(screen.queryByRole('button', { name: /Edit|Delete/ })).not.toBeInTheDocument()
-  })
-
   it('sends only what changed, and asks for no token without a new URL', async () => {
-    show(['admin'])
+    show()
     const sent = record([ok])
     const { user, dialog } = await open('Edit main')
     expect(await dialog.findByLabelText('URL')).toHaveValue('https://argocd.example.com')
@@ -358,7 +339,7 @@ describe('Edit and delete an ArgoCD instance', () => {
   })
 
   it('stores a new token after a new URL, and asks again when ArgoCD refuses it', async () => {
-    show(['admin'])
+    show()
     const sent = record([ok, problem(422, 'ArgoCD refused the token')])
     const { user, dialog } = await open('Edit main')
     const url = await dialog.findByLabelText('URL')
@@ -385,7 +366,7 @@ describe('Edit and delete an ArgoCD instance', () => {
   })
 
   it('does not count a / at the end as a new URL', async () => {
-    show(['admin'])
+    show()
     record()
     const { user, dialog } = await open('Edit main')
     await user.type(await dialog.findByLabelText('URL'), '/')
@@ -394,7 +375,7 @@ describe('Edit and delete an ArgoCD instance', () => {
   })
 
   it('shows why the namespace cannot change', async () => {
-    show(['admin'])
+    show()
     record([problem(409, '2 clusters use this instance')])
     const { user, dialog } = await open('Edit main')
     await user.type(await dialog.findByLabelText('Namespace'), '-new')
@@ -403,7 +384,7 @@ describe('Edit and delete an ArgoCD instance', () => {
   })
 
   it('deletes after the name is typed, and shows a 409', async () => {
-    show(['admin'])
+    show()
     const sent = record([problem(409, 'it still has clusters')])
     const { user, dialog } = await open('Delete main')
     const button = dialog.getByRole('button', { name: 'Delete instance' })

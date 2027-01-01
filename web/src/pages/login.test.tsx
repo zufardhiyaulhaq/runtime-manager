@@ -12,14 +12,6 @@ vi.mock('../api/redirect', async (original) => ({
 }))
 import { openPath } from '../api/redirect'
 
-function setConfig(login: boolean, tokenLogin: boolean) {
-  document.head.querySelector('meta[name="rm-config"]')?.remove()
-  const m = document.createElement('meta')
-  m.name = 'rm-config'
-  m.content = JSON.stringify({ login, token_login: tokenLogin, version: 'v1' })
-  document.head.appendChild(m)
-}
-
 function answer(status: number, detail = '') {
   const seen: { body: unknown; auth: string | null }[] = []
   server.use(
@@ -34,17 +26,23 @@ function answer(status: number, detail = '') {
 }
 
 beforeEach(() => {
-  setConfig(false, true)
   vi.mocked(openPath).mockClear()
   server.use(http.get('/v1/me', () => HttpResponse.json({ status: 401 }, { status: 401 })))
 })
 afterEach(() => {
-  document.head.querySelector('meta[name="rm-config"]')?.remove()
   localStorage.clear()
   sessionStorage.clear()
 })
 
 describe('Login', () => {
+  it('has the token form only', () => {
+    renderWithProviders(<Login />, '/login')
+    expect(screen.getByLabelText('Token')).toBeInTheDocument()
+    expect(screen.getByText('Use the admin token of this server.')).toBeInTheDocument()
+    expect(screen.getAllByRole('button')).toHaveLength(1)
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+
   it('logs in with a token and opens the page the user wanted', async () => {
     const seen = answer(204)
     renderWithProviders(<Login />, '/login?return_to=%2Fclusters%3Fx%3D1')
@@ -95,22 +93,5 @@ describe('Login', () => {
     await screen.findByRole('alert')
     expect(localStorage).toHaveLength(0)
     expect(sessionStorage).toHaveLength(0)
-  })
-
-  it('offers the provider too when the server has one', () => {
-    setConfig(true, true)
-    renderWithProviders(<Login />, '/login?return_to=%2Fclusters')
-    expect(screen.getByLabelText('Token')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Log in with SSO' })).toHaveAttribute(
-      'href',
-      '/auth/login?return_to=%2Fclusters',
-    )
-  })
-
-  it('shows only the provider when no token can log in', () => {
-    setConfig(true, false)
-    renderWithProviders(<Login />, '/login')
-    expect(screen.queryByLabelText('Token')).not.toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Log in with SSO' })).toBeInTheDocument()
   })
 })

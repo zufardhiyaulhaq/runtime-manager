@@ -4,11 +4,8 @@ import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../test/msw'
-import { renderWithProviders, useUser, type Role } from '../test/utils'
+import { loggedIn, renderWithProviders } from '../test/utils'
 import Operation from './operation'
-
-// useUser is a test helper, not a hook.
-const loginAs = useUser
 
 vi.mock('../api/redirect', () => ({ redirectToLogin: vi.fn() }))
 
@@ -39,8 +36,8 @@ const waiting = {
   gate_ref: 'CR-42',
 }
 
-function show(roles: Role[], first: Record<string, unknown> = base) {
-  loginAs(roles)
+function show(first: Record<string, unknown> = base) {
+  loggedIn()
   let gets = 0
   server.use(
     http.get('/v1/operations/op-1', () => {
@@ -75,7 +72,7 @@ afterEach(() => {
 
 describe('Operation detail', () => {
   it('shows kind, target, state, message, params, times and links', async () => {
-    show(['viewer'])
+    show()
     expect(await screen.findByRole('heading', { name: 'install' })).toBeInTheDocument()
     expect(screen.getByText('Succeeded')).toBeInTheDocument()
     expect(screen.getByText('all done')).toBeInTheDocument()
@@ -95,14 +92,14 @@ describe('Operation detail', () => {
   })
 
   it('has no instance link when the instance is empty', async () => {
-    show(['viewer'], { ...base, instance: '' })
+    show({ ...base, instance: '' })
     await screen.findByRole('heading', { name: 'install' })
     expect(screen.queryByRole('link', { name: 'cm-a' })).toBeNull()
   })
 
   it('renders hostile and long text as text', async () => {
     const long = 'word '.repeat(400)
-    show(['viewer'], { ...base, message: `<script>x()</script> ${long}`, params: { a: '<b>' } })
+    show({ ...base, message: `<script>x()</script> ${long}`, params: { a: '<b>' } })
     await screen.findByRole('heading', { name: 'install' })
     const msg = screen.getByTestId('message')
     expect(msg).toHaveTextContent('<script>x()</script>')
@@ -111,7 +108,7 @@ describe('Operation detail', () => {
   })
 
   it('shows a problem when the operation is not found', async () => {
-    loginAs(['viewer'])
+    loggedIn()
     server.use(
       http.get('/v1/operations/op-1', () =>
         HttpResponse.json({ title: 'Not Found', detail: 'no such operation' }, { status: 404 }),
@@ -129,7 +126,7 @@ describe('Operation detail', () => {
 
 describe('Operation polling', () => {
   it('polls every 2 s while running and stops at a final state', async () => {
-    loginAs(['viewer'])
+    loggedIn()
     let n = 0
     server.use(
       http.get('/v1/operations/op-1', () => {
@@ -156,7 +153,7 @@ describe('Operation polling', () => {
   })
 
   it('does not poll while the page is hidden, and polls again when shown', async () => {
-    loginAs(['viewer'])
+    loggedIn()
     let n = 0
     server.use(
       http.get('/v1/operations/op-1', () => {
@@ -183,28 +180,16 @@ describe('Operation polling', () => {
 })
 
 describe('Waiting for approval', () => {
-  it('shows the gate, its ref and since, and Cancel for an operator', async () => {
-    show(['operator'], waiting)
+  it('shows the gate, its ref and since, and Cancel', async () => {
+    show(waiting)
     expect(await screen.findByText('change-board')).toBeInTheDocument()
     expect(screen.getByText('CR-42')).toBeInTheDocument()
     expect(screen.getByText(/Waiting since/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Cancel operation' })).toBeInTheDocument()
   })
 
-  it('hides Cancel from a viewer', async () => {
-    show(['viewer'], waiting)
-    await screen.findByText('change-board')
-    expect(screen.queryByRole('button', { name: 'Cancel operation' })).toBeNull()
-  })
-
-  it('needs admin to cancel an offboard or update-endpoint', async () => {
-    show(['operator'], { ...waiting, kind: 'offboard' })
-    await screen.findByText('change-board')
-    expect(screen.queryByRole('button', { name: 'Cancel operation' })).toBeNull()
-  })
-
-  it('lets an admin cancel an offboard', async () => {
-    show(['admin'], { ...waiting, kind: 'offboard' })
+  it.each(['offboard', 'update-endpoint'])('has Cancel for %s too', async (kind) => {
+    show({ ...waiting, kind })
     expect(await screen.findByRole('button', { name: 'Cancel operation' })).toBeInTheDocument()
   })
 
@@ -216,7 +201,7 @@ describe('Waiting for approval', () => {
         return HttpResponse.json({ ...waiting, state: 'CANCELLED' })
       }),
     )
-    show(['operator'], waiting)
+    show(waiting)
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Cancel operation' }))
     const dialog = await screen.findByRole('dialog')
@@ -229,7 +214,7 @@ describe('Waiting for approval', () => {
   })
 
   it('says so on a 409 and refetches', async () => {
-    loginAs(['operator'])
+    loggedIn()
     let gets = 0
     server.use(
       http.get('/v1/operations/op-1', () => {
@@ -257,13 +242,16 @@ describe('Waiting for approval', () => {
   it('shows the problem on a 403', async () => {
     server.use(
       http.post('/v1/operations/op-1\\:cancel', () =>
-        HttpResponse.json({ title: 'Forbidden', detail: 'no' }, { status: 403 }),
+        HttpResponse.json(
+          { title: 'Forbidden', detail: 'cross-origin request refused' },
+          { status: 403 },
+        ),
       ),
     )
-    show(['operator'], waiting)
+    show(waiting)
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Cancel operation' }))
     await user.click(await screen.findByRole('button', { name: 'Cancel it' }))
-    expect(await screen.findByText('Your role does not allow this.')).toBeInTheDocument()
+    expect(await screen.findByText('cross-origin request refused')).toBeInTheDocument()
   })
 })

@@ -14,12 +14,7 @@ const csrfProblem = () =>
     { type: 'about:blank', title: 'Forbidden', status: 403, detail: CSRF_DETAIL },
     { status: 403, headers: { 'Content-Type': 'application/problem+json' } },
   )
-const me = (token: string) => ({
-  subject: 'user:a@example.com',
-  groups: [],
-  roles: ['admin'],
-  csrf_token: token,
-})
+const me = (token: string) => ({ csrf_token: token })
 
 type Result = { data?: unknown; error?: unknown; response: Response }
 // For routes that are not in the API schema.
@@ -52,7 +47,7 @@ describe('api client', () => {
   it('resolves relative paths against the page origin', async () => {
     server.use(http.get('/v1/me', () => HttpResponse.json(me('t1'))))
     const { data } = await api.GET('/v1/me')
-    expect(data?.subject).toBe('user:a@example.com')
+    expect(data).toEqual({ csrf_token: 't1' })
   })
 
   it('adds X-CSRF-Token on POST, PUT, PATCH and DELETE only', async () => {
@@ -125,14 +120,14 @@ describe('api client', () => {
       http.post('/v1/probe', () => {
         routeCalls++
         return HttpResponse.json(
-          { title: 'Forbidden', status: 403, detail: 'no role' },
+          { title: 'Forbidden', status: 403, detail: 'cross-origin request refused' },
           { status: 403 },
         )
       }),
     )
     const err = await call('POST', '/v1/probe', {}).catch((e) => e)
     expect(err).toBeInstanceOf(ApiError)
-    expect((err as ApiError).detail).toBe('no role')
+    expect((err as ApiError).detail).toBe('cross-origin request refused')
     expect(routeCalls).toBe(1)
   })
 

@@ -3,14 +3,12 @@ import { useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { api } from '@/api/client'
 import { usePollInterval } from '@/api/polling'
-import { useMe } from '@/api/session'
 import { PageHeader } from '@/components/page-header'
 import { Problem } from '@/components/problem'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { can } from '@/lib/roles'
 import { OffboardDialog, RELOAD, RotateDialog, UninstallDialog } from './cluster-actions'
 import { AddressDialog, canChangeLogin, LoginDialog } from './cluster-login'
 import {
@@ -36,7 +34,6 @@ const NOTE = 'note: '
 
 export default function Cluster() {
   const { c = '' } = useParams()
-  const { data: me } = useMe()
   const interval = usePollInterval()
   const [params, setParams] = useSearchParams()
   const [uninstall, setUninstall] = useState<string | null>(null)
@@ -79,8 +76,6 @@ export default function Cluster() {
   const { cluster, etag } = q.data
   const noRv = !etag
   const tab = TABS.some(([v]) => v === params.get('tab')) ? params.get('tab')! : 'instances'
-  const canWrite = can(me, 'write')
-  const isAdmin = can(me, 'admin')
   const offboarded = cluster.state === 'OFFBOARDED'
   // runtime-manager does not own the ArgoCD record and login of an adopted
   // cluster, so it cannot change them, and the delete is a release.
@@ -108,13 +103,12 @@ export default function Cluster() {
         }
         actions={
           <>
-            {canWrite && !offboarded && (
+            {!offboarded && (
               <Button asChild>
                 <Link to={`/clusters/${encodeURIComponent(c)}/install`}>Install</Link>
               </Button>
             )}
-            {isAdmin &&
-              !adopted &&
+            {!adopted &&
               cluster.state === 'READY' &&
               (
                 [
@@ -136,7 +130,7 @@ export default function Cluster() {
                   {label}
                 </Button>
               ))}
-            {isAdmin && !offboarded && (
+            {!offboarded && (
               <Button
                 variant="destructive"
                 disabled={noRv}
@@ -196,8 +190,7 @@ export default function Cluster() {
           <Problem
             error={
               new Error(
-                'These addons were not installed when the cluster became ready. They are not tried again.' +
-                  (canWrite ? ' Install each one when its problem is solved.' : ''),
+                'These addons were not installed when the cluster became ready. They are not tried again. Install each one when its problem is solved.',
               )
             }
           >
@@ -205,20 +198,18 @@ export default function Cluster() {
               {notInstalled.map((f) => (
                 <li key={f.addon}>
                   <span className="font-mono">{f.addon}</span>: {f.error}{' '}
-                  {canWrite && (
-                    <Link
-                      className="font-medium underline"
-                      to={`/clusters/${encodeURIComponent(c)}/install?addon=${encodeURIComponent(f.addon)}`}
-                    >
-                      Install {f.addon}
-                    </Link>
-                  )}
+                  <Link
+                    className="font-medium underline"
+                    to={`/clusters/${encodeURIComponent(c)}/install?addon=${encodeURIComponent(f.addon)}`}
+                  >
+                    Install {f.addon}
+                  </Link>
                 </li>
               ))}
             </ul>
           </Problem>
         )}
-        {isAdmin && noRv && <p role="alert">{RELOAD}</p>}
+        {noRv && <p role="alert">{RELOAD}</p>}
         {done && <p role="status">{done}</p>}
       </div>
 
@@ -231,10 +222,10 @@ export default function Cluster() {
           ))}
         </TabsList>
         <TabsContent value="instances">
-          <InstancesTab cluster={c} canWrite={canWrite} onUninstall={setUninstall} />
+          <InstancesTab cluster={c} onUninstall={setUninstall} />
         </TabsContent>
         <TabsContent value="namespaces">
-          <NamespacesTab cluster={c} canWrite={canWrite} />
+          <NamespacesTab cluster={c} />
         </TabsContent>
         <TabsContent value="capabilities">
           <CapabilitiesTab cluster={c} />
@@ -250,57 +241,51 @@ export default function Cluster() {
         </TabsContent>
       </Tabs>
 
-      {canWrite && (
-        <UninstallDialog
+      <UninstallDialog
+        cluster={c}
+        instance={uninstall ?? ''}
+        open={uninstall !== null}
+        onOpenChange={(o) => !o && setUninstall(null)}
+      />
+      <OffboardDialog
+        cluster={c}
+        adopted={adopted}
+        madeAccount={!adopted && cluster.auth_strategy === 'serviceaccount-token'}
+        inventory={cluster.inventory}
+        etag={pinned}
+        open={offboard}
+        onOpenChange={setOffboard}
+      />
+      {/* Each one can hold a login, so it is mounted only while it is open. */}
+      {login === 'rotate' && (
+        <RotateDialog
           cluster={c}
-          instance={uninstall ?? ''}
-          open={uninstall !== null}
-          onOpenChange={(o) => !o && setUninstall(null)}
+          inventory={cluster.inventory}
+          etag={pinned}
+          open
+          onOpenChange={(o) => !o && setLogin(null)}
+          onPartlySaved={pinAgain}
+          onRotated={() => setDone('Token rotated.')}
         />
       )}
-      {isAdmin && (
-        <>
-          <OffboardDialog
-            cluster={c}
-            adopted={adopted}
-            madeAccount={!adopted && cluster.auth_strategy === 'serviceaccount-token'}
-            inventory={cluster.inventory}
-            etag={pinned}
-            open={offboard}
-            onOpenChange={setOffboard}
-          />
-          {/* Each one can hold a login, so it is mounted only while it is open. */}
-          {login === 'rotate' && (
-            <RotateDialog
-              cluster={c}
-              inventory={cluster.inventory}
-              etag={pinned}
-              open
-              onOpenChange={(o) => !o && setLogin(null)}
-              onPartlySaved={pinAgain}
-              onRotated={() => setDone('Token rotated.')}
-            />
-          )}
-          {login === 'address' && (
-            <AddressDialog
-              cluster={cluster}
-              etag={pinned}
-              open
-              onOpenChange={(o) => !o && setLogin(null)}
-              onPartlySaved={pinAgain}
-            />
-          )}
-          {login === 'login' && (
-            <LoginDialog
-              cluster={cluster}
-              etag={pinned}
-              open
-              onOpenChange={(o) => !o && setLogin(null)}
-              onPartlySaved={pinAgain}
-              onChanged={() => setDone('Login changed.')}
-            />
-          )}
-        </>
+      {login === 'address' && (
+        <AddressDialog
+          cluster={cluster}
+          etag={pinned}
+          open
+          onOpenChange={(o) => !o && setLogin(null)}
+          onPartlySaved={pinAgain}
+        />
+      )}
+      {login === 'login' && (
+        <LoginDialog
+          cluster={cluster}
+          etag={pinned}
+          open
+          onOpenChange={(o) => !o && setLogin(null)}
+          onPartlySaved={pinAgain}
+          onChanged={() => setDone('Login changed.')}
+        />
       )}
     </>
   )

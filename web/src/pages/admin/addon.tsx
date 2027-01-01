@@ -2,13 +2,11 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { api } from '@/api/client'
-import { useMe } from '@/api/session'
 import { PageHeader } from '@/components/page-header'
 import { Problem } from '@/components/problem'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { can } from '@/lib/roles'
 import { RELOAD } from '../cluster-actions'
 import { ActivityTab, OverlaysTab, VersionsTab } from './addon-tabs'
 import { AddonDialog, DeleteAddonDialog } from './catalog-dialogs'
@@ -27,7 +25,6 @@ const TABS = [
 
 export default function Addon() {
   const { a = '' } = useParams()
-  const { data: me } = useMe()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const [dialog, setDialog] = useState<'edit' | 'delete' | null>(null)
@@ -73,7 +70,6 @@ export default function Addon() {
   }
 
   const { addon, etag } = q.data
-  const isAdmin = can(me, 'admin')
   const owner = ownershipOf(
     addon,
     sources.data?.map((s) => s.name ?? ''),
@@ -82,8 +78,8 @@ export default function Addon() {
   const tab = TABS.some(([v]) => v === params.get('tab')) ? params.get('tab')! : 'versions'
   const allMissing = !!versions.data && versions.data.every((v) => v.status === 'missing')
   // An owned addon may only be deleted when every version is missing.
-  const canEdit = isAdmin && !owned
-  const canDelete = isAdmin && (!owned || allMissing)
+  const canEdit = !owned
+  const canDelete = !owned || allMissing
 
   const open = (which: 'edit' | 'delete') => {
     setPinned(etag)
@@ -124,10 +120,7 @@ export default function Addon() {
       <div className="mb-6 flex flex-col gap-2 text-sm">
         {owned && <p>{ownedNote(addon.source ?? '')}</p>}
         {owner === 'released' && <p>{RELEASED_NOTE}</p>}
-        {!isAdmin && (
-          <p className="text-muted-foreground">Read only. Only an admin can change the catalog.</p>
-        )}
-        {isAdmin && !etag && <p role="alert">{RELOAD}</p>}
+        {!etag && <p role="alert">{RELOAD}</p>}
         {(addon.depends_on ?? []).length > 0 && (
           <p>
             Depends on <span className="font-mono">{(addon.depends_on ?? []).join(', ')}</span>
@@ -135,7 +128,6 @@ export default function Addon() {
         )}
         <p>
           Uninstall policy <span className="font-mono">{addon.uninstall_policy || 'cascade'}</span>
-          {addon.allow_freeform_values ? ', free-form values allowed' : ''}
         </p>
       </div>
 
@@ -148,7 +140,7 @@ export default function Addon() {
           ))}
         </TabsList>
         <TabsContent value="versions">
-          <VersionsTab addon={a} query={versions} isAdmin={isAdmin} owned={owned} />
+          <VersionsTab addon={a} query={versions} owned={owned} />
         </TabsContent>
         <TabsContent value="overlays">
           <OverlaysTab addon={a} canEdit={canEdit} />

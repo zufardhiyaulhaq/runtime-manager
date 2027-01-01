@@ -4,13 +4,10 @@ import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../test/msw'
-import { renderWithProviders, useUser, type Role } from '../../test/utils'
+import { loggedIn, renderWithProviders } from '../../test/utils'
 import Adopt from './adopt'
 
 vi.mock('../../api/redirect', () => ({ redirectToLogin: vi.fn() }))
-
-// useUser is a test helper, not a hook.
-const loginAs = useUser
 
 const record = (name: string, over: Record<string, unknown> = {}) => ({
   name,
@@ -63,15 +60,12 @@ function mock(instances: string[], items: ReturnType<typeof record>[]) {
   return state
 }
 
-function show(
-  roles: Role[],
-  {
-    instances = ['main'],
-    items = records,
-    route = '/admin/adopt',
-  }: { instances?: string[]; items?: ReturnType<typeof record>[]; route?: string } = {},
-) {
-  loginAs(roles)
+function show({
+  instances = ['main'],
+  items = records,
+  route = '/admin/adopt',
+}: { instances?: string[]; items?: ReturnType<typeof record>[]; route?: string } = {}) {
+  loggedIn()
   const state = mock(instances, items)
   renderWithProviders(
     <Routes>
@@ -108,7 +102,7 @@ afterEach(() => {
 
 describe('Adopt page', () => {
   it('lists the records with an Adopt button or the reason', async () => {
-    show(['admin'])
+    show()
     const t = await table()
     const c1 = within(t).getByRole('row', { name: /c1/ })
     expect(within(c1).getByText('https://c1.example.com')).toBeInTheDocument()
@@ -120,18 +114,8 @@ describe('Adopt page', () => {
     expect(within(bad).queryByRole('button')).not.toBeInTheDocument()
   })
 
-  it.each<Role>(['viewer', 'operator'])('is read-only for role %s', async (role) => {
-    show([role])
-    const t = await table()
-    expect(within(t).queryByRole('button')).not.toBeInTheDocument()
-    expect(
-      within(within(t).getByRole('row', { name: /c1/ })).getByText('Can be adopted'),
-    ).toBeInTheDocument()
-    expect(screen.getByText('Read only. Only an admin can adopt clusters.')).toBeInTheDocument()
-  })
-
   it('picks the only instance', async () => {
-    show(['admin'])
+    show()
     await table()
     expect(screen.getByLabelText('ArgoCD instance')).toHaveValue('main')
   })
@@ -139,7 +123,7 @@ describe('Adopt page', () => {
   // Each read of this list is one cluster list call to ArgoCD.
   it('reads the records again after 60 s, not after 10 s', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const state = show(['admin'])
+    const state = show()
     await table()
     expect(state.lists).toHaveLength(1)
     await act(() => vi.advanceTimersByTimeAsync(50_000))
@@ -149,7 +133,7 @@ describe('Adopt page', () => {
   })
 
   it('asks for an instance when there are more', async () => {
-    const state = show(['admin'], { instances: ['main', 'second'] })
+    const state = show({ instances: ['main', 'second'] })
     const user = userEvent.setup()
     const picker = await screen.findByLabelText('ArgoCD instance')
     await within(picker).findByRole('option', { name: 'second' })
@@ -162,7 +146,7 @@ describe('Adopt page', () => {
   })
 
   it('takes the instance from the query string', async () => {
-    const state = show(['admin'], {
+    const state = show({
       instances: ['main', 'second'],
       route: '/admin/adopt?instance=second',
     })
@@ -172,7 +156,7 @@ describe('Adopt page', () => {
   })
 
   it('filters the rows', async () => {
-    show(['admin'])
+    show()
     const user = userEvent.setup()
     await table()
     await user.type(screen.getByRole('searchbox', { name: 'Filter records' }), 'c2.example')
@@ -181,12 +165,12 @@ describe('Adopt page', () => {
   })
 
   it('says when there is nothing to adopt', async () => {
-    show(['admin'], { items: [] })
+    show({ items: [] })
     expect(await screen.findByText('Nothing to adopt')).toBeInTheDocument()
   })
 
   it('says when there is no ArgoCD instance', async () => {
-    show(['admin'], { instances: [] })
+    show({ instances: [] })
     expect(await screen.findByText('Add an ArgoCD instance first')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Add an ArgoCD instance' })).toHaveAttribute(
       'href',
@@ -195,7 +179,7 @@ describe('Adopt page', () => {
   })
 
   it('shows the problem when ArgoCD fails', async () => {
-    loginAs(['admin'])
+    loggedIn()
     mock(['main'], [])
     server.use(
       http.get('/v1/argocd-instances/main/unmanaged-clusters', () =>
@@ -209,7 +193,7 @@ describe('Adopt page', () => {
 
 describe('Adopt form', () => {
   it('previews, then adopts, and stays on the list with a link', async () => {
-    const state = show(['admin'])
+    const state = show()
     const user = userEvent.setup()
     const dialog = await openForm(user)
     expect(within(dialog).getByText(/gets the labels of its ArgoCD record/)).toBeInTheDocument()
@@ -243,7 +227,7 @@ describe('Adopt form', () => {
   })
 
   it('gives the focus back to the button after Cancel, also after an earlier adopt', async () => {
-    show(['admin'])
+    show()
     const user = userEvent.setup()
     const first = await openForm(user)
     await preview(user, first)
@@ -257,7 +241,7 @@ describe('Adopt form', () => {
   })
 
   it('sends the labels', async () => {
-    const state = show(['admin'])
+    const state = show()
     const user = userEvent.setup()
     const dialog = await openForm(user)
     await user.click(within(dialog).getByRole('button', { name: 'Add label' }))
@@ -272,7 +256,7 @@ describe('Adopt form', () => {
   })
 
   it('needs a new preview after a field changes', async () => {
-    const state = show(['admin'])
+    const state = show()
     const user = userEvent.setup()
     const dialog = await openForm(user)
     await preview(user, dialog)
@@ -291,7 +275,7 @@ describe('Adopt form', () => {
   })
 
   it('does not enable Adopt when a field changes while the preview runs', async () => {
-    show(['admin'])
+    show()
     let answer = () => {}
     const wait = new Promise<void>((resolve) => (answer = resolve))
     server.use(
@@ -312,7 +296,7 @@ describe('Adopt form', () => {
   })
 
   it('shows the project and the Applications that are there already', async () => {
-    show(['admin'])
+    show()
     server.use(
       http.post('/v1/clusters/c1\\:adopt', () =>
         HttpResponse.json({ ...plan, project_exists: true, apps_in_project: ['app-a', 'app-b'] }),
@@ -331,7 +315,7 @@ describe('Adopt form', () => {
     [422, 'label key "a b" is not valid'],
     [409, 'ArgoCD already has a project addons-c1 that runtime-manager did not make'],
   ])('shows the text of a %i preview in the form', async (status, detail) => {
-    show(['admin'])
+    show()
     server.use(
       http.post('/v1/clusters/c1\\:adopt', () => HttpResponse.json({ status, detail }, { status })),
     )
@@ -343,7 +327,7 @@ describe('Adopt form', () => {
   })
 
   it('keeps the form open when the adopt fails, also when the row is gone', async () => {
-    const state = show(['admin'])
+    const state = show()
     const user = userEvent.setup()
     const dialog = await openForm(user)
     await preview(user, dialog)
@@ -368,7 +352,7 @@ describe('Adopt form', () => {
   })
 
   it('says so when someone else adopted the cluster before the preview', async () => {
-    show(['admin'])
+    show()
     server.use(
       http.post('/v1/clusters/c1\\:adopt', () =>
         HttpResponse.json({ name: 'c1', origin: 'adopted', state: 'READY' }),
