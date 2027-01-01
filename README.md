@@ -60,16 +60,16 @@ Managed Kubernetes services give you an add-on list: pick an addon, pick a versi
 - ✅ **[Approval](docs/concepts/approval.md):** hold an install, upgrade, uninstall or offboard until your change process approves it.
 - 🛑 **[Delete breaker](docs/concepts/clusters.md#argocd-instances):** stops cascade deletes when too many happen at once.
 - 🔍 **Orphans and drift:** finds Applications that no instance owns, and puts back any Application that was changed by hand.
-- 🧾 **Audit log:** every change, who made it and when.
+- 🧾 **Audit log:** every change and when it was made.
 - 🔒 **Safe writes:** every change needs the version you saw (`If-Match`), so two people cannot overwrite each other.
 
 **Operations and integration**
 
-- 🖥️ **[Web UI](docs/concepts/ui.md):** clusters, addons, operations and the catalog. [Log in](docs/setup/login.md) with a token or with OIDC.
+- 🖥️ **[Web UI](docs/concepts/ui.md):** clusters, addons, operations and the catalog. [Log in](docs/setup/login.md) with one admin token.
 - 🔌 **[HTTP API](api/openapi.yaml):** every action, described in OpenAPI.
 - 📣 **[Events](docs/concepts/events.md):** signed webhooks for installs, health changes, onboarding and more.
 - 📊 **Metrics:** Prometheus metrics on `/metrics`, with `/healthz` and `/readyz`.
-- 🧱 **[Adapters](docs/concepts/adapters.md):** plug in your own inventory, secret store, approval system or login, without a fork.
+- 🧱 **[Adapters](docs/concepts/adapters.md):** plug in your own inventory, secret store or approval system, without a fork.
 
 ## How it works
 
@@ -139,14 +139,6 @@ Write the values and install the chart:
 ```bash
 cat > values.yaml <<'EOF'
 existingSecret: runtime-manager-env
-config:
-  auth:
-    static_tokens:
-      - name: admin
-        token_env: RM_ADMIN_TOKEN
-        groups: [admins]
-    roles:
-      admin: [admins]
 EOF
 
 helm repo add runtime-manager https://zufardhiyaulhaq.github.io/runtime-manager/charts/releases

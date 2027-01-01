@@ -18,7 +18,7 @@ runtime-manager registers a Kubernetes cluster in ArgoCD, keeps that registratio
 - **From an [inventory](inventories.md),** as above: it gives the labels, the ArgoCD endpoint and, when it has one, the kubeconfig for the first login.
 - **By hand:** the request gives `labels` and `argocd_endpoint` (`server`, CA, server name, proxy URL, client certificate).
 
-`server` is an `http` or `https` URL and may have a path. `proxy_url` is an `http`, `https` or `socks5` URL. Both need a host, and a user, a password, a query or a fragment in them is `422`: runtime-manager stores the endpoint, and every viewer can read it. So use a proxy that needs no password from ArgoCD, for example one that allows ArgoCD by its network address.
+`server` is an `http` or `https` URL and may have a path. `proxy_url` is an `http`, `https` or `socks5` URL. Both need a host, and a user, a password, a query or a fragment in them is `422`: runtime-manager stores the endpoint, and the UI shows it. So use a proxy that needs no password from ArgoCD, for example one that allows ArgoCD by its network address.
 
 The `serviceaccount-token` login needs an admin kubeconfig of the cluster. So do a token rotation, a move of the address and the cleanup of an offboard. runtime-manager uses the first of these that is there:
 

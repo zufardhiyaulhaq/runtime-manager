@@ -1,16 +1,16 @@
 # UI
 
-The service has a web UI at `/` when it is built with it (`make build`; a plain `go build` gives a page that says "UI not built: run make web"). The UI uses the same API and the same roles. It runs in the browser with the session cookie only. Some forms ask for a login: a static token to log in, the token of an ArgoCD, or a kubeconfig, token or certificate of a cluster. See [what you paste](#what-you-paste).
+The service has a web UI at `/` when it is built with it (`make build`; a plain `go build` gives a page that says "UI not built: run make web"). The UI uses the same API. It runs in the browser with the session cookie only. Some forms ask for a login: the admin token to log in, the token of an ArgoCD, or a kubeconfig, token or certificate of a cluster. See [what you paste](#what-you-paste).
 
 | Page | What it does |
 |---|---|
 | Overview (`/`) | Counts of clusters, instances and operations, the last operations and the last audit rows. Instances are counted by health. When runtime-manager cannot read the state of an instance, for example because its ArgoCD is down, it counts as **Unknown**. Uninstalled instances are not counted. |
-| Clusters (`/clusters`) | The list of clusters, with an **Origin** filter (all, onboarded, adopted) and an `adopted` badge on adopted clusters. Admins [onboard a cluster](#onboard-a-cluster) here from a kubeconfig, and a link leads to the Adopt page. |
-| Adopt clusters (`/admin/adopt`) | Pick an ArgoCD instance to see its cluster records that runtime-manager does not manage. The list reads ArgoCD again every 60 seconds. A record that cannot be adopted shows the reason. An admin presses **Adopt** on a row, fills in env, provider and labels (all optional, they default to the record), and presses **Preview**. The preview shows the result of a dry run: the env, provider, labels, the project and the Applications already in it. **Adopt** is on only after a preview that matches the form. The ArgoCD page has a link to this page for each instance. Other roles see the list and no button. |
-| Cluster (`/clusters/<c>`) | Tabs: Instances, Namespaces, Capabilities, Operations, Activity, Orphans. Operators install and uninstall here. On the Namespaces tab, operators **Create** a namespace, **Edit** its labels and annotations, **Stop managing** it, and **Manage again** a namespace that is not managed any more. See [Namespaces](namespaces.md#in-the-ui). When an [automatic install](clusters.md#automatic-installs) failed, the page shows the addon and the reason, and operators get a link to its install page. Admins offboard, use **Rotate token** and **Change address**, and **Change login** when the cluster logs in with a given token or a client certificate. An adopted cluster has the `adopted` badge. Its page has none of these 3 buttons, and the delete button is named **Release**. While an onboarding or an adopt is not finished, the page says so, and the delete button works. |
+| Clusters (`/clusters`) | The list of clusters, with an **Origin** filter (all, onboarded, adopted) and an `adopted` badge on adopted clusters. You [onboard a cluster](#onboard-a-cluster) here from a kubeconfig, and a link leads to the Adopt page. |
+| Adopt clusters (`/admin/adopt`) | Pick an ArgoCD instance to see its cluster records that runtime-manager does not manage. The list reads ArgoCD again every 60 seconds. A record that cannot be adopted shows the reason. Press **Adopt** on a row, fill in the labels (optional, they default to the record), and press **Preview**. The preview shows the result of a dry run: the labels, the project and the Applications already in it. **Adopt** is on only after a preview that matches the form. The ArgoCD page has a link to this page for each instance. |
+| Cluster (`/clusters/<c>`) | Tabs: Instances, Namespaces, Capabilities, Operations, Activity, Orphans. You install and uninstall here. On the Namespaces tab, you **Create** a namespace, **Edit** its labels and annotations, **Stop managing** it, and **Manage again** a namespace that is not managed any more. See [Namespaces](namespaces.md#in-the-ui). When an [automatic install](clusters.md#automatic-installs) failed, the page shows the addon and the reason, with a link to its install page. You can offboard, use **Rotate token** and **Change address**, and **Change login** when the cluster logs in with a given token or a client certificate. An adopted cluster has the `adopted` badge. Its page has none of these 3 buttons, and the delete button is named **Release**. While an onboarding or an adopt is not finished, the page says so, and the delete button works. |
 | Install (`/clusters/<c>/install`, `/clusters/<c>/instances/<n>`) | A form made from the version's values schema. Preview shows the merged values, the ArgoCD Application and the Secrets it needs. The same page upgrades an instance and changes its values. See [the install page](#the-install-page). |
 | Operations (`/operations`, `/operations/<id>`) | The operations, with filters. One operation shows its state, gate and message. A waiting one can be cancelled. |
-| Admin: Catalog, ArgoCD, Sources (`/admin/...`) | Admins change the addons that came from the API (addons of a catalog source are read only), add an ArgoCD instance with its token, set or change the token of an instance, **Edit** its URL and namespace, stop new clusters on it, **Delete** it, and reset its delete breaker. They also [add an inventory](inventories.md#add-an-inventory-in-the-ui) or a [git or HTTP catalog source](git-catalog.md#add-a-source-in-the-ui), test it, edit it and delete it. **Sync now** reads a catalog source at once. The dialogs to add and edit an overlay say that it [changes running addons](addon-catalog.md#values). The delete of an overlay needs its typed name, and the server refuses it while the overlay is in use. |
+| Admin: Catalog, ArgoCD, Sources (`/admin/...`) | Change the addons that came from the API (addons of a catalog source are read only), add an ArgoCD instance with its token, set or change the token of an instance, **Edit** its URL and namespace, stop new clusters on it, **Delete** it, and reset its delete breaker. You can also [add an inventory](inventories.md#add-an-inventory-in-the-ui) or a [git or HTTP catalog source](git-catalog.md#add-a-source-in-the-ui), test it, edit it and delete it. **Sync now** reads a catalog source at once. The dialogs to add and edit an overlay say that it [changes running addons](addon-catalog.md#values). The delete of an overlay needs its typed name, and the server refuses it while the overlay is in use. |
 
 When the state of an instance is **Unknown**, its health shows as **Unknown** too. The API still has the last health that ArgoCD gave, and that can be old.
 
@@ -58,23 +58,11 @@ When runtime-manager must log in again by itself, use an [inventory](inventories
 
 The token of an ArgoCD is different: it is stored encrypted, because runtime-manager uses it all the time.
 
-## Roles
-
-Roles come from `auth.roles`, as for the API:
-
-- **viewer** sees every page, with no write button.
-- **operator** also installs, upgrades, changes values, uninstalls, manages namespaces and cancels operations.
-- **admin** gets everything, and the Admin section.
-
-The server checks every call; the UI only hides what would fail.
-
 ## Login and limits
 
-Login: log in with a static token from the config, or with a provider when `auth.oidc` is set. See [Login](../setup/login.md). With `auth.oidc`, `external_url` must be the address people open in the browser. With no static token and no `auth.oidc`, the UI says "Browser login is not configured on this server".
+Log in with the admin token. See [Login](../setup/login.md).
 
-**Drafts.** The install page keeps what you typed in the storage of the browser tab (`sessionStorage`), so it is still there when your session expired and you log in again. A draft also has copies of the values of the instance, and these can have a password. A saved change and **Discard draft** remove the draft of that page. **Sign out** removes all drafts of the tab, so first save what you want to keep. Another tab keeps its drafts until you close it or sign out there. So on a shared computer, sign out and close the other tabs.
-
-**Sign out** ends the session of runtime-manager, not the one at your provider. The browser then goes to the login again. With a provider that still knows you, you are logged in again at once.
+**Drafts.** The install page keeps what you typed in the storage of the browser tab (`sessionStorage`), so it is still there when your session expired and you log in again. A draft also has copies of the values of the instance, and these can have a password. A saved change and **Discard draft** remove the draft of that page. **Log out** removes all drafts of the tab, so first save what you want to keep. Another tab keeps its drafts until you close it or log out there. So on a shared computer, log out and close the other tabs.
 
 These stay API only: the `exec` login, onboarding with `client-cert`, and import and adopt of addon instances.
 

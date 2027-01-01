@@ -86,20 +86,12 @@ Save this as `values.yaml`:
 
 ```yaml
 existingSecret: runtime-manager-env
-config:
-  auth:
-    static_tokens:
-      - name: admin
-        token_env: RM_ADMIN_TOKEN
-        groups: [admins]
-    roles:
-      admin: [admins]
 ```
 
-`config` is the config file. The chart adds `listen: ":8080"` and `ops_listen: ":9090"`. The install fails, with a clear message, in these cases:
+This is enough to start and to log in. `config` is the config file, and it can stay empty. The chart adds `listen: ":8080"` and `ops_listen: ":9090"`. The install fails, with a clear message, in these cases:
 
 - `existingSecret` is empty.
-- `config.auth.oidc` is set and `config.external_url` is not.
+- `config` still has the `auth` block of a version before 0.8.0.
 - The Ingress is on and has no host.
 - `config.listen` does not end in `:8080`, or `config.ops_listen` does not end in `:9090`.
 - `serviceAccount.create` is false, `serviceAccount.name` is empty, and `config.credential_stores.k8s_secret` reads this cluster.
@@ -108,9 +100,7 @@ Your ArgoCD must reach `https://zufardhiyaulhaq.github.io/runtime-manager/charts
 
 If you turn on `config.credential_stores.k8s_secret`, list only namespaces that hold kubeconfig Secrets, such as `runtime-manager-kubeconfigs`. Never list the release namespace `runtime-manager`: the pod would then read `runtime-manager-env`, with the database key and the admin token.
 
-This is enough to log in to the UI with the admin token. For login with a provider (SSO), add `config.external_url` and `config.auth.oidc`. See [Login](login.md). To get traces, set the `OTEL_*` env vars with `extraEnv`. See the [OpenTelemetry section](../reference/configuration.md#opentelemetry).
-
-Roles are global in this release: `viewer`, `operator` and `admin`, from groups. There is no scope per team or per cluster. It is planned for a later release.
+To get traces, set the `OTEL_*` env vars with `extraEnv`. See the [OpenTelemetry section](../reference/configuration.md#opentelemetry).
 
 ## 4. Install the chart
 
@@ -133,17 +123,17 @@ To reach the service from your computer, run this in a second terminal. It must 
 kubectl -n runtime-manager port-forward svc/runtime-manager 8080:8080
 ```
 
-For real use, turn on the Ingress in the values (`ingress.enabled`, `ingress.hosts`) and set `config.external_url` to its address.
+For an internal address, turn on the Ingress in the values (`ingress.enabled`, `ingress.hosts`) and set `config.external_url` to that address. Do not expose it to the internet: the admin token is the only lock.
 
 ## 5. Log in
 
-- **With static tokens only,** open `http://localhost:8080` and paste the admin token. This command prints it:
+Open `http://localhost:8080` and paste the admin token. This command prints it:
 
-  ```console
-  kubectl -n runtime-manager get secret runtime-manager-env -o jsonpath='{.data.RM_ADMIN_TOKEN}' | base64 -d; echo
-  ```
+```console
+kubectl -n runtime-manager get secret runtime-manager-env -o jsonpath='{.data.RM_ADMIN_TOKEN}' | base64 -d; echo
+```
 
-- **With `config.auth.oidc`,** open the address in `config.external_url`. The browser goes to your provider at once: there is no login button. Another address does not work, because the provider sends the browser back to `external_url`.
+Who has this token can do everything. See [Login](login.md).
 
 Check that the service is ready. Run the first command in a terminal of its own:
 

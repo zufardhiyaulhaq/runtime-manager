@@ -13,7 +13,6 @@ Every addon is a Helm chart. ArgoCD renders and syncs it; runtime-manager writes
 | `depends_on` | Addons that must have a healthy instance first. Install waits for them. An [`IMPORTED`](import-and-adopt.md) instance counts as healthy, because another tool runs it and runtime-manager does not check it. Uninstall is refused while another addon depends on this one. |
 | `install_selector` | A label selector. At onboarding, a cluster whose labels match gets this addon installed. A later change of the selector or the labels installs nothing. See [automatic installs](clusters.md#automatic-installs), also for an install that fails. |
 | `uninstall_policy` | `cascade` deletes the objects; `orphan` keeps them (for CRDs that hold user data). |
-| `allow_freeform_values` | Lets users set values that the schema does not know. Admins can always do this. |
 
 ## Versions
 
@@ -55,7 +54,7 @@ A preview of values that do not match the schema is `422`, as the install is. Wi
 
 ## Where the catalog comes from
 
-- **The API:** admins create addons, versions and overlays with `POST /v1/addons` and the routes under it, or in the UI.
+- **The API:** create addons, versions and overlays with `POST /v1/addons` and the routes under it, or in the UI.
 - **Git:** a [git catalog source](git-catalog.md) syncs a folder of YAML files. Those addons are read-only in the API.
 - **HTTP:** an [HTTP catalog source](http-catalog.md) reads the addons from your own service. They are read-only in the API too.
 

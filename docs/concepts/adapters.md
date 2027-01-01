@@ -17,7 +17,6 @@ server.Run(ctx, configPath,
 | `CatalogSource` | Fills the addon catalog | [`git`](git-catalog.md), [`http`](http-catalog.md) |
 | `ApprovalGate` | Holds a change until it is approved | `none`, [`http`](approval.md) |
 | `EventSink` | Sends events out | [`webhook`](events.md) |
-| `Authenticator`, `Authorizer` | Who calls, and what they may do | static tokens, [OIDC login](../setup/login.md), group-to-role mapping |
 | `Driver` | Turns an instance into a deployment | ArgoCD + Helm |
 
 ## Write an adapter service
@@ -41,7 +40,7 @@ runtime-manager adapter-check inventory --url https://cmdb.example.com/rm --toke
 
 It writes `PASS`, `FAIL` or `SKIP` for each check. See [adapter-check](../reference/adapter-check.md) for the flags, the checks and what each kind leaves behind.
 
-`CredentialStore`, `ClusterAuthStrategy`, `Driver`, `Authenticator` and `Authorizer` have no HTTP contract. Write them in Go.
+`CredentialStore`, `ClusterAuthStrategy` and `Driver` have no HTTP contract. Write them in Go.
 
 ## Test a Go adapter
 

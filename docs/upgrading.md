@@ -42,6 +42,37 @@ After a migration, `helm rollback` alone is not enough, unless the entry of the 
 
 5. Check that the pods run the older image and are Ready.
 
+## Unreleased
+
+**One admin login, no roles (breaking).** The roles, the groups, the static tokens and SSO are gone. One admin token can do everything, and without it nothing is readable. See [Login](setup/login.md).
+
+Before you upgrade:
+
+1. Check that the Secret in `existingSecret` has the key `RM_ADMIN_TOKEN` with at least 32 characters. When your token is in another env var, set `config.admin_token_env` to its name. This command prints only the length:
+
+   ```console
+   kubectl -n runtime-manager get secret runtime-manager-env -o jsonpath='{.data.RM_ADMIN_TOKEN}' | base64 -d | wc -c
+   ```
+
+2. Remove `auth` from the config. The chart and the server refuse a config that still has it.
+3. Remove `allow_freeform_values` from your catalog files and from your [HTTP catalog](concepts/http-catalog.md). An addon that still has it gets an error and keeps its last good state.
+4. Give the admin token to each script that used another token or a JWT. A person who had read-only access has no access now.
+
+After the upgrade, log in again when you used SSO.
+
+What else changed:
+
+- **Audit log.** The actor of every new change is `admin`. Old rows keep their names.
+- **Free-form values.** Every addon takes values that its schema does not know. The setting `allow_freeform_values` is gone.
+- **API.** `GET /v1/me` has only `csrf_token`. `GET /auth/login` and `GET /auth/callback` are gone. `403` is now only for the [CSRF rule](setup/login.md#csrf-rule).
+- **Go adapters.** `Authenticator` and `Authorizer` are gone, with `server.WithAuthenticator` and `server.WithAuthorizer`.
+- **Metrics.** `runtime_manager_oidc_ready` is gone.
+
+**Migration:** none, so `helm rollback` to 0.7.0 is enough. It brings back the old config with `auth`. Two things to know then:
+
+- Log out and log in again. A session from the new version has no role in 0.7.0.
+- A change that waits for an approval and has free-form values fails when it is approved in 0.7.0, unless the addon allowed them there. Send the change again.
+
 ## 0.7.0
 
 This version breaks the API, the config and the adapters, and it has a migration that removes columns. **Back up the database first.** `helm rollback` alone does not work: 0.6.0 cannot use the new schema. See [Roll back](#roll-back).
