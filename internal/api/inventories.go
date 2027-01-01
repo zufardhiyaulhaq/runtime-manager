@@ -70,9 +70,11 @@ func (s *Server) getInventory(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeInventory answers with an inventory of the API and the result of its last
-// re-read. After a write it is saved, so a result that cannot be read is left out.
+// re-read. After a write it is saved, so what cannot be read is left out.
 func (s *Server) writeInventory(w http.ResponseWriter, r *http.Request, code int, row store.Inventory) {
 	last, err := s.d.Store.GetSyncStatus(r.Context(), store.SyncInventory, row.Name)
+	use, uerr := s.d.Store.InventoryUse(r.Context())
+	err = errors.Join(err, uerr)
 	if err != nil && r.Method == http.MethodGet {
 		s.storeErr(w, r, err)
 		return
@@ -82,7 +84,7 @@ func (s *Server) writeInventory(w http.ResponseWriter, r *http.Request, code int
 		last = store.SyncStatus{Kind: store.SyncInventory, Name: row.Name}
 	}
 	SetETag(w, row.RV)
-	writeJSON(w, code, s.d.Inventory.StatusOf(row, map[string]store.SyncStatus{row.Name: last}))
+	writeJSON(w, code, s.d.Inventory.StatusOf(row, map[string]store.SyncStatus{row.Name: last}, use))
 }
 
 // checkInventory applies the rules of an inventory and cleans i.

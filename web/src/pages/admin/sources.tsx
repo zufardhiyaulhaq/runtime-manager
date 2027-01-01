@@ -14,16 +14,28 @@ import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { can } from '@/lib/roles'
 import { DeleteSourceDialog, SourceDialog } from './catalog-source-dialog'
+import { DeleteInventoryDialog, InventoryDialog } from './inventory-dialog'
 
 type Inventory = components['schemas']['InventoryStatus']
 type Source = components['schemas']['CatalogSourceStatus']
 type Status = Inventory | Source
 
 // The inventory and the catalog source answer with the same fields.
-function columns<T extends Status>(
-  what: 'cluster' | 'addon',
-  managed: Column<T>[] = [],
-): Column<T>[] {
+function columns<T extends Status>(what: 'cluster' | 'addon'): Column<T>[] {
+  // An inventory has no revision.
+  const revision: Column<T> = {
+    id: 'revision',
+    header: 'Revision',
+    cell: (s) =>
+      s.revision ? (
+        <span title={s.revision} className="block max-w-64 truncate font-mono text-xs">
+          {/* Only a commit is still clear when it is cut. */}
+          {s.type === 'git' ? s.revision.slice(0, 7) : s.revision}
+        </span>
+      ) : (
+        <span className="text-muted-foreground">none</span>
+      ),
+  }
   return [
     {
       id: 'name',
@@ -33,36 +45,27 @@ function columns<T extends Status>(
       cell: (s) => (
         <div className="flex max-w-56 min-w-32 flex-col gap-1 whitespace-normal">
           <span className="font-mono font-medium break-words">{s.name}</span>
-          {'url' in s && (
-            <span className="text-muted-foreground font-mono text-xs break-all">{s.url}</span>
-          )}
+          <span className="text-muted-foreground font-mono text-xs break-all">{s.url}</span>
         </div>
       ),
     },
     { id: 'type', header: 'Type', cell: (s) => s.type },
-    ...managed,
     {
-      id: 'revision',
-      header: 'Revision',
-      cell: (s) =>
-        s.revision ? (
-          <span title={s.revision} className="block max-w-64 truncate font-mono text-xs">
-            {/* Only a commit is still clear when it is cut. */}
-            {s.type === 'git' ? s.revision.slice(0, 7) : s.revision}
-          </span>
-        ) : (
-          <span className="text-muted-foreground">none</span>
-        ),
+      id: 'managed',
+      header: 'Managed in',
+      cell: (s) => (s.managed_in === 'api' ? 'UI' : 'Server config'),
     },
+    ...(what === 'addon' ? [revision] : []),
     { id: 'attempt', header: 'Last attempt', cell: (s) => <RelativeTime at={s.last_attempt_at} /> },
     { id: 'success', header: 'Last success', cell: (s) => <RelativeTime at={s.last_success_at} /> },
     {
       id: 'error',
       header: 'Error',
       cell: (s) =>
-        'hidden' in s && s.hidden ? (
+        s.hidden ? (
           <span className="whitespace-normal">
-            Not used: the server config has a source with the same name.
+            Not used: the server config has {what === 'cluster' ? 'an inventory' : 'a source'} with
+            the same name.
           </span>
         ) : s.error ? (
           <span className="text-destructive block max-w-72 min-w-32 break-words whitespace-normal">
@@ -98,18 +101,14 @@ function Section<T extends Status>({
   what,
   query,
   emptyTitle,
-  managed = [],
   extra = [],
-  rowKey = (s) => s.name,
   actions,
 }: {
   title: string
   what: 'cluster' | 'addon'
   query: { data?: T[]; error: unknown; refetch: () => unknown }
   emptyTitle: string
-  managed?: Column<T>[]
   extra?: Column<T>[]
-  rowKey?: (s: T) => string
   actions?: ReactNode
 }) {
   return (
@@ -126,9 +125,10 @@ function Section<T extends Status>({
         <Card className="py-0">
           <DataTable
             label={title}
-            columns={[...columns<T>(what, managed), ...extra]}
+            columns={[...columns<T>(what), ...extra]}
             rows={query.data}
-            rowKey={rowKey}
+            // One of the UI and one of the config can have the same name.
+            rowKey={(s) => `${s.managed_in}/${s.name}`}
             empty={<EmptyState title={emptyTitle} />}
           />
         </Card>
@@ -137,13 +137,34 @@ function Section<T extends Status>({
   )
 }
 
-const MANAGED: Column<Source>[] = [
-  {
-    id: 'managed',
-    header: 'Managed in',
-    cell: (s) => (s.managed_in === 'api' ? 'UI' : 'Server config'),
-  },
-]
+// EditButtons are for what an admin added in the UI. A hidden one does nothing, so it
+// can only be deleted.
+function EditButtons({
+  row,
+  onEdit,
+  onDelete,
+}: {
+  row: Status
+  onEdit: () => void
+  onDelete: () => void
+}) {
+  if (row.managed_in !== 'api') return null
+  return (
+    <>
+      {!row.hidden && (
+        <Button variant="outline" size="sm" aria-label={`Edit ${row.name}`} onClick={onEdit}>
+          Edit
+        </Button>
+      )}
+      <Button variant="outline" size="sm" aria-label={`Delete ${row.name}`} onClick={onDelete}>
+        Delete
+      </Button>
+    </>
+  )
+}
+
+// What is open: a dialog that adds, one that edits by name, or one that deletes.
+type Open<T> = { add: true } | { edit: string } | { remove: T } | null
 
 const SYNC_POLL_MS = 5_000
 const SYNC_WAIT_MS = 60_000
@@ -194,9 +215,8 @@ function SyncButton({ source, onWait }: { source: Source; onWait: (on: boolean) 
 export default function Sources() {
   const { data: me } = useMe()
   const isAdmin = can(me, 'admin')
-  const [adding, setAdding] = useState(false)
-  const [editing, setEditing] = useState<string | null>(null)
-  const [deleting, setDeleting] = useState<Source | null>(null)
+  const [source, setSource] = useState<Open<Source>>(null)
+  const [inventory, setInventory] = useState<Open<Inventory>>(null)
   const interval = usePollInterval()
   // How many sources wait for their sync.
   const [syncing, setSyncing] = useState(0)
@@ -205,7 +225,9 @@ export default function Sources() {
   const inventories = useQuery({
     queryKey: ['inventories'],
     queryFn: async () => (await api.GET('/v1/inventories')).data?.items ?? [],
-    refetchInterval: interval,
+    // A new inventory has its first read in a few seconds.
+    refetchInterval: (q) =>
+      q.state.data?.some((s) => !s.hidden && !s.last_attempt_at) ? fast : interval,
     refetchIntervalInBackground: false,
   })
   const sources = useQuery({
@@ -221,25 +243,49 @@ export default function Sources() {
       <PageHeader
         breadcrumb={[{ label: 'Admin' }, { label: 'Sources' }]}
         title="Sources"
-        subtitle="Where clusters and addons come from. Inventories are set in the server config."
+        subtitle="Where clusters and addons come from."
       />
       <Section
         title="Inventories"
         what="cluster"
         query={inventories}
-        emptyTitle="No inventories are configured"
+        emptyTitle="No inventories"
+        actions={
+          isAdmin && (
+            <Button size="sm" onClick={() => setInventory({ add: true })}>
+              Add inventory
+            </Button>
+          )
+        }
+        extra={[
+          { id: 'clusters', header: 'Clusters', cell: (i) => i.clusters },
+          ...(isAdmin
+            ? [
+                {
+                  id: 'actions',
+                  header: 'Actions',
+                  cell: (i: Inventory) => (
+                    <div className="flex flex-wrap items-start gap-2">
+                      <EditButtons
+                        row={i}
+                        onEdit={() => setInventory({ edit: i.name })}
+                        onDelete={() => setInventory({ remove: i })}
+                      />
+                    </div>
+                  ),
+                },
+              ]
+            : []),
+        ]}
       />
       <Section
         title="Catalog sources"
         what="addon"
         query={sources}
         emptyTitle="No catalog sources"
-        managed={MANAGED}
-        // A source of the UI and one of the config can have the same name.
-        rowKey={(s) => `${s.managed_in}/${s.name}`}
         actions={
           isAdmin && (
-            <Button size="sm" onClick={() => setAdding(true)}>
+            <Button size="sm" onClick={() => setSource({ add: true })}>
               Add source
             </Button>
           )
@@ -253,26 +299,11 @@ export default function Sources() {
                   cell: (s) => (
                     <div className="flex flex-wrap items-start gap-2">
                       {!s.hidden && <SyncButton source={s} onWait={onWait} />}
-                      {s.managed_in === 'api' && !s.hidden && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          aria-label={`Edit ${s.name}`}
-                          onClick={() => setEditing(s.name)}
-                        >
-                          Edit
-                        </Button>
-                      )}
-                      {s.managed_in === 'api' && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          aria-label={`Delete ${s.name}`}
-                          onClick={() => setDeleting(s)}
-                        >
-                          Delete
-                        </Button>
-                      )}
+                      <EditButtons
+                        row={s}
+                        onEdit={() => setSource({ edit: s.name })}
+                        onDelete={() => setSource({ remove: s })}
+                      />
                     </div>
                   ),
                 },
@@ -280,13 +311,27 @@ export default function Sources() {
             : []
         }
       />
-      {adding && <SourceDialog onClose={() => setAdding(false)} />}
-      {editing !== null && <SourceDialog name={editing} onClose={() => setEditing(null)} />}
-      {deleting !== null && (
+      {inventory && 'add' in inventory && <InventoryDialog onClose={() => setInventory(null)} />}
+      {inventory && 'edit' in inventory && (
+        <InventoryDialog name={inventory.edit} onClose={() => setInventory(null)} />
+      )}
+      {inventory && 'remove' in inventory && (
+        <DeleteInventoryDialog
+          name={inventory.remove.name}
+          clusters={inventory.remove.clusters}
+          hidden={inventory.remove.hidden}
+          onClose={() => setInventory(null)}
+        />
+      )}
+      {source && 'add' in source && <SourceDialog onClose={() => setSource(null)} />}
+      {source && 'edit' in source && (
+        <SourceDialog name={source.edit} onClose={() => setSource(null)} />
+      )}
+      {source && 'remove' in source && (
         <DeleteSourceDialog
-          name={deleting.name}
-          hidden={deleting.hidden}
-          onClose={() => setDeleting(null)}
+          name={source.remove.name}
+          hidden={source.remove.hidden}
+          onClose={() => setSource(null)}
         />
       )}
     </>

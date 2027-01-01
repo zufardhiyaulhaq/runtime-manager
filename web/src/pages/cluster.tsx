@@ -103,8 +103,6 @@ export default function Cluster() {
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <StatusBadge value={cluster.state ?? ''} kind="cluster" />
             {adopted && <StatusBadge value="adopted" />}
-            {cluster.env && <span>{cluster.env}</span>}
-            {cluster.provider && <span>{cluster.provider}</span>}
             {cluster.k8s_version && <span className="font-mono">{cluster.k8s_version}</span>}
           </span>
         }
@@ -266,6 +264,7 @@ export default function Cluster() {
             cluster={c}
             adopted={adopted}
             madeAccount={!adopted && cluster.auth_strategy === 'serviceaccount-token'}
+            inventory={cluster.inventory}
             etag={pinned}
             open={offboard}
             onOpenChange={setOffboard}
@@ -274,6 +273,7 @@ export default function Cluster() {
           {login === 'rotate' && (
             <RotateDialog
               cluster={c}
+              inventory={cluster.inventory}
               etag={pinned}
               open
               onOpenChange={(o) => !o && setLogin(null)}

@@ -1679,7 +1679,7 @@ components:
         items: {type: array, items: {$ref: '#/components/schemas/InventoryCluster'}}
     InventoryStatus:
       type: object
-      required: [name, type, managed_in, url, interval_seconds, has_token, hidden, revision, error, errors, last_attempt_at, last_success_at]
+      required: [name, type, managed_in, url, interval_seconds, has_token, hidden, clusters, revision, error, errors, last_attempt_at, last_success_at]
       properties:
         name: {type: string}
         type: {type: string, description: 'http, or the type of an inventory a private build added'}
@@ -1688,6 +1688,7 @@ components:
         interval_seconds: {type: integer}
         has_token: {type: boolean}
         hidden: {type: boolean, description: 'true: it is not used, because the server config has an inventory with the same name'}
+        clusters: {type: integer, description: How many clusters use it. An offboarded one does not count.}
         revision: {type: string, description: Always empty for an inventory}
         error: {type: string, description: 'Why the last re-read failed; empty after a good one'}
         errors: {type: object, additionalProperties: {type: string}, description: 'Per cluster: why its entry was not applied'}

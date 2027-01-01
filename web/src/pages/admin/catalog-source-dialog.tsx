@@ -1,31 +1,29 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { api } from '@/api/client'
-import { ApiError } from '@/api/errors'
 import type { components } from '@/api/schema'
-import { Field } from '@/components/cluster-fields'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { NativeSelect } from '@/components/native-select'
 import { Problem } from '@/components/problem'
 import { TextField } from '@/components/text-field'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { MutationError, RELOAD } from '../cluster-actions'
-import { NAME_PATTERN } from './catalog-dialogs'
+import {
+  bareUrl,
+  Gone,
+  IntervalField,
+  nameBad,
+  NameField,
+  plural,
+  SaveError,
+  TestBox,
+  TokenFields,
+  urlOk,
+  useTest,
+} from './source-parts'
 
 type Source = components['schemas']['CatalogSourceStatus']
 type Result = components['schemas']['CatalogSourceTestResult']
 type Type = 'git' | 'http'
-
-const INTERVALS: [number, string][] = [
-  [60, '1 minute'],
-  [300, '5 minutes'],
-  [900, '15 minutes'],
-  [3600, '1 hour'],
-  [21600, '6 hours'],
-  [86400, '1 day'],
-]
 
 type Form = {
   name: string
@@ -59,18 +57,8 @@ const formOf = (s: Source): Form => ({
   interval: s.interval_seconds,
 })
 
-// The server ignores a / at the end of the URL and around the folder.
-const bareUrl = (u: string) => u.trim().replace(/\/+$/, '')
+// The server ignores a / around the folder.
 const barePath = (p: string) => p.trim().replace(/^\/+|\/+$/g, '')
-
-function urlOk(type: Type, text: string): boolean {
-  try {
-    const { protocol } = new URL(text)
-    return protocol === 'https:' || (type === 'http' && protocol === 'http:')
-  } catch {
-    return false
-  }
-}
 
 // useSource reads one source and its ETag when a dialog opens. It reads once, so
 // the ETag stays the one of what the user saw.
@@ -102,15 +90,7 @@ export function SourceDialog({ name = '', onClose }: { name?: string; onClose: (
   const [form, setForm] = useState<Form | null>(null)
   const old = now ? formOf(now) : EMPTY
   const f = form ?? old
-  const [test, setTest] = useState<{ result?: Result; error?: unknown; running?: boolean }>({})
-  const running = useRef<AbortController | null>(null)
-  const forgetTest = () => {
-    running.current?.abort()
-    running.current = null
-    setTest({})
-  }
-  // The server reads one source at a time, so a closed dialog must not keep it.
-  useEffect(() => () => running.current?.abort(), [])
+  const { test, forget: forgetTest, run } = useTest<Result>()
   const change = (patch: Partial<Form>) => {
     setForm({ ...f, ...patch })
     forgetTest() // its result is for the old values
@@ -125,8 +105,7 @@ export function SourceDialog({ name = '', onClose }: { name?: string; onClose: (
   const moved = edit && (newUrl || (git && (branch !== old.branch || path !== old.path)))
   const stored = now?.has_token === true && !newUrl
   const removeToken = stored && f.removeToken
-  const nameBad = !edit && f.name !== '' && (!NAME_PATTERN.test(f.name) || f.name.length > 63)
-  const urlBad = f.url !== '' && !urlOk(f.type, url)
+  const urlBad = f.url !== '' && !urlOk(url, git ? ['https:'] : ['https:', 'http:'])
   const urlReady = f.url !== '' && !urlBad
   const plainToken = url.startsWith('http://') && (token !== '' || (stored && !removeToken))
 
@@ -164,27 +143,22 @@ export function SourceDialog({ name = '', onClose }: { name?: string; onClose: (
     },
   })
 
-  const runTest = async () => {
-    forgetTest()
-    const mine = new AbortController()
-    running.current = mine
-    setTest({ running: true })
-    try {
-      const { data } = await api.POST('/v1/catalog-sources:test', {
-        signal: mine.signal,
-        body: {
-          ...(edit ? { name } : {}),
-          type: f.type,
-          url,
-          ...(git ? { branch, path } : {}),
-          ...(removeToken ? { token: '' } : token !== '' ? { token } : {}),
-        },
-      })
-      if (running.current === mine) setTest({ result: data })
-    } catch (error) {
-      if (running.current === mine) setTest({ error })
-    }
-  }
+  const runTest = () =>
+    run(
+      async (signal) =>
+        (
+          await api.POST('/v1/catalog-sources:test', {
+            signal,
+            body: {
+              ...(edit ? { name } : {}),
+              type: f.type,
+              url,
+              ...(git ? { branch, path } : {}),
+              ...(removeToken ? { token: '' } : token !== '' ? { token } : {}),
+            },
+          })
+        ).data,
+    )
 
   const reload = () => {
     setForm(null)
@@ -195,11 +169,7 @@ export function SourceDialog({ name = '', onClose }: { name?: string; onClose: (
 
   const ready = edit
     ? !!q.data?.etag && !q.isFetching && Object.keys(patch).length > 0 && urlReady
-    : f.name !== '' && !nameBad && urlReady
-  const conflict = mutation.error instanceof ApiError && mutation.error.status === 412
-  const intervals = INTERVALS.some(([s]) => s === old.interval)
-    ? INTERVALS
-    : [[old.interval, `${old.interval} seconds`] as [number, string], ...INTERVALS]
+    : f.name !== '' && !nameBad(f.name) && urlReady
 
   return (
     <ConfirmDialog
@@ -227,18 +197,7 @@ export function SourceDialog({ name = '', onClose }: { name?: string; onClose: (
         >
           {!edit && (
             <>
-              <div className="flex flex-col gap-1.5">
-                <TextField
-                  label="Name"
-                  mono
-                  value={f.name}
-                  onChange={(v) => change({ name: v })}
-                  hint="It cannot change later."
-                />
-                {nameBad && (
-                  <p className="text-destructive text-sm">Use lower-case letters, digits and -.</p>
-                )}
-              </div>
+              <NameField value={f.name} onChange={(v) => change({ name: v })} />
               <fieldset className="m-0 flex flex-wrap gap-4 border-0 p-0">
                 <legend className="mb-1.5 text-sm font-medium">Type</legend>
                 {(['git', 'http'] as const).map((t) => (
@@ -294,99 +253,46 @@ export function SourceDialog({ name = '', onClose }: { name?: string; onClose: (
               />
             </div>
           )}
-          <Field
-            label="Token"
-            hint={
-              newUrl && now?.has_token
-                ? 'The URL changed, so the stored token is removed. Enter it again.'
-                : stored
-                  ? 'Leave empty to keep the stored token.'
-                  : 'Only for a private source. It is never shown again.'
-            }
-          >
-            {(id) => (
-              <Input
-                id={id}
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                disabled={removeToken}
-                value={removeToken ? '' : f.token}
-                onChange={(e) => change({ token: e.target.value })}
-              />
-            )}
-          </Field>
-          {stored && (
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={f.removeToken}
-                onChange={(e) => change({ removeToken: e.target.checked, token: '' })}
-              />
-              Remove token
-            </label>
-          )}
+          <TokenFields
+            value={f.token}
+            stored={stored}
+            lost={newUrl && now?.has_token === true}
+            remove={f.removeToken}
+            what="source"
+            onChange={change}
+          />
           {plainToken && (
             <p role="note" className="text-sm">
               This URL is http, so the token is sent as plain text. Use https when you can.
             </p>
           )}
-          <Field label="Read every">
-            {(id) => (
-              <NativeSelect
-                id={id}
-                value={f.interval}
-                onChange={(e) => setForm({ ...f, interval: Number(e.target.value) })}
-              >
-                {intervals.map(([s, text]) => (
-                  <option key={s} value={s}>
-                    {text}
-                  </option>
-                ))}
-              </NativeSelect>
-            )}
-          </Field>
+          <IntervalField
+            value={f.interval}
+            old={old.interval}
+            onChange={(interval) => setForm({ ...f, interval })}
+          />
           {moved && (
             <p role="note" className="text-sm">
               Addons of this source that are not in the new place keep running, but nobody can
               install them. Test shows their names.
             </p>
           )}
-          <div className="flex flex-col items-start gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!urlReady || test.running}
-              onClick={() => void runTest()}
-            >
-              Test
-            </Button>
-            <div role="status" className="w-full text-sm">
-              {test.running && 'Reading the source...'}
-              {test.result && <TestResult result={test.result} />}
-            </div>
-            {test.error !== undefined && <Problem error={test.error} />}
-          </div>
+          <TestBox
+            disabled={!urlReady}
+            running={test.running}
+            error={test.error}
+            what="source"
+            onTest={() => void runTest()}
+          >
+            {test.result && <TestResult result={test.result} />}
+          </TestBox>
         </fieldset>
       )}
       {edit && now && !q.data?.etag && <p role="alert">{RELOAD}</p>}
-      {conflict ? (
-        <div role="alert" className="flex items-center gap-3 text-sm">
-          <p className="text-destructive flex-1">
-            Someone else changed this source. Reload to see the new values.
-          </p>
-          <Button variant="outline" size="sm" onClick={reload}>
-            Reload
-          </Button>
-        </div>
-      ) : (
-        mutation.error && <Problem error={mutation.error} />
-      )}
+      <SaveError error={mutation.error} what="source" onReload={reload} />
     </ConfirmDialog>
   )
 }
-
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
 function TestResult({ result }: { result: Result }) {
   const bad = result.addons.filter((a) => a.error !== '').length
@@ -415,12 +321,7 @@ function TestResult({ result }: { result: Result }) {
           ))}
         </ul>
       )}
-      {result.gone.length > 0 && (
-        <p>
-          Not there any more:{' '}
-          <span className="font-mono break-words">{result.gone.join(', ')}</span>
-        </p>
-      )}
+      <Gone names={result.gone} />
     </div>
   )
 }

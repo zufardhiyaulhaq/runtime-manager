@@ -122,7 +122,7 @@ func TestInventoryCreate(t *testing.T) {
 	h.wantCode(t, r, 201, "")
 	got := r.json(t)
 	for k, want := range map[string]any{"name": "cmdb", "type": "http", "managed_in": "api", "url": "https://cmdb.example.com/rm",
-		"interval_seconds": 3600.0, "has_token": true, "hidden": false, "error": "", "last_attempt_at": nil} {
+		"interval_seconds": 3600.0, "has_token": true, "hidden": false, "clusters": 0.0, "error": "", "last_attempt_at": nil} {
 		if !reflect.DeepEqual(got[k], want) {
 			t.Errorf("%s = %v, want %v", k, got[k], want)
 		}
@@ -270,6 +270,11 @@ func TestInventoryDelete(t *testing.T) {
 	storetest.Exec(t, h.store, `INSERT INTO sync_status (kind, name) VALUES ('inventory', 'cmdb'), ('inventory', 'inv1'), ('catalog', 'cmdb')`)
 	before := count(t, h, `SELECT count(*) FROM audit_log WHERE object_kind = 'cluster'`)
 	path := inventories + "/cmdb"
+	// An offboarded cluster does not use the inventory any more.
+	h.wantCode(t, h.do("GET", path, nil), 200, `"clusters":2`)
+	storetest.Exec(t, h.store, `UPDATE clusters SET state = 'OFFBOARDED' WHERE name = 'c2'`)
+	h.wantCode(t, h.do("GET", path, nil), 200, `"clusters":1`)
+	h.wantCode(t, h.do("GET", inventories, nil), 200, `"clusters":1`)
 	h.wantCode(t, h.do("DELETE", path, nil), 428, "")
 	h.wantCode(t, h.do("DELETE", path, nil, "If-Match", `"9"`), 412, "")
 	h.wantCode(t, h.do("DELETE", path, nil, "If-Match", `"1"`), 204, "")
@@ -333,7 +338,7 @@ func TestInventoryOfTheConfig(t *testing.T) {
 	storetest.Exec(t, h.store, `INSERT INTO sync_status (kind, name, error) VALUES ('inventory', 'inv1', 'e1')`)
 	storetest.Exec(t, h.store, `INSERT INTO inventories (name, url) VALUES ('inv1', 'https://cmdb.example.com')`)
 	g := h.do("GET", inventories+"/inv1", nil)
-	if g.Code != 200 || etag(g) != `"1"` || g.json(t)["hidden"] != true || g.json(t)["error"] != "" {
+	if g.Code != 200 || etag(g) != `"1"` || g.json(t)["hidden"] != true || g.json(t)["clusters"] != 0.0 || g.json(t)["error"] != "" {
 		t.Errorf("GET of a hidden inventory = %d %q %s", g.Code, etag(g), g.Body)
 	}
 	h.wantCode(t, h.do("PATCH", inventories+"/inv1", map[string]any{"interval_seconds": 60}, "If-Match", `"1"`), 409, msg)

@@ -117,6 +117,23 @@ func (t *Tx) ReleaseInventoryClusters(inventory string) (before, after []Cluster
 	return before, after, nil
 }
 
+// InventoryUse returns how many clusters use each inventory. An offboarded cluster
+// does not count.
+func (s *Store) InventoryUse(ctx context.Context) (map[string]int, error) {
+	rows, err := s.pool.Query(ctx, `SELECT inventory_source, count(*) FROM clusters WHERE state <> 'OFFBOARDED' GROUP BY 1`)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	var name string
+	var n int
+	_, err = pgx.ForEachRow(rows, []any{&name, &n}, func() error {
+		out[name] = n
+		return nil
+	})
+	return out, err
+}
+
 // ClusterStates returns the state of every cluster by name.
 func (s *Store) ClusterStates(ctx context.Context) (map[string]string, error) {
 	rows, err := s.pool.Query(ctx, `SELECT name, state FROM clusters`)

@@ -216,7 +216,7 @@ export interface paths {
         };
         get: operations["listClusters"];
         put?: never;
-        /** @description Onboards a cluster. Idempotent; the same request on a READY cluster returns 200. The call that makes the cluster READY also installs every addon whose install_selector matches the cluster labels, in depends_on order. Onboarding does not fail because of an install: the result of each one is in auto_installs. An install that failed is also in auto_install_errors of the cluster and in the audit log (auto-install-failed), and nothing tries it again. When the installs were not finished, for example after a crash, a repeat call finishes them, or the leader does some minutes later. An addon that has an instance already, also a disabled one from before an offboard, is left out. Any other repeat call installs nothing and returns an empty list. Returns 409 when another live cluster uses the same server, in any ArgoCD instance (https://kubernetes.default.svc is compared only within one instance), when another cluster already has an ArgoCD record at the same server, when ArgoCD already has a record with this name at any server (onboarding never replaces or deletes a record it did not create; use :adopt for such a record), when a project addons-<cluster> exists that runtime-manager did not make (it has no runtime-manager label), when the name is adopted, or when another call for this cluster is running. Only the records of earlier failed attempts of this onboarding are replaced or deleted. The records and the project are checked before the cluster is stored, so a refused call leaves nothing behind. An onboarding that failed is finished by a call with the same or another server, or, when it made no ArgoCD record, by :adopt. A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does. With inventory set, env, provider, labels and argocd_endpoint come from that inventory before anything is stored: an inventory that is not configured, or that does not know the cluster, is 422; an inventory that is down or gives a bad answer (another name, bad labels, no endpoint server) is 502 and no row is written. A later request may move a READY cluster to another inventory, or bring newer env, provider and labels from its inventory, when its endpoint and login are the same; the move is audited (set-inventory) and answers 200. */
+        /** @description Onboards a cluster. Idempotent; the same request on a READY cluster returns 200. The call that makes the cluster READY also installs every addon whose install_selector matches the cluster labels, in depends_on order. Onboarding does not fail because of an install: the result of each one is in auto_installs. An install that failed is also in auto_install_errors of the cluster and in the audit log (auto-install-failed), and nothing tries it again. When the installs were not finished, for example after a crash, a repeat call finishes them, or the leader does some minutes later. An addon that has an instance already, also a disabled one from before an offboard, is left out. Any other repeat call installs nothing and returns an empty list. Returns 409 when another live cluster uses the same server, in any ArgoCD instance (https://kubernetes.default.svc is compared only within one instance), when another cluster already has an ArgoCD record at the same server, when ArgoCD already has a record with this name at any server (onboarding never replaces or deletes a record it did not create; use :adopt for such a record), when a project addons-<cluster> exists that runtime-manager did not make (it has no runtime-manager label), when the name is adopted, or when another call for this cluster is running. Only the records of earlier failed attempts of this onboarding are replaced or deleted. The records and the project are checked before the cluster is stored, so a refused call leaves nothing behind. An onboarding that failed is finished by a call with the same or another server, or, when it made no ArgoCD record, by :adopt. A trailing '/' on argocd_endpoint.server is removed, as ArgoCD does. With inventory set, labels and argocd_endpoint come from that inventory before anything is stored: an inventory that is not configured, or that does not know the cluster, is 422; an inventory that is down or gives a bad answer (another name, bad labels, no endpoint server) is 502 and no row is written. A later request may move a READY cluster to another inventory, or bring newer labels from its inventory, when its endpoint and login are the same; the move is audited (set-inventory) and answers 200. */
         post: operations["onboardCluster"];
         delete?: never;
         options?: never;
@@ -236,7 +236,7 @@ export interface paths {
         get: operations["getCluster"];
         put?: never;
         post?: never;
-        /** @description Offboards an onboarded cluster, or releases an adopted one, as an Operation of kind offboard. A READY cluster becomes OFFBOARDING and its instances are disabled; the reconciler then deletes the Applications, the AppProject and the ArgoCD cluster records that runtime-manager made (a record of someone else with the cluster's name stays, and the final message says where it is), removes the ServiceAccount when the access provider still gives a kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default) deletes every Application without cascade, so the objects stay on the cluster. Objects that an uninstall before it already deleted, or marked for deletion, do not come back. An addon uninstall that runs when the offboard starts is cut, so a part of that addon can stay. mode=uninstall removes each instance with its addon's uninstall_policy, dependents first; the Application of an IMPORTED instance goes without cascade in both modes. When the cluster does not exist any more, use mode=orphan: an uninstall cannot end. mode=orphan also ends the deletes that an uninstall before it left in ArgoCD. Namespaces always stay. The AppProject is deleted only when it has runtime-manager's label; a project without it stays, and the final message says so. On an OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts a new one when the last one failed. An ONBOARDING cluster can be removed too, with no approval: it is the way out of an onboarding or an adopt that cannot be finished. When the onboarding made no ArgoCD record, the call does not use ArgoCD, and the Operation in the answer is SUCCEEDED already. The same is true when a new url of the ArgoCD instance made runtime-manager forget the records; the message then says where to look for them. While an onboard call for the cluster runs, the answer is 409. Other states return 409. Applications that no instance owns, or that have no runtime-manager label, are never deleted; when the project has the label, the offboard waits until they are gone. When an approval rule matches a READY cluster, the cluster does not change: the 202 Operation is WAITING_APPROVAL, and the offboard starts only when the gate approves it. A release does the same steps, but it never reads, changes or deletes an ArgoCD cluster record, and it touches nothing that the login uses on the cluster: both belong to the record's owner, and the final message says so. The release of an ONBOARDING cluster needs no record in ArgoCD. After a release the name can be adopted again. It can be onboarded only after the owner deletes the record in ArgoCD. */
+        /** @description Offboards an onboarded cluster, or releases an adopted one, as an Operation of kind offboard. A READY cluster becomes OFFBOARDING and its instances are disabled; the reconciler then deletes the Applications, the AppProject and the ArgoCD cluster records that runtime-manager made (a record of someone else with the cluster's name stays, and the final message says where it is), removes the ServiceAccount when a stored kubeconfig_ref or the inventory gives a kubeconfig (the final message says when it was kept), and sets OFFBOARDED. mode=orphan (the default) deletes every Application without cascade, so the objects stay on the cluster. Objects that an uninstall before it already deleted, or marked for deletion, do not come back. An addon uninstall that runs when the offboard starts is cut, so a part of that addon can stay. mode=uninstall removes each instance with its addon's uninstall_policy, dependents first; the Application of an IMPORTED instance goes without cascade in both modes. When the cluster does not exist any more, use mode=orphan: an uninstall cannot end. mode=orphan also ends the deletes that an uninstall before it left in ArgoCD. Namespaces always stay. The AppProject is deleted only when it has runtime-manager's label; a project without it stays, and the final message says so. On an OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts a new one when the last one failed. An ONBOARDING cluster can be removed too, with no approval: it is the way out of an onboarding or an adopt that cannot be finished. When the onboarding made no ArgoCD record, the call does not use ArgoCD, and the Operation in the answer is SUCCEEDED already. The same is true when a new url of the ArgoCD instance made runtime-manager forget the records; the message then says where to look for them. While an onboard call for the cluster runs, the answer is 409. Other states return 409. Applications that no instance owns, or that have no runtime-manager label, are never deleted; when the project has the label, the offboard waits until they are gone. When an approval rule matches a READY cluster, the cluster does not change: the 202 Operation is WAITING_APPROVAL, and the offboard starts only when the gate approves it. A release does the same steps, but it never reads, changes or deletes an ArgoCD cluster record, and it touches nothing that the login uses on the cluster: both belong to the record's owner, and the final message says so. The release of an ONBOARDING cluster needs no record in ArgoCD. After a release the name can be adopted again. It can be onboarded only after the owner deletes the record in ArgoCD. */
         delete: operations["offboardCluster"];
         options?: never;
         head?: never;
@@ -312,7 +312,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Adopts a cluster that ArgoCD already has. runtime-manager then manages addons on it, and never writes the ArgoCD cluster record or reads its login. The only thing it makes in ArgoCD is the AppProject addons-<cluster>. No addon is installed, also not by install_selector. The server and the Kubernetes version come from the record. The cluster labels are the record's labels with the request's labels on top, copied once. 201 when this call made the cluster READY. Idempotent: on a READY adopted cluster, a call whose given fields all match returns 200 with the cluster and does not call ArgoCD, also with dry_run=true. A call that failed half-way leaves the cluster ONBOARDING; send it again to finish, or release the cluster with DELETE. It also takes over an ONBOARDING cluster whose onboarding failed and made no ArgoCD record. With dry_run=true every check runs, nothing is written, and the answer is 200 with the plan. 404 when ArgoCD has no record with the name. 409 when it has more than one, when the server or the name is used by another cluster, when the cluster is onboarded, OFFBOARDING or adopted with other values, when its onboarding is not finished and may have made a record (send the onboard call again, or DELETE the cluster), when the ArgoCD instance is not active, when a project addons-<cluster> exists that runtime-manager did not make, or when another call for this cluster is running. 422 for a bad name or label, an unknown ArgoCD instance, or no env in the request and in the record's labels. 502 when ArgoCD fails. */
+        /** @description Adopts a cluster that ArgoCD already has. runtime-manager then manages addons on it, and never writes the ArgoCD cluster record or reads its login. The only thing it makes in ArgoCD is the AppProject addons-<cluster>. No addon is installed, also not by install_selector. The server and the Kubernetes version come from the record. The cluster labels are the record's labels with the request's labels on top, copied once. 201 when this call made the cluster READY. Idempotent: on a READY adopted cluster, a call whose given fields all match returns 200 with the cluster and does not call ArgoCD, also with dry_run=true. A call that failed half-way leaves the cluster ONBOARDING; send it again to finish, or release the cluster with DELETE. It also takes over an ONBOARDING cluster whose onboarding failed and made no ArgoCD record. With dry_run=true every check runs, nothing is written, and the answer is 200 with the plan. 404 when ArgoCD has no record with the name. 409 when it has more than one, when the server or the name is used by another cluster, when the cluster is onboarded, OFFBOARDING or adopted with other values, when its onboarding is not finished and may have made a record (send the onboard call again, or DELETE the cluster), when the ArgoCD instance is not active, when a project addons-<cluster> exists that runtime-manager did not make, or when another call for this cluster is running. 422 for a bad name or label, or an unknown ArgoCD instance. 502 when ArgoCD fails. */
         post: operations["adoptCluster"];
         delete?: never;
         options?: never;
@@ -599,8 +599,66 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The configured inventories and the result of the last re-read of each. The leader re-reads each inventory once when it starts to lead and then every inventories[].interval (default 1h). A failed re-read sets error and keeps last_success_at; a good one clears error. errors names the clusters whose entry failed the checks (each such cluster is left as it is). revision is always empty for an inventory. The protocol of the http inventory is in x-inventory-http-protocol. */
+        /** @description The inventories of the server config (managed_in config) and of the API (managed_in api), with the result of the last re-read of each. When both have the same name, the one of the config is used and the other is hidden. The leader re-reads each inventory once when it starts to lead or when the inventory changes, and then on its interval (default 1h). A failed re-read sets error and keeps last_success_at; a good one clears error. errors names the clusters whose entry failed the checks (each such cluster is left as it is). revision is always empty for an inventory. The protocol of the http inventory is in x-inventory-http-protocol. */
         get: operations["listInventories"];
+        put?: never;
+        /** @description Adds an http inventory. The leader reads it at once, with no restart. The token is stored encrypted and never returned. 409 when the name is taken, also by an inventory of the server config. 422 for a name that is reserved (builtin, inline, api). */
+        post: operations["createInventory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inventories:test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Reads the clusters of an inventory and answers with what it holds. It saves nothing, and asks for no kubeconfig. Send the name when you edit an inventory: gone then lists its clusters that are not in what was read. With no token (or null), the stored token of that inventory is used, but only for the url it was stored for. 422 when the inventory cannot be read. One test runs at a time on a replica: a second one is 429. */
+        post: operations["testInventory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inventories/{i}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                i: string;
+            };
+            cookie?: never;
+        };
+        /** @description One inventory. The one of the API when the server config has the same name. No ETag for an inventory of the config. */
+        get: operations["getInventory"];
+        put?: never;
+        post?: never;
+        /** @description Deletes an inventory of the API and its token. Its clusters stay, keep their labels and become builtin. From then on nothing gives their kubeconfigs, so an offboard leaves the ServiceAccount on the cluster. 409 for an inventory of the server config. */
+        delete: operations["deleteInventory"];
+        options?: never;
+        head?: never;
+        /** @description Changes url, interval_seconds or token. name cannot change. A new url removes the stored token, unless the body has a token; a '/' at the end is no change. An empty token removes the stored one, and no token (or null) changes nothing. The leader then reads the inventory again. 409 for an inventory of the server config. 412 when the inventory changed since If-Match. */
+        patch: operations["updateInventory"];
+        trace?: never;
+    };
+    "/v1/inventories/{i}/clusters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                i: string;
+            };
+            cookie?: never;
+        };
+        /** @description The clusters that the inventory has now, by name. Each call reads the inventory; no kubeconfig is read. 502 when the inventory cannot be read. */
+        get: operations["listInventoryClusters"];
         put?: never;
         post?: never;
         delete?: never;
@@ -932,12 +990,10 @@ export interface components {
         OnboardRequest: {
             name: string;
             /**
-             * @description The inventory that gives env, provider, labels and argocd_endpoint. With an inventory, sending any of those 4 fields is 400. Empty or builtin: the request gives them, and argocd_endpoint is required.
+             * @description The inventory that gives labels and argocd_endpoint. With an inventory, sending one of them is 400. Empty or builtin: the request gives them, and argocd_endpoint is required.
              * @default builtin
              */
             inventory: string;
-            env?: string;
-            provider?: string;
             /** @description Kubernetes label keys and values; others are 422 */
             labels?: {
                 [key: string]: string;
@@ -953,9 +1009,8 @@ export interface components {
                 /** @description Login material sent with this request only, for example {"token": "..."}. It is used in memory and never stored, logged or returned. */
                 material?: Record<string, never>;
             };
+            /** @description Where the admin kubeconfig comes from, for a strategy that needs one. The first that is there counts: kubeconfig, kubeconfig_ref, and then the inventory of the cluster. */
             access?: {
-                /** @default inline */
-                provider: string;
                 /** @description Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422. */
                 kubeconfig?: string;
                 kubeconfig_ref?: string;
@@ -963,10 +1018,6 @@ export interface components {
         };
         AdoptClusterRequest: {
             argocd_instance: string;
-            /** @description Defaults to the record's label env; 422 when both are empty */
-            env?: string;
-            /** @description Defaults to the record's label provider */
-            provider?: string;
             /** @description Added to the record's labels; the request wins on a clash. Kubernetes label keys and values; others are 422 */
             labels?: {
                 [key: string]: string;
@@ -975,8 +1026,6 @@ export interface components {
         /** @description What an adopt would do */
         AdoptClusterPlan: {
             record: components["schemas"]["UnmanagedCluster"];
-            env: string;
-            provider: string;
             labels: {
                 [key: string]: string;
             };
@@ -998,16 +1047,13 @@ export interface components {
         };
         Cluster: components["schemas"]["Timestamps"] & {
             name?: string;
-            env?: string;
-            provider?: string;
             labels?: {
                 [key: string]: string;
             };
             argocd_instance?: string;
             argocd_endpoint?: components["schemas"]["Endpoint"];
             auth_strategy?: string;
-            access_provider?: string;
-            /** @description The inventory that owns env, provider and labels; builtin when the request gave them */
+            /** @description The inventory that owns the labels; builtin when the request gave them */
             inventory?: string;
             /** @description The cluster is gone from its inventory list */
             inventory_missing?: boolean;
@@ -1171,10 +1217,71 @@ export interface components {
             /** Format: date-time */
             last_seen: string;
         };
+        InventoryCreate: {
+            name: string;
+            /** @description An http or https url; the service answers GET (url)/clusters. */
+            url: string;
+            /** @default 3600 */
+            interval_seconds: number;
+            token?: string;
+        };
+        InventoryUpdate: {
+            url?: string;
+            interval_seconds?: number;
+            token?: string | null;
+        };
+        InventoryTest: {
+            /** @description The inventory that you edit; leave it out for a new one */
+            name?: string;
+            url: string;
+            token?: string | null;
+        };
+        InventoryTestResult: {
+            /** @description How many clusters the inventory has */
+            clusters: number;
+            /** @description How many of them have a kubeconfig in the inventory */
+            with_kubeconfig: number;
+            /** @description The entries that cannot be onboarded, and why */
+            errors: {
+                name: string;
+                error: string;
+            }[];
+            /** @description Clusters of this inventory that are not in what was read. After a re-read they are marked missing; nothing is deleted. */
+            gone: string[];
+        };
+        InventoryCluster: {
+            name: string;
+            labels: {
+                [key: string]: string;
+            };
+            /** @description Empty when the entry has no valid address */
+            server: string;
+            /** @description true: the inventory gives its admin kubeconfig, so an onboarding needs none */
+            has_kubeconfig: boolean;
+            /** @description The state of the cluster of this name in runtime-manager; empty when there is none */
+            state: string;
+            /** @description Why the entry cannot be onboarded; empty when it can */
+            error: string;
+        };
+        InventoryClusterList: {
+            items: components["schemas"]["InventoryCluster"][];
+        };
         InventoryStatus: {
             name: string;
             /** @description http, or the type of an inventory a private build added */
             type: string;
+            /**
+             * @description config: it is in the server config and cannot change here
+             * @enum {string}
+             */
+            managed_in: "config" | "api";
+            url: string;
+            interval_seconds: number;
+            has_token: boolean;
+            /** @description true: it is not used, because the server config has an inventory with the same name */
+            hidden: boolean;
+            /** @description How many clusters use it. An offboarded one does not count. */
+            clusters: number;
             /** @description Always empty for an inventory */
             revision: string;
             /** @description Why the last re-read failed; empty after a good one */
@@ -1545,6 +1652,16 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["AuditList"];
+            };
+        };
+        /** @description Inventory */
+        Inventory: {
+            headers: {
+                ETag: components["headers"]["ETag"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["InventoryStatus"];
             };
         };
         /** @description Inventories */
@@ -2710,6 +2827,132 @@ export interface operations {
         requestBody?: never;
         responses: {
             200: components["responses"]["InventoryList"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    createInventory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InventoryCreate"];
+            };
+        };
+        responses: {
+            201: components["responses"]["Inventory"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    testInventory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InventoryTest"];
+            };
+        };
+        responses: {
+            /** @description What the inventory holds */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InventoryTestResult"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getInventory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                i: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Inventory"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    deleteInventory: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The ETag of the object */
+                "If-Match": components["parameters"]["ifMatch"];
+            };
+            path: {
+                i: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateInventory: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The ETag of the object */
+                "If-Match": components["parameters"]["ifMatch"];
+            };
+            path: {
+                i: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InventoryUpdate"];
+            };
+        };
+        responses: {
+            200: components["responses"]["Inventory"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    listInventoryClusters: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                i: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The clusters of the inventory */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InventoryClusterList"];
+                };
+            };
             default: components["responses"]["Problem"];
         };
     };

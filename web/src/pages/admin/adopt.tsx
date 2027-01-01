@@ -6,7 +6,8 @@ import { api } from '@/api/client'
 import { useCursorList } from '@/api/cursor-list'
 import type { components } from '@/api/schema'
 import { useMe } from '@/api/session'
-import { ClusterFields, EMPTY_META, Field, metaRequest } from '@/components/cluster-fields'
+import { Field } from '@/components/cluster-fields'
+import { KeyValueRows, toMap, type KeyValue } from '@/components/key-value-rows'
 import { DataTable, type Column } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { FilterBox, matches } from '@/components/filter-box'
@@ -71,8 +72,6 @@ function PlanView({ plan, stale }: { plan: Plan; stale: boolean }) {
         </p>
       )}
       <dl className="grid gap-3 sm:grid-cols-2">
-        <Item label="Environment">{plan.env}</Item>
-        <Item label="Provider">{plan.provider || 'Not set'}</Item>
         <Item label="Labels">
           {labels.length === 0 ? (
             'No labels'
@@ -125,8 +124,12 @@ function AdoptForm({
   onClose: () => void
 }) {
   const client = useQueryClient()
-  const [meta, setMeta] = useState(EMPTY_META)
-  const body: AdoptRequest = { argocd_instance: instance, ...metaRequest(meta) }
+  const [rows, setRows] = useState<KeyValue[]>([])
+  const labels = toMap(rows)
+  const body: AdoptRequest = {
+    argocd_instance: instance,
+    ...(Object.keys(labels).length > 0 ? { labels } : {}),
+  }
   // isCurrent is true when the request holds the values the form has now.
   const isCurrent = (sent?: AdoptRequest) => JSON.stringify(sent) === JSON.stringify(body)
 
@@ -178,11 +181,10 @@ function AdoptForm({
   return (
     <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
       <p className="text-muted-foreground text-sm">
-        All fields are optional. They default to the labels on the ArgoCD record: Environment to the
-        label env, Provider to the label provider. Labels you add here win over the labels of the
-        record.
+        The cluster gets the labels of its ArgoCD record. Labels that you add here are optional, and
+        win over the ones of the record.
       </p>
-      <ClusterFields value={meta} onChange={setMeta} />
+      <KeyValueRows label="Labels" rows={rows} onChange={setRows} addLabel="Add label" />
       {plan && <PlanView plan={plan} stale={!current} />}
       {plan === null && (
         <p role="status" className="text-sm">

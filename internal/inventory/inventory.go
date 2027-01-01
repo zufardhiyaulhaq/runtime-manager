@@ -67,6 +67,8 @@ type Status struct {
 	// Hidden is an inventory of the API that does nothing, because the config has
 	// one with its name.
 	Hidden bool `json:"hidden"`
+	// Clusters is how many clusters use it. An offboarded one does not count.
+	Clusters int `json:"clusters"`
 	store.SyncStatus
 }
 
@@ -456,6 +458,10 @@ func (s *Service) Statuses(ctx context.Context) ([]Status, error) {
 	if err != nil {
 		return nil, err
 	}
+	use, err := s.Store.InventoryUse(ctx)
+	if err != nil {
+		return nil, err
+	}
 	byName := make(map[string]store.SyncStatus, len(results))
 	for _, r := range results {
 		byName[r.Name] = r
@@ -464,10 +470,10 @@ func (s *Service) Statuses(ctx context.Context) ([]Status, error) {
 	for n := range s.Inventories {
 		i := s.Infos[n]
 		out = append(out, Status{Type: s.Types[n], ManagedIn: "config", URL: shownURL(i.URL), IntervalSeconds: int(i.Interval / time.Second),
-			HasToken: i.HasToken, SyncStatus: result(byName, n)})
+			HasToken: i.HasToken, Clusters: use[n], SyncStatus: result(byName, n)})
 	}
 	for _, r := range rows {
-		out = append(out, s.StatusOf(r, byName))
+		out = append(out, s.StatusOf(r, byName, use))
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Name != out[j].Name {
@@ -479,14 +485,14 @@ func (s *Service) Statuses(ctx context.Context) ([]Status, error) {
 }
 
 // StatusOf is the row of an inventory of the API. results are the results of the
-// re-reads by name; nil means none.
-func (s *Service) StatusOf(r store.Inventory, results map[string]store.SyncStatus) Status {
+// re-reads by name, and use is how many clusters use each inventory; nil means none.
+func (s *Service) StatusOf(r store.Inventory, results map[string]store.SyncStatus, use map[string]int) Status {
 	hidden := s.InConfig(r.Name)
 	if hidden {
-		results = nil // they belong to the inventory of the config
+		results, use = nil, nil // they belong to the inventory of the config
 	}
 	return Status{Type: "http", ManagedIn: "api", URL: r.URL, IntervalSeconds: r.IntervalSeconds,
-		HasToken: r.TokenRef != "", Hidden: hidden, SyncStatus: result(results, r.Name)}
+		HasToken: r.TokenRef != "", Hidden: hidden, Clusters: use[r.Name], SyncStatus: result(results, r.Name)}
 }
 
 func result(byName map[string]store.SyncStatus, name string) store.SyncStatus {

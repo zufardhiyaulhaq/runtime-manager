@@ -44,8 +44,6 @@ const columns: Column<Cluster>[] = [
     header: 'State',
     cell: (c) => <StatusBadge value={c.state ?? ''} kind="cluster" />,
   },
-  { id: 'env', header: 'Env', cell: (c) => c.env },
-  { id: 'provider', header: 'Provider', cell: (c) => c.provider },
   {
     id: 'labels',
     header: 'Labels',
@@ -96,7 +94,7 @@ export default function Clusters() {
 
   const noArgo = !argocd.isLoading && !argocd.error && argocd.rows.length === 0
   const rows = list.rows.filter((c) =>
-    matches(filter, c.name, c.env, c.provider, c.inventory, c.state, ...labelPairs(c)),
+    matches(filter, c.name, c.inventory, c.state, ...labelPairs(c)),
   )
 
   const header = (
