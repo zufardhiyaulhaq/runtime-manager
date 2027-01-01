@@ -20,7 +20,7 @@ replicaCount: 2
 # DATABASE_URL (the PostgreSQL connection URL);
 # RUNTIME_MANAGER_DB_KEY (32 random bytes, standard base64; it encrypts the credentials kept in the database);
 # RM_ADMIN_TOKEN (the admin token, at least 32 characters; who has it can do everything);
-# and every env var the config names: approval.gates[*].secret_env and token_env, events.sinks[*].secret_env, inventories[*].token_env,
+# and every env var the config names: events.sinks[*].secret_env, inventories[*].token_env,
 # catalog_sources[*].token_env.
 existingSecret: ""
 

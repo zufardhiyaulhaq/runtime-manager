@@ -57,7 +57,6 @@ Managed Kubernetes services give you an add-on list: pick an addon, pick a versi
 **Safety and control**
 
 - 🔑 **One admin login:** one token for the UI and for scripts. No users and no roles to set up.
-- ✅ **[Approval](docs/concepts/approval.md):** hold an install, upgrade, uninstall or offboard until your change process approves it.
 - 🛑 **[Delete breaker](docs/concepts/clusters.md#argocd-instances):** stops cascade deletes when too many happen at once.
 - 🔍 **Orphans and drift:** finds Applications that no instance owns, and puts back any Application that was changed by hand.
 - 🧾 **Audit log:** every change and when it was made.
@@ -67,9 +66,9 @@ Managed Kubernetes services give you an add-on list: pick an addon, pick a versi
 
 - 🖥️ **[Web UI](docs/concepts/ui.md):** clusters, addons, operations and the catalog. [Log in](docs/setup/login.md) with one admin token.
 - 🔌 **[HTTP API](api/openapi.yaml):** every action, described in OpenAPI.
-- 📣 **[Events](docs/concepts/events.md):** signed webhooks for installs, health changes, onboarding and more.
+- 📣 **[Events](docs/concepts/events.md):** signed webhooks for installs, health changes, onboarding and more. Add one in the UI.
 - 📊 **Metrics:** Prometheus metrics on `/metrics`, with `/healthz` and `/readyz`.
-- 🧱 **[Adapters](docs/concepts/adapters.md):** plug in your own inventory, secret store or approval system, without a fork.
+- 🧱 **[Adapters](docs/concepts/adapters.md):** plug in your own inventory, secret store or event receiver, without a fork.
 
 ## How it works
 
@@ -152,7 +151,7 @@ The image of a release is `ghcr.io/zufardhiyaulhaq/runtime-manager`, for `linux/
 - [Install](docs/setup/install.md), [ArgoCD permissions](docs/setup/argocd.md), [Login](docs/setup/login.md)
 - [Configuration reference](docs/reference/configuration.md), [Your first addon](docs/tutorials/first-addon.md), [Upgrading](docs/upgrading.md)
 - [Addon catalog](docs/concepts/addon-catalog.md), [Clusters](docs/concepts/clusters.md), [Namespaces](docs/concepts/namespaces.md), [UI](docs/concepts/ui.md)
-- [Approval](docs/concepts/approval.md), [Events](docs/concepts/events.md), [Adapters](docs/concepts/adapters.md)
+- [Events](docs/concepts/events.md), [Adapters](docs/concepts/adapters.md)
 - [All docs](docs/README.md), [Develop the UI](docs/development.md), [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License

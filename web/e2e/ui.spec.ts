@@ -120,6 +120,19 @@ test('log in, adopt, release, install, uninstall and log out', async ({ page, ba
     await checkA11y(page, 'Admin addons')
   })
 
+  await test.step('the events page shows the webhooks, and its dialog opens', async () => {
+    await nav.getByRole('link', { name: 'Events' }).click()
+    await expect(page.getByRole('heading', { level: 1, name: 'Events' })).toBeVisible()
+    await checkA11y(page, 'Events')
+    await page.getByRole('button', { name: 'Add webhook' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Add webhook' })
+    await dialog.getByRole('button', { name: 'Make one' }).click()
+    await dialog.getByLabel('Only these').check()
+    await checkA11y(page, 'Add webhook')
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toBeHidden()
+  })
+
   await test.step('the adopt page opens from an ArgoCD instance', async () => {
     await nav.getByRole('link', { name: 'ArgoCD' }).click()
     await page

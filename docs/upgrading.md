@@ -42,6 +42,28 @@ After a migration, `helm rollback` alone is not enough, unless the entry of the 
 
 5. Check that the pods run the older image and are Ready.
 
+## Unreleased
+
+**Approval is gone (breaking).** Every change starts when you send it. **Event webhooks are in the UI:** add, test, edit and delete one in **Admin > Events**, with no restart. See [Events](concepts/events.md).
+
+Before you upgrade:
+
+1. Decide or cancel each change that waits for an approval. The upgrade ends the ones that are left as `FAILED`, with the message `approval is removed; send the change again`.
+2. Remove `approval` from the config, in the same change as the new version. The server does not start with it.
+3. Remove `operation.waiting_approval` and `operation.cancelled` from `events.sinks[].types`. An entry that matches no event type now stops the start.
+
+Wait until all pods are new, before you send a change.
+
+What else changed:
+
+- **API.** `POST /v1/operations/{id}:cancel` and `:approval-callback` are gone. So are the states `WAITING_APPROVAL` and `CANCELLED`, `waiting_approval` in the summary, and the fields `approval_ref`, `gate` and `gate_ref`. A write never answers that it waits: an install answers `200` or `201`, a new endpoint `200`, and a delete of a namespace `204`. New: `/v1/event-sinks`.
+- **Events.** The contract `events.yaml` is now 3.0.0. `operation.waiting_approval` and `operation.cancelled` are gone. The test event `adapter.check` can now also come from the UI, so your service must answer it with a `2xx`.
+- **Adapters.** `ApprovalGate`, `server.WithApprovalGate`, `conformance.ApprovalGate`, the contract `approval.yaml` and `adapter-check approval` are gone.
+
+**Migration.** One new table, `event_sinks`. The changes that wait or were cancelled become `FAILED`, and no event is sent for them. The migration also removes the table `login_states` and the columns `sessions.groups` and `addons.allow_freeform_values`, which 0.8.0 does not use.
+
+`helm rollback` to 0.8.0 works with no backup. 0.8.0 does not know the webhooks of the UI: it sends them nothing and deletes the events that wait for them. The webhooks are there again after the next upgrade.
+
 ## 0.8.0
 
 **One admin login, no roles (breaking).** The roles, the groups, the static tokens and SSO are gone. One admin token can do everything, and without it nothing is readable. See [Login](setup/login.md).
@@ -231,8 +253,8 @@ The text below calls a build by this number, for example "a build with migration
    - The URL has a port but no user, because the user comes from `PGUSER`, as in `postgres://db.example.com:5432/db@x`.
 
    The error does not show the URL any more, because it could show a part of the password. If a pod log of an older build shows `cannot parse` or `failed to connect` with a part of your password, change the password.
-4. **Check the `kinds` of your approval rules** against [the list](concepts/approval.md#the-kinds-of-change). An unknown kind now stops the start. Before, such a rule matched nothing, and the change ran with no approval.
-5. **Check your approval service.** The same `operation_id` can come more than once, and the answer must have the same `ref` each time. This was already possible before, but the docs did not say it. See [What your approval service must do](concepts/approval.md#what-your-approval-service-must-do). A private gate that uses `conformance.ApprovalGate` in its tests is now checked for it.
+4. **Check the `kinds` of your approval rules** against the list of kinds. An unknown kind now stops the start. Before, such a rule matched nothing, and the change ran with no approval.
+5. **Check your approval service.** The same `operation_id` can come more than once, and the answer must have the same `ref` each time. This was already possible before, but the docs did not say it. A private gate that uses `conformance.ApprovalGate` in its tests is now checked for it.
 6. **Check the `url` of each ArgoCD instance.** A redirect in front of ArgoCD is now an error, except a `307` or a `308` to the same host name that keeps the query. Before, a create or a delete arrived as a read after a `301` or a `302`, and runtime-manager could take the answer for a success. With another redirect, every instance on its clusters becomes `UNKNOWN` after the upgrade. This command must show `200`, or a `307` or a `308` to the same host name:
 
    ```console

@@ -39,7 +39,6 @@ The actor of every change is `admin`, from a browser and from a script. So the a
 ## What needs no login
 
 - `POST /auth/token-login`: the login itself.
-- `POST /v1/operations/{id}:approval-callback`: it has a signature. See [Approval](../concepts/approval.md).
 - `POST /v1/catalog-sources/{name}:sync`: a git webhook cannot log in. It only starts a read of a source that you have, and shows no data.
 - The pages and files of the UI. They hold no data.
 - `/healthz`, `/readyz` and `/metrics`, on their own port.

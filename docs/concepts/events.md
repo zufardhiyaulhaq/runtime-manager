@@ -1,6 +1,32 @@
 # Events
 
-runtime-manager can tell other systems what happens in it. Each change writes an event in the same database transaction as the change, so no event is lost and none is sent for a change that did not commit. The leader sends the events to the sinks in the config file.
+runtime-manager can tell other systems what happens in it. Each change writes an event in the same database transaction as the change, so no event is lost and none is sent for a change that did not commit. The leader sends the events to your webhooks.
+
+A webhook is an HTTP service that you build or run. A chat tool usually cannot read the events directly, so you need a small service in between.
+
+## Add a webhook in the UI
+
+Go to **Admin > Events** and press **Add webhook**.
+
+1. Give a name and the URL of your service.
+2. Type a secret of at least 16 characters, or press **Make one**. It signs each event. Copy it into your service now, because it is never shown again.
+3. Choose **Every event**, or only some of them.
+4. Press **Send a test event**. It sends one event of the type `adapter.check` and shows the status code of your service. It saves nothing.
+5. Press **Add**. It needs no restart.
+
+The webhook gets the events that come after you added it. For each webhook the page shows:
+
+- **Last sent:** the time of the newest event that your service took.
+- **Waiting:** the events that it still has to get.
+- **Status:** the last error when sends fail, and how many events were given up. These numbers look back at most 7 days.
+
+**Edit** keeps the secret when you leave the field empty, also with a new URL: the secret is never sent, only a signature made with it. An event that waits goes to the new URL. New types count only for new events.
+
+**Delete** also deletes the events that wait for this webhook.
+
+The API has the same calls under `/v1/event-sinks`. There, `types` can hold any [event type](#event-types) or the start of one.
+
+## Webhooks in the config file
 
 ```yaml
 events:
@@ -10,7 +36,9 @@ events:
     - {name: audit-bus, type: webhook, url: https://bus.example.com/in, secret_env: RM_BUS_SECRET}   # no types: every event
 ```
 
-A sink name is a DNS label and is used once; `builtin`, `inline` and `api` are reserved. `types` is a list of prefixes: `operation.` matches every operation event, and an empty list matches all of them. A `webhook` sink needs an `http` or `https` `url` and a `secret_env` that is set. A private build can add its own sink with `server.WithEventSink`; a config entry uses it by putting the sink's `Name()` in `type` (with no `url` or `secret_env`). An added sink that no entry names gets nothing.
+The UI shows these too, and they are read only there. When the config and the UI have the same name, the one of the config is used and the other gets nothing.
+
+A sink name is a DNS label and is used once; `builtin`, `inline` and `api` are reserved. `types` is a list of prefixes: `operation.` matches every operation event, and an empty list matches all of them. A prefix that matches no event type stops the start. A `webhook` sink needs an `http` or `https` `url` and a `secret_env` that is set. A private build can add its own sink with `server.WithEventSink`; a config entry uses it by putting the sink's `Name()` in `type` (with no `url` or `secret_env`). An added sink that no entry names gets nothing.
 
 ## Event types
 
@@ -26,7 +54,7 @@ A sink name is a DNS label and is used once; `builtin`, `inline` and `api` are r
 | `breaker.tripped`, `breaker.reset` | `argocd_instance`, the name | the delete breaker of an ArgoCD instance trips or is reset |
 | `orphan.found` | `orphan`, `<argocd>/<project>/<app>` | a new orphan Application is found |
 | `catalog.synced`, `catalog.sync_failed` | `catalog_source`, the name | a catalog sync changed rows, or its error changed |
-| `adapter.check` | `adapter_check`, `adapter-check` | only from [`runtime-manager adapter-check`](../reference/adapter-check.md#events); drop it |
+| `adapter.check` | `adapter_check`, the name of the webhook or `adapter-check` | only a test: from **Send a test event** or from [`runtime-manager adapter-check`](../reference/adapter-check.md#events). Drop it, and answer with a `2xx`. |
 
 Every `cluster.` event has `origin` in `data`: `onboarded` or `adopted`. Use it to tell the 2 kinds of cluster apart, for example in a sink that has `types: [cluster.]`.
 
@@ -37,7 +65,7 @@ Each event is one `POST <url>`. The full contract is the OpenAPI file [`api/adap
 ```json
 {"id": "0b6f5d1c-...", "type": "operation.failed", "time": "2026-12-11T08:00:00Z",
  "subject": {"kind": "operation", "key": "0b6f5d1c-..."},
- "data": {"id": "...", "kind": "install", "cluster": "c1", "instance": "web", "state": "FAILED", "message": "...", "target_generation": 3, "actor": "alice", "path": "/v1/operations/..."}}
+ "data": {"id": "...", "kind": "install", "cluster": "c1", "instance": "web", "state": "FAILED", "message": "...", "target_generation": 3, "actor": "admin", "path": "/v1/operations/..."}}
 ```
 
 `data` holds ids, names, states, a message, generations and the API `path` of the object. It never holds values, operation params, tokens or other secrets. The `message` of an operation event may include ArgoCD's error text, and it is cut to 1000 characters; the Operation keeps the full message. Read the object at `path` when you need more.
@@ -69,6 +97,8 @@ To drop an event, answer with a `2xx`. Any other answer makes runtime-manager se
 ## Retries
 
 Each sink gets each event on its own, so a sink that fails never holds back another one. Any `2xx` answer means the event was taken. A `3xx` is not followed. Anything else, or no answer in 10 seconds, is a failure: the event is sent again after 10 s, then 20 s, 40 s and so on, at most 1 hour apart. 24 hours after the event, a failure ends it as `DEAD`, and it is not sent again. A sink sends at most 4 events at the same time.
+
+When the secret of a webhook cannot be read from the database, its events wait and count as failed. The other webhooks go on.
 
 A sink added to the config gets only new events, not old ones. When a sink is removed from the config, its events that were not sent yet are deleted. Events are deleted 7 days after they happen, once no sink still waits for them.
 

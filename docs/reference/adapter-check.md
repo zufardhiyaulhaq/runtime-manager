@@ -1,6 +1,6 @@
 # adapter-check
 
-`runtime-manager adapter-check` tests a service that you built for runtime-manager, such as an inventory or an approval service. It calls the service in the same way as the server does, and tells you where the service breaks its [contract](../concepts/adapters.md#write-an-adapter-service). It needs no database, no config file and no running server.
+`runtime-manager adapter-check` tests a service that you built for runtime-manager, such as an inventory or an event receiver. It calls the service in the same way as the server does, and tells you where the service breaks its [contract](../concepts/adapters.md#write-an-adapter-service). It needs no database, no config file and no running server.
 
 Run it against a test instance of your service. Some kinds leave something behind, see [What each kind checks](#what-each-kind-checks).
 
@@ -14,7 +14,6 @@ go build -o runtime-manager ./cmd/runtime-manager
 
 ```console
 runtime-manager adapter-check inventory --url https://cmdb.example.com/rm --token-env RM_CMDB_TOKEN
-runtime-manager adapter-check approval  --url https://approvals.example.com/api --token-env RM_APPROVAL_TOKEN --create-ticket --wait 5m
 runtime-manager adapter-check events    --url https://hooks.example.com/rm --secret-env RM_HOOK_SECRET
 runtime-manager adapter-check catalog   --url https://catalog.example.com/api --token-env CATALOG_TOKEN
 ```
@@ -27,8 +26,6 @@ The kind comes first, then the flags:
 | `--token-env NAME` | all except `events` | The name of the environment variable that holds the bearer token. Leave it out when your service wants no token. |
 | `--kubeconfig-of NAME` | `inventory` | A cluster of your inventory. The check asks your service for its kubeconfig. Leave it out when your service has none. |
 | `--secret-env NAME` | `events`, required | The name of the environment variable that holds the secret of the sink. |
-| `--create-ticket` | `approval`, required | Allows the check to open one test ticket. |
-| `--wait DURATION` | `approval` | How long to wait for a decision on that ticket, for example `5m`. It must be more than 0. Without it, the decision is not checked. |
 
 `--token-env` and `--secret-env` take the name of a variable, not its value. So write `--token-env RM_CMDB_TOKEN` and not `--token-env $RM_CMDB_TOKEN`. The command does not start when the name is empty, or when the variable is not set or is empty.
 
@@ -46,7 +43,7 @@ PASS not-found
 
 A reason such as `/clusters/0/endpoint/server: required` names a place in the answer and the rule of the contract file that it breaks. It does not show the value. `*` stands for a key that the contract does not name.
 
-The output never holds a token, a secret, a kubeconfig or the body of an answer. It can show a name that your service sent, such as the name of a cluster or a `ref`. The name is in quotes, a long one is cut, and a token or a secret in it shows as `***`.
+The output never holds a token, a secret, a kubeconfig or the body of an answer. It can show a name that your service sent, such as the name of a cluster. The name is in quotes, a long one is cut, and a token or a secret in it shows as `***`.
 
 | Exit code | Meaning |
 |---|---|
@@ -68,7 +65,6 @@ These rules are the same for every kind:
 | Kind | Side effects |
 |---|---|
 | `inventory` | None. With `--kubeconfig-of`, it gets a real admin kubeconfig. It checks it in memory, drops it, and does not call the cluster. |
-| `approval` | It opens one ticket. A service that fails `same-ref` opens 2. The command does not close them. |
 | `events` | It sends exactly 4 test events. When the first one is not taken, it sends no other. |
 | `catalog` | None. |
 
@@ -83,28 +79,6 @@ These rules are the same for every kind:
 | `not-found` | `GET /clusters/adapter-check-missing` answers `404`. |
 | `no-kubeconfig` | `GET /clusters/adapter-check-missing/kubeconfig` answers `404`. A service that has no kubeconfigs answers `404` too. |
 | `kubeconfig` | Needs `--kubeconfig-of NAME`, and is a `SKIP` without it. `GET /clusters/NAME/kubeconfig` matches the contract, and runtime-manager can log in with the kubeconfig. It has [inline data only](../concepts/clusters.md#what-a-kubeconfig-may-hold), a login, and a `server` that starts with `https://`. |
-
-### approval
-
-The ticket has the kind `install`. The `operation_id` is a random UUID, as in a real change. To find the ticket in your service, look for the `cluster` and the `instance` `adapter-check`. The `actor` is `adapter-check` too, `approval_ref` starts with `adapter-check-`, and `summary` says that it is a test. `callback_url` is empty: the callback is not checked.
-
-Your service must take a request for the cluster `adapter-check`, which it does not know. When it refuses it, for example with `404` or `422`, `request` is a `FAIL`. Then let your test instance accept this cluster.
-
-| Check | Passes when |
-|---|---|
-| `request` | `POST <url>` matches the contract and gives a `ref`. |
-| `same-ref` | The same request again gives the same `ref`. |
-| `status` | `GET <url>/<ref>` matches the contract and gives a `state`. |
-| `decision` | With `--wait`: somebody approves or rejects the ticket in time, and the next call still gives this decision. |
-
-With `--wait 5m`, approve or reject the ticket in your service while the command waits. Both are a `PASS`. The command asks every 5 seconds and stops when there is a decision. This is the output for a service that gives a new `ref` each time, and whose states have other names:
-
-```
-PASS request
-FAIL same-ref: the same request got another ref: first "T-7", then "T-8"
-FAIL status: /state: enum
-SKIP decision: needs status
-```
 
 ### events
 

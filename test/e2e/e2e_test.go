@@ -65,14 +65,7 @@ const (
 	secretNS = "rm-e2e"
 	// badServer is an address nothing answers on.
 	badServer = "https://10.255.255.1:6443"
-	// gateName is the approval gate of the podinfo-gated addon.
-	gateName = "e2e-gate"
-	// pollInterval is approval.poll_interval in the server config.
-	pollInterval = 5 * time.Second
 )
-
-// gateSecret signs the approval callbacks of gateName.
-var gateSecret = []byte("e2e-gate-secret")
 
 // dbKey is RUNTIME_MANAGER_DB_KEY, so the test can read the credentials table.
 var dbKey = bytes.Repeat([]byte{7}, 32)
@@ -318,110 +311,6 @@ func (a *argo) app(name string) map[string]any {
 	return nil
 }
 
-// gateRequest is one request the fake approval service got.
-type gateRequest struct {
-	Ref  string
-	Body map[string]any
-}
-
-// gate is a fake approval service for the http gate. It gives each request
-// a new ref and answers "pending" for it until the test sets a decision.
-type gate struct {
-	mu       sync.Mutex
-	requests []gateRequest
-	states   map[string][2]string // ref -> state, message
-}
-
-func newGate() *gate { return &gate{states: map[string][2]string{}} }
-
-func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	switch {
-	case r.Method == http.MethodPost && r.URL.Path == "/gate":
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		ref := "e2e-" + strconv.Itoa(len(g.requests)+1)
-		g.requests = append(g.requests, gateRequest{Ref: ref, Body: body})
-		g.states[ref] = [2]string{"pending", ""}
-		_ = json.NewEncoder(w).Encode(map[string]string{"ref": ref})
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/gate/"):
-		st, ok := g.states[strings.TrimPrefix(r.URL.Path, "/gate/")]
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"state": st[0], "message": st[1]})
-	default:
-		http.NotFound(w, r)
-	}
-}
-
-// requestsFor lists the requests the gate got for an Operation.
-func (g *gate) requestsFor(opID string) []gateRequest {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	var out []gateRequest
-	for _, r := range g.requests {
-		if r.Body["operation_id"] == opID {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-// decide sets the answer the gate gives for ref on the next poll.
-func (g *gate) decide(ref, state, message string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.states[ref] = [2]string{state, message}
-}
-
-// callback sends a signed approval callback, with no bearer token, as an
-// approval service does. The signature is computed here from the README
-// rule, not with the server's own helper.
-func (c *client) callback(id string, secret []byte, body map[string]any) (int, string) {
-	c.t.Helper()
-	b, _ := json.Marshal(body)
-	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	m := hmac.New(sha256.New, secret)
-	m.Write([]byte(ts + "."))
-	m.Write(b)
-	req, _ := http.NewRequest("POST", c.url+"/v1/operations/"+id+":approval-callback", bytes.NewReader(b))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Approval-Timestamp", ts)
-	req.Header.Set("X-Approval-Signature", "sha256="+hex.EncodeToString(m.Sum(nil)))
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(raw)
-}
-
-// waitGateRef waits until a waiting Operation has the ref its gate gave.
-func (c *client) waitGateRef(id string) string {
-	c.t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	var op map[string]any
-	for time.Now().Before(deadline) {
-		_, op, _ = c.call("GET", "/v1/operations/"+id, nil)
-		if op["state"] != "WAITING_APPROVAL" {
-			c.t.Fatalf("operation %s left WAITING_APPROVAL before a decision: %v", id, op)
-		}
-		if ref, _ := op["gate_ref"].(string); ref != "" {
-			return ref
-		}
-		time.Sleep(time.Second)
-	}
-	c.t.Fatalf("operation %s has no gate_ref after 30s: %v", id, op)
-	return ""
-}
-
 // logApp prints what ArgoCD says about an Application and the objects it
 // manages, to show why an adopt did what it did.
 func (a *argo) logApp(name, project string) {
@@ -452,9 +341,11 @@ func (a *argo) logApp(name, project string) {
 // M4a names: the http inventory, the webhook sink and the git catalog source of
 // the e2e config.
 const (
-	invName   = "e2e-inv"
-	sinkName  = "e2e-hook"
-	gitSource = "e2e-git"
+	invName  = "e2e-inv"
+	sinkName = "e2e-hook"
+	// uiSinkName is the webhook that the test adds through the API.
+	uiSinkName = "e2e-ui-hook"
+	gitSource  = "e2e-git"
 	// gitAddon is the addon the git catalog holds. No other subtest uses it.
 	gitAddon = "podinfo-git"
 )
@@ -464,6 +355,8 @@ var (
 	invToken   = "e2e-inventory-token"
 	adminToken = "e2e-admin-token-0123456789abcdef0123456789" // of the server that the test starts
 	hookSecret = []byte("e2e-hook-secret")
+	// uiHookSecret signs the events of the webhook that the test adds through the API.
+	uiHookSecret = []byte("e2e-ui-hook-secret-0123456789")
 )
 
 // hookEvent is one event the webhook receiver took.
@@ -482,6 +375,7 @@ type hookEvent struct {
 // a timestamp near the clock, and headers that match the body. A call that
 // fails a check is refused and recorded in bad.
 type hook struct {
+	secret []byte
 	mu     sync.Mutex
 	events []hookEvent
 	bodies [][]byte
@@ -499,7 +393,7 @@ func (h *hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, why, http.StatusUnauthorized)
 	}
 	ts := r.Header.Get("X-Event-Timestamp")
-	mac := hmac.New(sha256.New, hookSecret)
+	mac := hmac.New(sha256.New, h.secret)
 	mac.Write([]byte(ts + "."))
 	mac.Write(body)
 	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
@@ -757,7 +651,7 @@ func kubeconfigLeaks(t *testing.T, dbURL string, secrets [][]byte) []string {
 
 // integrations are the URLs of the test servers the config points at.
 type integrations struct {
-	gate, inventory, hook, catalog string
+	inventory, hook, catalog string
 }
 
 func startServer(t *testing.T, env map[string]string, urls integrations) *client {
@@ -773,15 +667,13 @@ func startServer(t *testing.T, env map[string]string, urls integrations) *client
 	t.Setenv("DATABASE_URL", env["E2E_DATABASE_URL"])
 	t.Setenv("RUNTIME_MANAGER_DB_KEY", base64.StdEncoding.EncodeToString(dbKey))
 	t.Setenv("RM_ADMIN_TOKEN", adminToken)
-	t.Setenv("E2E_GATE_SECRET", string(gateSecret))
 	t.Setenv("E2E_INVENTORY_TOKEN", invToken)
 	t.Setenv("E2E_HOOK_SECRET", string(hookSecret))
 	// The API listens on a fixed port: external_url names it.
 	apiAddr := "127.0.0.1:" + env["E2E_API_PORT"]
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
 	// credential_refresh is short so TestE2ERenewCA sees the refresh quickly.
-	// The test calls the approval callback itself, so callback_base_url is
-	// empty. The inventory is read every 3s and events are sent every 1s, so
+	// The inventory is read every 3s and events are sent every 1s, so
 	// the M4a subtests wait seconds, not minutes. The catalog source syncs
 	// only at start and on :sync (interval 1h), so the test shows :sync works.
 	yaml := fmt.Sprintf(`external_url: http://%s
@@ -790,12 +682,6 @@ reconcile:
   operation_timeout: 5m
   credential_refresh: 3s
   orphan_scan_interval: 10s
-approval:
-  poll_interval: %s
-  gates:
-  - {name: %s, type: http, url: %q, secret_env: E2E_GATE_SECRET}
-  rules:
-  - {kinds: [install, update], addons: [podinfo-gated], gate: %s}
 credential_stores:
   k8s_secret:
     kubeconfig_path: %q
@@ -810,7 +696,7 @@ catalog_sources:
 - {name: %s, type: git, url: %q, branch: main, interval: 1h}
 namespaces:
   chart: {repo_url: %q}
-`, apiAddr, pollInterval, gateName, urls.gate, gateName, env["E2E_ARGOCD_KUBECONFIG"], secretNS,
+`, apiAddr, env["E2E_ARGOCD_KUBECONFIG"], secretNS,
 		sinkName, urls.hook, invName, urls.inventory, gitSource, urls.catalog,
 		env["E2E_CHARTS_URL"])
 	if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
@@ -1352,9 +1238,6 @@ func flowUninstallAndInstall(t *testing.T, f *m1Flows) {
 // the step before it left. A failed step skips the rest of the chain.
 func TestE2E(t *testing.T) {
 	env := loadEnv(t)
-	gw := newGate()
-	gateSrv := httptest.NewServer(gw)
-	t.Cleanup(gateSrv.Close)
 	// M4a: the http inventory, the webhook receiver and the git catalog. The receiver gets every event from the
 	// start; TestE2EWebhookEvents reads what it got.
 	inv := &inventory{clusters: map[string]map[string]any{}, kubeconfigs: map[string][]byte{}}
@@ -1363,9 +1246,9 @@ func TestE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	kc1Secrets := kubeconfigSecrets(t, kc1)
-	hk := &hook{}
+	hk, uiHook := &hook{secret: hookSecret}, &hook{secret: uiHookSecret}
 	var srvURLs []string
-	for _, h := range []http.Handler{inv, hk} {
+	for _, h := range []http.Handler{inv, hk, uiHook} {
 		s := httptest.NewServer(h)
 		t.Cleanup(s.Close)
 		srvURLs = append(srvURLs, s.URL)
@@ -1374,7 +1257,7 @@ func TestE2E(t *testing.T) {
 	// not found") and changes nothing; TestE2EGitCatalog fills it.
 	repo := &gitRepo{t: t, dir: t.TempDir()}
 	repo.run("init", "-q", "-b", "main")
-	c := startServer(t, env, integrations{gate: gateSrv.URL + "/gate", inventory: srvURLs[0], hook: srvURLs[1], catalog: "file://" + repo.dir})
+	c := startServer(t, env, integrations{inventory: srvURLs[0], hook: srvURLs[1], catalog: "file://" + repo.dir})
 	k1 := kubeClient(t, env["E2E_TARGET1_KUBECONFIG"])
 	k2 := kubeClient(t, env["E2E_TARGET2_KUBECONFIG"])
 	kArgo := kubeClient(t, env["E2E_ARGOCD_KUBECONFIG"])
@@ -1703,10 +1586,7 @@ func TestE2E(t *testing.T) {
 			}
 		}
 	})
-	// M3: approval, cancel, reject, adopt and orphans. The gated addon is
-	// podinfo-gated on target 1; installs and updates of it wait for gateName.
-	gatedPath := clusterPath(t1) + "/instances/podinfo-gated"
-	gatedApp := t1 + "-podinfo-gated"
+	// M3: adopt and orphans.
 	appSpec := func(name string) map[string]any {
 		a := ad.app(name)
 		if a == nil {
@@ -1723,116 +1603,19 @@ func TestE2E(t *testing.T) {
 		sp, _ := appSpec(name)["syncPolicy"].(map[string]any)
 		return sp["automated"] != nil
 	}
-	// waiting checks the answer of a gated write: 202 with a WAITING_APPROVAL
-	// Operation of kind, then waits for its gate ref. It returns both ids.
-	waiting := func(m map[string]any, kind string) (id, gateRef string) {
-		op, _ := m["operation"].(map[string]any)
-		if op["state"] != "WAITING_APPROVAL" || op["kind"] != kind || op["gate"] != gateName {
-			c.t.Fatalf("gated %s = %v, want a WAITING_APPROVAL %s Operation on %s", kind, m, kind, gateName)
-		}
-		id = opID(m)
-		return id, c.waitGateRef(id)
-	}
-	oneRequest := func(id, kind string) {
-		reqs := gw.requestsFor(id)
-		if len(reqs) != 1 {
-			c.t.Fatalf("the gate got %d requests for operation %s, want 1: %v", len(reqs), id, reqs)
-		}
-		if b := reqs[0].Body; b["kind"] != kind || b["cluster"] != t1 || b["instance"] != "podinfo-gated" {
-			c.t.Fatalf("gate request = %v", b)
-		}
-	}
-	gatedDeployment := func() (name string, replicas int32) {
-		l, err := k1.AppsV1().Deployments("podinfo-gated").List(bg, metav1.ListOptions{})
-		if err != nil || len(l.Items) != 1 {
-			return "", -1
-		}
-		d := l.Items[0]
-		if d.Spec.Replicas != nil {
-			replicas = *d.Spec.Replicas
-		}
-		return d.Name, replicas
-	}
-	ok = ok && t.Run("TestE2EGatedInstall", func(t *testing.T) {
+	// A webhook that is added while the server runs. TestE2EWebhookEvents reads what it
+	// got.
+	ok = ok && t.Run("TestE2EAddWebhook", func(t *testing.T) {
 		use(t)
-		c.must(201, "POST", "/v1/addons", map[string]any{"name": "podinfo-gated", "category": "demo", "target_namespace": "podinfo-gated"})
-		c.must(201, "POST", "/v1/addons/podinfo-gated/versions", map[string]any{"version": env["E2E_CHART_OLD"], "artifact": art(env["E2E_CHART_OLD"]), "status": "default", "values_schema": schema})
-		c.must(201, "POST", "/v1/addons/podinfo-gated/versions", map[string]any{"version": env["E2E_CHART_NEW"], "artifact": art(env["E2E_CHART_NEW"]), "values_schema": schema})
-
-		m, _ := c.must(202, "PUT", gatedPath, map[string]any{"addon": "podinfo-gated", "version": env["E2E_CHART_OLD"]})
-		id, gref := waiting(m, "install")
-		// An unapproved change never reaches ArgoCD, also after the poller
-		// asked the gate a few times.
-		until := time.Now().Add(20 * time.Second)
-		for time.Now().Before(until) {
-			if ad.app(gatedApp) != nil {
-				t.Fatalf("Application %s exists while the install waits for approval", gatedApp)
-			}
-			time.Sleep(2 * time.Second)
+		body := map[string]any{"url": srvURLs[2], "secret": string(uiHookSecret)}
+		if m, _ := c.must(200, "POST", "/v1/event-sinks:test", body); m["status"] != float64(http.StatusNoContent) {
+			t.Fatalf("test event = %v", m)
 		}
-		if op, _ := c.must(200, "GET", "/v1/operations/"+id, nil); op["state"] != "WAITING_APPROVAL" {
-			t.Fatalf("operation after 20s = %v", op)
+		if !uiHook.has("adapter.check", "new") {
+			t.Fatal("the receiver did not get the test event")
 		}
-		oneRequest(id, "install")
-		// A callback signed with another secret is refused and decides nothing.
-		if code, body := c.callback(id, []byte("not-the-secret"), map[string]any{"ref": gref, "state": "approved"}); code != http.StatusUnauthorized {
-			t.Fatalf("callback with a bad signature = %d %s, want 401", code, body)
-		}
-		if op, _ := c.must(200, "GET", "/v1/operations/"+id, nil); op["state"] != "WAITING_APPROVAL" {
-			t.Fatalf("operation after a bad callback = %v", op)
-		}
-		if code, body := c.callback(id, gateSecret, map[string]any{"ref": gref, "state": "approved", "message": "ok by e2e"}); code != http.StatusNoContent {
-			t.Fatalf("signed callback = %d %s, want 204", code, body)
-		}
-		c.succeeds(id, 6*time.Minute, "gated install")
-		waitFor(t, 3*time.Minute, "the podinfo-gated Deployment on "+t1, func() bool { n, _ := gatedDeployment(); return n != "" })
-		if rev := appRevision(gatedApp); rev != env["E2E_CHART_OLD"] {
-			t.Fatalf("%s targetRevision = %s, want %s", gatedApp, rev, env["E2E_CHART_OLD"])
-		}
-	})
-	ok = ok && t.Run("TestE2EGatedCancel", func(t *testing.T) {
-		use(t)
-		before, h := c.must(200, "GET", gatedPath, nil)
-		m, _ := c.must(202, "PUT", gatedPath, map[string]any{"addon": "podinfo-gated", "version": env["E2E_CHART_NEW"]}, "If-Match", h.Get("ETag"))
-		id, _ := waiting(m, "update")
-		oneRequest(id, "update")
-		op, _ := c.must(200, "POST", "/v1/operations/"+id+":cancel", nil)
-		if op["state"] != "CANCELLED" {
-			t.Fatalf("cancel = %v", op)
-		}
-		// 2 polls later nothing has moved.
-		time.Sleep(2 * pollInterval)
-		if op, _ := c.must(200, "GET", "/v1/operations/"+id, nil); op["state"] != "CANCELLED" {
-			t.Fatalf("operation after cancel = %v", op)
-		}
-		after, h2 := c.must(200, "GET", gatedPath, nil)
-		if after["version"] != env["E2E_CHART_OLD"] || after["generation"] != before["generation"] || h2.Get("ETag") != h.Get("ETag") {
-			t.Fatalf("instance after cancel = %v (ETag %s), before %v (ETag %s)", after, h2.Get("ETag"), before, h.Get("ETag"))
-		}
-		if rev := appRevision(gatedApp); rev != env["E2E_CHART_OLD"] {
-			t.Fatalf("%s targetRevision after cancel = %s, want %s", gatedApp, rev, env["E2E_CHART_OLD"])
-		}
-	})
-	ok = ok && t.Run("TestE2EGatedReject", func(t *testing.T) {
-		use(t)
-		before, h := c.must(200, "GET", gatedPath, nil)
-		_, replicasBefore := gatedDeployment()
-		m, _ := c.must(202, "PUT", gatedPath, map[string]any{"addon": "podinfo-gated", "version": env["E2E_CHART_OLD"], "values": map[string]any{"replicaCount": 3}}, "If-Match", h.Get("ETag"))
-		id, gref := waiting(m, "update")
-		oneRequest(id, "update")
-		gw.decide(gref, "rejected", "outside the change window")
-		op := c.waitOp(id, 2*time.Minute)
-		if op["state"] != "FAILED" || !strings.HasPrefix(fmt.Sprint(op["message"]), "rejected by "+gateName) {
-			t.Fatalf("rejected operation = %v, want FAILED \"rejected by %s: ...\"", op, gateName)
-		}
-		t.Logf("rejected operation message: %v", op["message"])
-		after, h2 := c.must(200, "GET", gatedPath, nil)
-		if fmt.Sprint(after["values"]) != fmt.Sprint(before["values"]) || after["generation"] != before["generation"] || h2.Get("ETag") != h.Get("ETag") {
-			t.Fatalf("instance after reject = %v (ETag %s), before %v (ETag %s)", after, h2.Get("ETag"), before, h.Get("ETag"))
-		}
-		if _, n := gatedDeployment(); n != replicasBefore {
-			t.Fatalf("podinfo-gated has %d replicas after the reject, want %d", n, replicasBefore)
-		}
+		body["name"], body["types"] = uiSinkName, []string{"operation."}
+		c.must(201, "POST", "/v1/event-sinks", body)
 	})
 	ok = ok && t.Run("TestE2EAdopt", func(t *testing.T) {
 		use(t)
@@ -2796,9 +2579,27 @@ func TestE2E(t *testing.T) {
 		if len(miss) > 0 {
 			t.Fatalf("events not received after 1m: %v", miss)
 		}
+		// The webhook that was added later has only the types it asked for.
+		for _, typ := range []string{"operation.running", "operation.succeeded"} {
+			waitFor(t, time.Minute, typ+" on the webhook of the API", func() bool { return uiHook.has(typ, gitInstallOp) })
+		}
+		uiHook.mu.Lock()
+		if len(uiHook.bad) > 0 {
+			t.Errorf("calls to the webhook of the API that failed the checks: %v", uiHook.bad)
+		}
+		for _, e := range uiHook.events {
+			if !strings.HasPrefix(e.Type, "operation.") && e.Type != "adapter.check" {
+				t.Errorf("the webhook of the API got %s", e.Type)
+			}
+		}
+		bodies = append(bodies, uiHook.bodies...)
+		uiHook.mu.Unlock()
+		if st, _ := c.must(200, "GET", "/v1/event-sinks/"+uiSinkName, nil); st["last_delivered"] == nil || st["last_error"] != "" {
+			t.Errorf("status of the webhook = %v", st)
+		}
 		// No body holds a secret.
 		for _, b := range bodies {
-			for _, s := range append(kc1Secrets, hookSecret, []byte(invToken), []byte(env["E2E_ARGOCD_TOKEN"])) {
+			for _, s := range append(kc1Secrets, hookSecret, uiHookSecret, []byte(invToken), []byte(env["E2E_ARGOCD_TOKEN"])) {
 				if bytes.Contains(b, s) {
 					t.Fatalf("an event body holds a secret: %s", b)
 				}

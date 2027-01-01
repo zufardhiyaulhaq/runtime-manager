@@ -25,7 +25,7 @@ Both listeners close a connection that is too slow: 10 seconds for the headers o
 |---|---|---|---|
 | `reconcile` | object | | The reconciler. The leader runs it. |
 | `reconcile.interval` | duration | `60s` | How often the reconciler checks every instance. Must be more than 0. |
-| `reconcile.operation_timeout` | duration | `15m` | How long the reconciler works on an Operation before it fails. Only the time between 2 checks of the Operation counts, at most 2 x `reconcile.interval` for each check. So an outage of ArgoCD, a missing token, a wait for an approval or a time without a leader adds at most 2 intervals, whatever its length. The time of an offboard starts again each time ArgoCD accepts the delete of one more Application. Set it to more than 2 intervals. |
+| `reconcile.operation_timeout` | duration | `15m` | How long the reconciler works on an Operation before it fails. Only the time between 2 checks of the Operation counts, at most 2 x `reconcile.interval` for each check. So an outage of ArgoCD, a missing token or a time without a leader adds at most 2 intervals, whatever its length. The time of an offboard starts again each time ArgoCD accepts the delete of one more Application. Set it to more than 2 intervals. |
 | `reconcile.max_backoff` | duration | `5m` | The longest wait between tries of a failed step. |
 | `reconcile.credential_refresh` | duration | `1h` | How often it checks if the refs of a cluster login changed, and if ArgoCD has a record of someone else with the cluster's name. After a move that was cut, it looks for records in every pass until the server of that move is free. |
 | `reconcile.max_cascade_deletes_per_minute` | integer | `10` | The [delete breaker](../concepts/clusters.md#argocd-instances): the max number of Applications of one ArgoCD instance that it may delete with cascade in one minute. One more trips the breaker. An offboard of one cluster does not trip it alone: it uses one less than this number each minute, but at least 1, and waits. Use 2 or more: with 1, an offboard leaves no place for the uninstall of another user, and that one trips the breaker. |
@@ -43,31 +43,9 @@ The `db` store is always on. Its key is `db_key_env`.
 | `credential_stores.k8s_secret.kubeconfig_path` | string | empty | A kubeconfig for the cluster that holds the Secrets. Empty means the cluster the service runs in. The chart then gives the pod read access to Secrets. |
 | `credential_stores.k8s_secret.namespaces` | list of strings | none | The namespaces a ref may use. Required, at least one. A ref in any other namespace is refused. Never list the release namespace: the pod would then read the Secret with the database key and the tokens. |
 
-## Approval
-
-See [Approval](../concepts/approval.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `approval` | object | | Approval gates and rules. |
-| `approval.poll_interval` | duration | `2m` | How often a waiting change asks its gate for a decision. |
-| `approval.callback_base_url` | string | empty | Builds the `callback_url` sent to a gate. Empty means no `callback_url` is sent. |
-| `approval.gates` | list | none | The outside approval systems. |
-| `approval.gates[].name` | string | none | Name of the gate. `none` is reserved. |
-| `approval.gates[].type` | string | none | `http` is the only built-in type. |
-| `approval.gates[].url` | string | none | URL of the gate. |
-| `approval.gates[].secret_env` | string | none | Env var with the secret that signs the callback. Required. |
-| `approval.gates[].token_env` | string | empty | Env var with a bearer token for the gate. |
-| `approval.rules` | list | none | Which changes go to which gate. The first match wins. |
-| `approval.rules[].kinds` | list of strings | all | Kinds of change to match: `install`, `update`, `uninstall`, `adopt`, `offboard`, `update-endpoint`, `namespace-delete`. Any other value stops the start. |
-| `approval.rules[].cluster_selector` | map | all | Cluster labels to match. Not checked at start: see [the note](../concepts/approval.md#the-kinds-of-change). |
-| `approval.rules[].addons` | list of strings | all | Addons to match. |
-| `approval.rules[].categories` | list of strings | all | Addon categories to match. |
-| `approval.rules[].gate` | string | none | The gate to use. `none` means not gated. |
-
 ## Events
 
-See [Events](../concepts/events.md).
+See [Events](../concepts/events.md). You can also [add a webhook in the UI](../concepts/events.md#add-a-webhook-in-the-ui). When both have the same name, the one of the config is used.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -78,7 +56,7 @@ See [Events](../concepts/events.md).
 | `events.sinks[].type` | string | none | `webhook` is built in. |
 | `events.sinks[].url` | string | none | `http` or `https` URL. Only for `webhook`. |
 | `events.sinks[].secret_env` | string | none | Env var with the secret that signs each request. Only for `webhook`. |
-| `events.sinks[].types` | list of strings | all | Prefixes of the event types the sink wants. |
+| `events.sinks[].types` | list of strings | all | Prefixes of the event types the sink wants. One that matches no [event type](../concepts/events.md#event-types) stops the start. |
 
 ## Inventories
 

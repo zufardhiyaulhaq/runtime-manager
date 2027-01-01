@@ -51,7 +51,7 @@ Open the cluster and pick the **Namespaces** tab. It has these actions.
 
 - **Create namespace**: type the name (a DNS label) and add label and annotation rows. Press **Create**.
 - **Edit** on a row: change the labels and annotations, and press **Save**. Save replaces all of them. When somebody else changed the namespace after you opened the dialog, the dialog says so. Press **Reload** to see the new values, then make your change again.
-- **Stop managing** on a row: confirm, and runtime-manager stops managing the namespace. The namespace and its workloads stay on the cluster. When an approval rule holds the change, the dialog links to the Operation that waits.
+- **Stop managing** on a row: confirm, and runtime-manager stops managing the namespace. The namespace and its workloads stay on the cluster.
 - **Manage again** on a row that is not managed: check the labels and annotations, and press **Manage again**.
 
 Rows that are not managed are grey and come after the managed rows. No action removes a row.
@@ -77,4 +77,4 @@ All the namespaces of a cluster go into one ArgoCD Application, `<cluster>-names
 
 - runtime-manager never deletes a namespace on a cluster. Each Namespace carries `Prune=false,Delete=false`, and the Application never prunes. A `DELETE` only stops the management: the namespace stays, with its labels and its workloads.
 - Uninstalling an addon or offboarding a cluster never deletes namespaces.
-- A `DELETE` takes effect at once (`204`). An [approval rule](approval.md) with the kind `namespace-delete` can hold it. The answer is then `202` with an Operation that waits.
+- A `DELETE` takes effect at once (`204`).

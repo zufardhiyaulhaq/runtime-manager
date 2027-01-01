@@ -1,6 +1,6 @@
 # Adapters
 
-Every outside system that runtime-manager talks to is behind a public Go interface in [`pkg/adapter`](../../pkg/adapter/adapter.go). To connect your own platform (your cloud, your CMDB, your secret store, your change process), write a small Go program that implements the interface and passes it to `server.Run`. You do not need to fork. For 4 of the interfaces you can also build an [HTTP service](#write-an-adapter-service) in any language, with no Go code.
+Every outside system that runtime-manager talks to is behind a public Go interface in [`pkg/adapter`](../../pkg/adapter/adapter.go). To connect your own platform (your cloud, your CMDB, your secret store), write a small Go program that implements the interface and passes it to `server.Run`. You do not need to fork. For 3 of the interfaces you can also build an [HTTP service](#write-an-adapter-service) in any language, with no Go code.
 
 ```go
 server.Run(ctx, configPath,
@@ -15,20 +15,18 @@ server.Run(ctx, configPath,
 | `ClusterAuthStrategy` | Builds how ArgoCD logs in to a cluster | `serviceaccount-token`, `provided-token`, `client-cert`, `exec` |
 | `CredentialStore` | Reads a secret from a ref | `db` (encrypted in Postgres), `k8s-secret` |
 | `CatalogSource` | Fills the addon catalog | [`git`](git-catalog.md), [`http`](http-catalog.md) |
-| `ApprovalGate` | Holds a change until it is approved | `none`, [`http`](approval.md) |
 | `EventSink` | Sends events out | [`webhook`](events.md) |
 | `Driver` | Turns an instance into a deployment | ArgoCD + Helm |
 
 ## Write an adapter service
 
-4 adapters have a built-in HTTP client. You build the service and set its `url` in the config. An inventory and a catalog can also be added in the UI. One OpenAPI 3.1 file for each kind is the contract: it has every call, every field, the rules and examples. You can make a server stub from it.
+3 adapters have a built-in HTTP client. You build the service, and add its URL in the UI or in the config. One OpenAPI 3.1 file for each kind is the contract: it has every call, every field, the rules and examples. You can make a server stub from it.
 
 | Kind | Contract | Config | How it works |
 |---|---|---|---|
-| `inventory` | [`inventory.yaml`](../../api/adapters/inventory.yaml) | `inventories[]` with `type: http` | [Inventories](inventories.md) |
-| `approval` | [`approval.yaml`](../../api/adapters/approval.yaml) | `approval.gates[]` with `type: http` | [Approval](approval.md) |
-| `events` | [`events.yaml`](../../api/adapters/events.yaml) | `events.sinks[]` with `type: webhook` | [Events](events.md) |
-| `catalog` | [`catalog.yaml`](../../api/adapters/catalog.yaml) | `catalog_sources[]` with `type: http` | [HTTP catalog](http-catalog.md) |
+| `inventory` | [`inventory.yaml`](../../api/adapters/inventory.yaml) | `inventories[]` with `type: http`, or the UI | [Inventories](inventories.md) |
+| `events` | [`events.yaml`](../../api/adapters/events.yaml) | `events.sinks[]` with `type: webhook`, or the UI | [Events](events.md) |
+| `catalog` | [`catalog.yaml`](../../api/adapters/catalog.yaml) | `catalog_sources[]` with `type: http`, or the UI | [HTTP catalog](http-catalog.md) |
 
 Each file stands alone, so you can copy one into the repository of your service. A later minor version of a file can add fields. Ignore a field that you do not know.
 

@@ -114,7 +114,7 @@ While a server is reserved, no other cluster can use it. An onboarding there ans
 
 In both cases, one of these calls deletes the record that is not used and frees its server:
 
-- `PATCH argocd-endpoint` with an empty `argocd_endpoint`. The cluster stays at its old address. With an approval rule, this works only after the approval.
+- `PATCH argocd-endpoint` with an empty `argocd_endpoint`. The cluster stays at its old address.
 - Rotate the token, or send the login again with `PUT argocd-auth` when the login has no rotation. The cluster stays at its old address.
 - The same `PATCH argocd-endpoint` as before, when the cluster must move. The cluster then uses the new address, and its old server is free.
 
@@ -243,7 +243,7 @@ The list shows a server without its user, password, query and fragment. Correct 
 
 ### Adopt one record
 
-`POST /v1/clusters/<c>:adopt` has no approval gate. `<c>` is the name of the record. The cluster gets the same name, and its server comes from the record.
+In `POST /v1/clusters/<c>:adopt`, `<c>` is the name of the record. The cluster gets the same name, and its server comes from the record.
 
 ```console
 curl -X POST "$RM/v1/clusters/prod-eu-1:adopt" -H "Authorization: Bearer $TOKEN" \
@@ -348,9 +348,9 @@ A release:
 
 What stays: the ArgoCD cluster record, its login, the namespaces, and, in `orphan` mode, everything that runs on the cluster. The release does not read the record, so it also works when the owner deleted or changed the record. The last message of the Operation says that the record and its login were left as they were. Then the cluster is `OFFBOARDED`, the record is in the list of unmanaged clusters again, and the name can be adopted again. It can be onboarded only after the owner deletes the record in ArgoCD, because onboarding never takes over a record.
 
-An approval rule for `offboard` also holds the release of a `READY` cluster. The audit rows are `release-requested` (a gate holds it), `release-start` and `release`. An onboarded cluster has `offboard-start` and `offboard`.
+The audit rows are `release-start` and `release`. An onboarded cluster has `offboard-start` and `offboard`.
 
-A release also works while the cluster is `ONBOARDING`. Use it for an adopt that cannot finish. It needs no approval. The event `cluster.released` then comes with no `cluster.adopted` before it.
+A release also works while the cluster is `ONBOARDING`. Use it for an adopt that cannot finish. The event `cluster.released` then comes with no `cluster.adopted` before it.
 
 ## Offboard
 
@@ -378,7 +378,7 @@ An Application can still stay when it has another finalizer, for example from a 
 
 ### Remove an onboarding that is not finished
 
-`DELETE /v1/clusters/<c>` also works while an onboarded cluster is `ONBOARDING`. It needs no approval. While the onboard call runs, it answers `409`.
+`DELETE /v1/clusters/<c>` also works while an onboarded cluster is `ONBOARDING`. While the onboard call runs, it answers `409`.
 
 | What runtime-manager knows about the cluster record | What happens |
 |---|---|
