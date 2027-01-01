@@ -1,6 +1,6 @@
 # One admin login, no roles
 
-Status: draft 2027-01-01. Target release: 0.8.0 (breaking). The owner does not want compatibility code: nobody else uses this yet.
+Status: approved 2027-01-01. Target release: 0.8.0 (breaking). The owner does not want compatibility code: nobody else uses this yet.
 
 ## 1. Problem
 
@@ -43,8 +43,10 @@ This has 3 problems:
 
 ### Config
 
-- The `auth` block is removed. The server does not start when the config still has it, as for every unknown key.
-- New key `admin_token_env`, default `RM_ADMIN_TOKEN`, next to `database_url_env` and `db_key_env`. The server does not start when that env var is empty.
+- The `auth` block is removed. The server does not start when the config still has it, and the error says what to do: remove `auth`, and put the admin token in `RM_ADMIN_TOKEN`. To ignore the block would be wrong: someone could believe that their SSO or their read-only users still work.
+- New key `admin_token_env`, default `RM_ADMIN_TOKEN`, next to `database_url_env` and `db_key_env`.
+- The server does not start when that env var is empty or has fewer than 32 characters. There is no limit on wrong tries, so a short token is easy to guess. The error names the env var and the minimum, and never shows the token.
+- The chart does not make a token. A chart that ArgoCD renders would make a new one at every sync.
 - `external_url` stays, and stays optional. It makes the cookie `Secure` and fixes the allowed `Origin`.
 
 So the env Secret of the install guide is enough, and the chart needs no value for the login.
@@ -57,6 +59,7 @@ What stays, with the same rules as today:
 - `Authorization: Bearer <token>` for scripts.
 - The CSRF header and the `Origin` check for a change that is made with the cookie.
 - The token is compared in constant time. The database has only the hash of a session id.
+- The 2 times of a session are fixed. There is no setting for them.
 - A session is tied to the token. When the token changes, all sessions end.
 
 The last rule becomes the rule for **every** session. So a session that SSO started on 0.7.0 does not work on 0.8.0.
@@ -66,6 +69,8 @@ What is removed: `GET /auth/login`, `GET /auth/callback`, JWTs of a provider, an
 ### API
 
 - A request is logged in or not. Each route needs the login, except the 3 that check the request in another way or change nothing: `POST /auth/token-login`, the approval callback and the sync call of a catalog source.
+- The sync call of a catalog source stays open, because a git webhook cannot log in. It changes no setting and shows no data.
+- With no login, nothing is readable. The pages show cluster addresses, addon values and the audit log.
 - `403` is left only for the CSRF and `Origin` checks.
 - `GET /v1/me` has only `csrf_token`. `subject`, `groups` and `roles` are removed.
 
@@ -102,17 +107,17 @@ The `auth` example, the check for `external_url` with SSO and its tests are remo
 
 ## 5. Upgrade
 
-1. Check that the env Secret has `RM_ADMIN_TOKEN`, or set `admin_token_env` to the name you use.
+1. Check that the env Secret has `RM_ADMIN_TOKEN` with at least 32 characters. For another name, set `admin_token_env`.
 2. Remove `auth` from the config.
 3. Remove `allow_freeform_values` from catalog files and from a catalog service.
 4. Scripts with another token or a JWT: give them the admin token.
 5. Upgrade. Browsers that used SSO log in again with the token.
 
-The token is the only lock now. It must be long and random, for example from `openssl rand -hex 32`, because there is no limit on wrong tries.
+The token is the only lock now, so make it random, for example with `openssl rand -hex 32`.
 
 ## 6. Tests
 
-- Config: the default env var, another env var, an empty one, and a config with `auth`.
+- Config: the default env var, another env var, an empty one, one with 31 and one with 32 characters, and a config with `auth`. No error shows the token.
 - Every route except the 3 open ones answers `401` with no login and with a wrong token. The test walks the route list, so a new route is in it by itself.
 - A session of an old token, and a session with no tie to the token (as SSO made it), answer `401`.
 - A change with the cookie and no CSRF header answers `403`.
