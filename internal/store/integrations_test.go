@@ -476,13 +476,13 @@ func TestDeliveryLifecycle(t *testing.T) {
 	if due, _ := s.DueDeliveries(ctx, later, 1); len(due) != 2 || due[0].Sink == due[1].Sink {
 		t.Errorf("limited due = %+v, want one row for each of s1 and s2", due)
 	}
-	if err := s.DropDeliveriesExcept(ctx, []string{"s1"}); err != nil {
+	if err := s.DropUnknownDeliveries(ctx, []string{"s1"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := dueSinks(later); got != "s1,s1" {
 		t.Errorf("due after drop = %q", got)
 	}
-	if err := s.DropDeliveriesExcept(ctx, nil); err != nil {
+	if err := s.DropUnknownDeliveries(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := dueSinks(later); got != "" {

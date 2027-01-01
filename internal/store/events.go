@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Event is one row of the outbox. SQL triggers write most events in the same
@@ -76,14 +79,17 @@ const fanOutBatch = 500
 
 // FanOut gives every event that was not fanned out yet one delivery row per
 // sink that wants it, and marks the event fanned out, in one transaction per
-// batch. It uses the fanned_out flag, not a seq cursor, so an event whose
+// batch. The sinks are the ones of config and the webhooks of the table
+// event_sinks; config wins when both have a name. Each transaction reads the table
+// and holds its rows, so a webhook that is deleted gets no row after that, and
+// when the table cannot be read no event is marked. It uses the fanned_out flag, not a seq cursor, so an event whose
 // transaction commits late is still picked up by a later call. A sink that
 // is added later gets only events fanned out after that. It returns how many
 // events it fanned out.
-func (s *Store) FanOut(ctx context.Context, sinks []SinkFilter) (int, error) {
+func (s *Store) FanOut(ctx context.Context, config []SinkFilter) (int, error) {
 	total := 0
 	for {
-		n, err := s.fanOutOnce(ctx, sinks)
+		n, err := s.fanOutOnce(ctx, config)
 		total += n
 		if err != nil || n < fanOutBatch {
 			return total, err
@@ -91,8 +97,12 @@ func (s *Store) FanOut(ctx context.Context, sinks []SinkFilter) (int, error) {
 	}
 }
 
-func (s *Store) fanOutOnce(ctx context.Context, sinks []SinkFilter) (n int, err error) {
+func (s *Store) fanOutOnce(ctx context.Context, config []SinkFilter) (n int, err error) {
 	err = s.InTx(ctx, func(tx *Tx) error {
+		sinks, err := tx.sinkFilters(config)
+		if err != nil {
+			return err
+		}
 		rows, err := tx.tx.Query(tx.ctx, `SELECT id::text, type FROM events WHERE NOT fanned_out
 			ORDER BY seq LIMIT $1 FOR UPDATE SKIP LOCKED`, fanOutBatch)
 		if err != nil {
@@ -133,6 +143,25 @@ func (s *Store) fanOutOnce(ctx context.Context, sinks []SinkFilter) (n int, err 
 		return 0, err
 	}
 	return n, nil
+}
+
+// sinkFilters adds the webhooks of the table event_sinks to config and holds their
+// rows until the transaction ends.
+func (t *Tx) sinkFilters(config []SinkFilter) ([]SinkFilter, error) {
+	out := slices.Clone(config)
+	rows, err := t.tx.Query(t.ctx, `SELECT name, types FROM event_sinks ORDER BY name FOR SHARE`)
+	if err != nil {
+		return nil, err
+	}
+	var f SinkFilter
+	_, err = pgx.ForEachRow(rows, []any{&f.Name, &f.Types}, func() error {
+		if !slices.ContainsFunc(config, func(c SinkFilter) bool { return c.Name == f.Name }) {
+			out = append(out, f)
+		}
+		f.Types = nil // the next row must not write into this list
+		return nil
+	})
+	return out, err
 }
 
 // DueDeliveries lists PENDING deliveries whose next_at is not after now,
@@ -181,13 +210,11 @@ func (s *Store) MarkFailed(ctx context.Context, eventID, sink, msg string, next 
 	return err
 }
 
-// DropDeliveriesExcept deletes every delivery of a sink that is not in
-// sinks: the sink was removed from the config. nil drops them all.
-func (s *Store) DropDeliveriesExcept(ctx context.Context, sinks []string) error {
-	if sinks == nil {
-		sinks = []string{}
-	}
-	_, err := s.pool.Exec(ctx, `DELETE FROM event_deliveries WHERE sink <> ALL($1::text[])`, sinks)
+// DropUnknownDeliveries deletes every delivery of a sink that is neither in config nor
+// in the table event_sinks: it was removed from the config.
+func (s *Store) DropUnknownDeliveries(ctx context.Context, config []string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM event_deliveries d WHERE sink <> ALL($1::text[])
+		AND NOT EXISTS (SELECT 1 FROM event_sinks s WHERE s.name = d.sink)`, noNil(config))
 	return err
 }
 
