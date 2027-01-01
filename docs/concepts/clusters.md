@@ -11,17 +11,22 @@ runtime-manager registers a Kubernetes cluster in ArgoCD, keeps that registratio
   "name": "prod-eu-1",
   "argocd_instance": "main",
   "inventory": "cmdb",
-  "auth": {"strategy": "serviceaccount-token"},
-  "access": {"kubeconfig_ref": "k8s-secret://runtime-manager-kubeconfigs/prod-eu-1-kubeconfig/kubeconfig"}
+  "auth": {"strategy": "serviceaccount-token"}
 }
 ```
 
-- **From an [inventory](inventories.md):** the inventory gives the env, provider, labels and ArgoCD endpoint.
-- **By hand:** the request gives `env`, `provider`, `labels` and `argocd_endpoint` (`server`, CA, server name, proxy URL, client certificate).
+- **From an [inventory](inventories.md),** as above: it gives the labels, the ArgoCD endpoint and, when it has one, the kubeconfig for the first login.
+- **By hand:** the request gives `labels` and `argocd_endpoint` (`server`, CA, server name, proxy URL, client certificate).
 
 `server` is an `http` or `https` URL and may have a path. `proxy_url` is an `http`, `https` or `socks5` URL. Both need a host, and a user, a password, a query or a fragment in them is `422`: runtime-manager stores the endpoint, and every viewer can read it. So use a proxy that needs no password from ArgoCD, for example one that allows ArgoCD by its network address.
 
-The kubeconfig Secrets live in a namespace of their own, not in the release namespace. See [Your first addon](../tutorials/first-addon.md#before-you-start). A kubeconfig must hold its login inline: see [what a kubeconfig may hold](access-providers.md#what-a-kubeconfig-may-hold).
+The `serviceaccount-token` login needs an admin kubeconfig of the cluster. So do a token rotation, a move of the address and the cleanup of an offboard. runtime-manager uses the first of these that is there:
+
+1. The kubeconfig in the request: `access.kubeconfig`, as base64.
+2. The `access.kubeconfig_ref` that the cluster stores, for example `k8s-secret://runtime-manager-kubeconfigs/prod-eu-1-kubeconfig/kubeconfig`. These Secrets live in a namespace of their own, not in the release namespace. See [Your first addon](../tutorials/first-addon.md#before-you-start).
+3. The inventory of the cluster.
+
+When one is there but fails, the call stops with its error and does not try the next one. A kubeconfig must hold its login inline: see [what a kubeconfig may hold](#what-a-kubeconfig-may-hold).
 
 runtime-manager then sets up how ArgoCD logs in to the cluster, writes the ArgoCD cluster record, creates the AppProject `addons-<cluster>`, and installs the addons whose `install_selector` matches the cluster's labels. See [automatic installs](#automatic-installs).
 
@@ -34,6 +39,29 @@ An onboarding that cannot be finished, for example with the wrong name or the wr
 **One API server belongs to one live cluster.** Onboard, adopt and a move of the address answer `409` when another cluster uses the server: `server https://10.0.0.11:6443 is already used by cluster prod-eu-1 of ArgoCD instance main`. This also holds for clusters of 2 ArgoCD instances, because both would use the same ServiceAccount on the cluster. To move a cluster to another ArgoCD instance, [offboard](#offboard) it with `mode=orphan` first, then onboard it there. An `OFFBOARDED` cluster does not hold its server, and neither does a failed onboarding that made no ArgoCD record. If the cluster that the `409` names is `ONBOARDING`, its onboarding runs now, or it failed after it may have made a record. Wait for the call that runs, or [remove that onboarding](#remove-an-onboarding-that-is-not-finished). A `READY` cluster can also hold a server that is not its current one, after a move that was cut. The `409` says so and names the call that [frees the server](#argocd-cluster-records). Every ArgoCD uses `https://kubernetes.default.svc` for the cluster it runs in, so this address is compared only within one ArgoCD instance.
 
 runtime-manager compares the address, not the cluster behind it. So 2 separate runtime-manager installs, or 2 URLs of one API server, can still register a cluster twice. [Rotate and offboard](#the-serviceaccount-on-the-cluster) are safe then when the 2 cluster names are different and each cluster logs in with a token Secret that has its own name in the label `runtime-manager.io/token-cluster`. A cluster from an older build gets such a Secret with its first rotation.
+
+### What a kubeconfig may hold
+
+A kubeconfig can name files to read and commands to run. In runtime-manager these would be the files of its own pod, so it accepts only data that is inside the kubeconfig. This is true for every source: the request, `kubeconfig_ref` and an inventory.
+
+Only the cluster and the user of the `current-context` are checked:
+
+| Refused | Use instead |
+|---|---|
+| `exec`, `auth-provider` | A user with a `token` or a client certificate |
+| `tokenFile` | `token` |
+| `client-certificate`, `client-key` | `client-certificate-data`, `client-key-data` |
+| `certificate-authority` | `certificate-authority-data` |
+
+`username` with `password` is accepted too. The `server` must start with `https://`: with `http://`, the login is not sent and the cluster refuses the calls. It must not hold a user, a password, a query or a fragment, and a redirect from it is not followed. A refused kubeconfig answers `422` with the name of the field, and nothing is sent to the cluster. An offboard does not stop: it keeps the ServiceAccount on the cluster, and its last message says why.
+
+This command puts the content of the certificate files into the kubeconfig:
+
+```console
+kubectl config view --raw --flatten --minify > c1-admin.kubeconfig
+```
+
+A kubeconfig from a cloud tool often has `exec`, and the command does not change that. Make a ServiceAccount with the [permissions it needs](../setup/argocd.md#permissions-on-the-target-cluster) and a kubeconfig with its token.
 
 ### Automatic installs
 
@@ -98,7 +126,7 @@ runtime-manager looks in every pass (`reconcile.interval`) while a server is res
 
 | Strategy | What ArgoCD uses |
 |---|---|
-| `serviceaccount-token` | A ServiceAccount and token that runtime-manager creates on the cluster. It needs cluster access once, from an [access provider](access-providers.md). |
+| `serviceaccount-token` | A ServiceAccount and token that runtime-manager creates on the cluster. It needs an [admin kubeconfig](#onboard) for that. |
 | `provided-token` | A token you give, as a credential ref. |
 | `client-cert` | A client certificate and key. |
 | `exec` | An exec plugin, for example a cloud login command. |
@@ -219,14 +247,13 @@ The list shows a server without its user, password, query and fragment. Correct 
 
 ```console
 curl -X POST "$RM/v1/clusters/prod-eu-1:adopt" -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"argocd_instance": "main", "env": "prod", "labels": {"team": "payments"}}'
+  -H 'Content-Type: application/json' -d '{"argocd_instance": "main", "labels": {"env": "prod", "team": "payments"}}'
 ```
 
-Only `argocd_instance` is required. Labels and env come from the record and are copied **once**. runtime-manager does not follow later changes of the record.
+Only `argocd_instance` is required. The labels come from the record and are copied **once**. runtime-manager does not follow later changes of the record.
 
 - The cluster labels are the labels of the record, with the labels of the request on top. The request wins when a key is in both.
-- `env` is the request's `env`, or else the record's label `env`. `provider` works the same way, with the label `provider`. When no `env` is found, the call answers `422`.
-- The name, env and labels follow the same rules as in onboarding.
+- The name and the labels follow the same rules as in onboarding.
 
 The call answers `201` with the cluster when it made the cluster `READY`. It installs no addon, also not by `install_selector`. Install them after, one by one. The Kubernetes version is read from the record.
 
@@ -234,7 +261,7 @@ The audit log has the rows `adopt-start` (the cluster row is written) and `adopt
 
 The call is safe to repeat. On a `READY` adopted cluster, a call with the same values answers `200` with the cluster and does not call ArgoCD. A call with other values answers `409`: adopt does not change an adopted cluster.
 
-**Dry run.** `POST /v1/clusters/<c>:adopt?dry_run=true` makes every check and writes nothing. It answers `200` with the plan. On a `READY` adopted cluster with the same values, the answer is the cluster and not a plan. The plan holds: the record, the `env`, `provider` and `labels` the cluster would get, the `project` name, `project_exists`, and `apps_in_project`, which are the Applications that are in the project now. Adopt does not change those Applications.
+**Dry run.** `POST /v1/clusters/<c>:adopt?dry_run=true` makes every check and writes nothing. It answers `200` with the plan. On a `READY` adopted cluster with the same values, the answer is the cluster and not a plan. The plan holds: the record, the `labels` the cluster would get, the `project` name, `project_exists`, and `apps_in_project`, which are the Applications that are in the project now. Adopt does not change those Applications.
 
 **What stops an adopt:**
 
@@ -242,7 +269,7 @@ The call is safe to repeat. On a `READY` adopted cluster, a call with the same v
 |---|---|
 | `404` | The ArgoCD instance has no record with this name. |
 | `409` | More than one record has the name. The record is not adoptable (see above). The instance is not active. The cluster is onboarded, or `OFFBOARDING`. If its last offboard or release failed, send `DELETE /v1/clusters/<c>` again. A project `addons-<cluster>` exists that runtime-manager did not make (it has no runtime-manager label). This is checked again right before the project is written. Another call for this cluster runs. |
-| `422` | The name or a label is not valid, the instance is unknown, or no `env` is found. |
+| `422` | The name or a label is not valid, or the instance is unknown. |
 | `502` | ArgoCD fails. |
 
 **An adopt that did not finish.** When ArgoCD fails in the middle, the cluster stays `ONBOARDING`. Send the same call again to finish it. If that cannot work any more (for example, the record is gone), [release](#release-a-cluster) the cluster.
@@ -255,7 +282,7 @@ A cluster whose onboarding failed, and for which runtime-manager made no ArgoCD 
 
 ### ArgoCD's `in-cluster`
 
-The record `in-cluster` is the cluster that runs ArgoCD. It is listed and adopted like any record. It has no labels, so the request must give `env`. A runtime-manager can hold only one cluster named `in-cluster`. When you use many ArgoCD instances, only one of them can have its `in-cluster` adopted.
+The record `in-cluster` is the cluster that runs ArgoCD. It is listed and adopted like any record. It has no labels, so send the ones that you need, for example for an overlay. A runtime-manager can hold only one cluster named `in-cluster`. When you use many ArgoCD instances, only one of them can have its `in-cluster` adopted.
 
 ### Adopt many records
 
@@ -266,7 +293,6 @@ There is no batch call. Use a loop over the list. This script uses `curl` and `j
 set -u
 : "${RM:?}" "${TOKEN:?}" "${INSTANCE:?}"
 DRY_RUN=${DRY_RUN:-true}
-FALLBACK_ENV=${FALLBACK_ENV:-}   # env for records that have no label env
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT
 
@@ -287,15 +313,11 @@ while IFS= read -r name; do
   [ -n "$name" ] || continue
   body=$(jq -nc --arg i "$INSTANCE" '{argocd_instance: $i}')
   call "$name" "$body" || { echo "$name: curl failed"; failed=$((failed + 1)); continue; }
-  if [ "$code" = 422 ] && [ -n "$FALLBACK_ENV" ] && jq -e '.detail | startswith("env is required")' "$out" >/dev/null 2>&1; then
-    body=$(jq -nc --arg i "$INSTANCE" --arg e "$FALLBACK_ENV" '{argocd_instance: $i, env: $e}')
-    call "$name" "$body" || { echo "$name: curl failed"; failed=$((failed + 1)); continue; }
-  fi
   if ! jq -e 'type == "object"' "$out" >/dev/null 2>&1; then
     echo "$name: failed $code, the answer is not JSON"; failed=$((failed + 1)); continue
   fi
   case $code in
-    200|201) jq -r --arg n "$name" '"\($n): ok, " + (if has("project") then "env=\(.env) project_exists=\(.project_exists) apps_in_project=\(.apps_in_project | length)" else "state=\(.state) origin=\(.origin)" end)' "$out" ;;
+    200|201) jq -r --arg n "$name" '"\($n): ok, " + (if has("project") then "labels=\(.labels | tojson) project_exists=\(.project_exists) apps_in_project=\(.apps_in_project | length)" else "state=\(.state) origin=\(.origin)" end)' "$out" ;;
     *)       jq -r --arg n "$name" --arg c "$code" '"\($n): failed \($c), \(.detail // "no detail")"' "$out"; failed=$((failed + 1)) ;;
   esac
 done <<<"$names"
@@ -308,16 +330,11 @@ Run it in 2 steps. First the dry run, and read every line. Then the real run, wi
 
 ```console
 export RM=http://localhost:8080 TOKEN=...   # the admin token
-# 1. Env from the label env of each record. A record without that label fails with 422.
 INSTANCE=main bash adopt-all.sh
 INSTANCE=main DRY_RUN=false bash adopt-all.sh
-
-# 2. The same, and env=dev for the records that have no label env.
-INSTANCE=main FALLBACK_ENV=dev bash adopt-all.sh
-INSTANCE=main FALLBACK_ENV=dev DRY_RUN=false bash adopt-all.sh
 ```
 
-The script sends `FALLBACK_ENV` only for a record that has no `env` label, so a record with the label keeps its own value. An answer that is not JSON (for example an HTML page from a proxy) shows the name and the status code, and counts as failed. A cluster whose adopt did not finish is no longer in the list, so the script does not see it. Send the adopt call for it by name.
+The dry run shows the labels that each cluster gets. They cannot be changed by another adopt, so add a missing label to the record in ArgoCD first. An answer that is not JSON (for example an HTML page from a proxy) shows the name and the status code, and counts as failed. A cluster whose adopt did not finish is no longer in the list, so the script does not see it. Send the adopt call for it by name.
 
 ## Release a cluster
 

@@ -129,7 +129,7 @@ All calls are for admins, except `GET /v1/inventories`, which every role reads.
 
 | Call | What |
 |---|---|
-| `GET /v1/inventories` | Adds `managed_in`, `url`, `interval_seconds`, `has_token` and `hidden` |
+| `GET /v1/inventories` | Adds `managed_in`, `url`, `interval_seconds`, `has_token`, `hidden` and `clusters` (how many clusters use it) |
 | `POST /v1/inventories` | Creates one |
 | `GET`, `PATCH`, `DELETE /v1/inventories/{i}` | One inventory. `PATCH` and `DELETE` need `If-Match` |
 | `POST /v1/inventories:test` | Reads the list and saves nothing |

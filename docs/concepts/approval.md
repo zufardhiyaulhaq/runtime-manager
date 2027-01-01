@@ -9,7 +9,7 @@ approval:
   gates:
     - {name: change-board, type: http, url: https://approvals.example.com/api, secret_env: RM_APPROVAL_SECRET, token_env: RM_APPROVAL_TOKEN}
   rules:
-    - {kinds: [install, update, uninstall, adopt], env: [prod], cluster_selector: {tier: critical}, addons: [], categories: [], gate: change-board}
+    - {kinds: [install, update, uninstall, adopt], cluster_selector: {env: prod, tier: critical}, addons: [], categories: [], gate: change-board}
 reconcile:
   max_cascade_deletes_per_minute: 10   # default 10
   orphan_scan_interval: 1h             # default 1h
@@ -29,7 +29,7 @@ The first rule that matches a change picks its gate. An empty list matches every
 | `update-endpoint` | `PATCH /v1/clusters/{c}/argocd-endpoint` |
 | `namespace-delete` | `DELETE` of a namespace |
 
-A rule with any other kind stops the server at start, and the error lists the kinds. runtime-manager cannot check `env`, `cluster_selector`, `addons` and `categories` in this way, because clusters and addons can come later. A typing mistake there matches nothing, so the change goes on to the next rule, or runs with no approval. Test a new rule with a change that must wait.
+A rule with any other kind stops the server at start, and the error lists the kinds. runtime-manager cannot check `cluster_selector`, `addons` and `categories` in this way, because clusters and addons can come later. A typing mistake there matches nothing, so the change goes on to the next rule, or runs with no approval. Test a new rule with a change that must wait.
 
 ## The http gate
 

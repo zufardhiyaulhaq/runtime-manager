@@ -87,8 +87,7 @@ See [Approval](../concepts/approval.md).
 | `approval.gates[].token_env` | string | empty | Env var with a bearer token for the gate. |
 | `approval.rules` | list | none | Which changes go to which gate. The first match wins. |
 | `approval.rules[].kinds` | list of strings | all | Kinds of change to match: `install`, `update`, `uninstall`, `adopt`, `offboard`, `update-endpoint`, `namespace-delete`. Any other value stops the start. |
-| `approval.rules[].env` | list of strings | all | Cluster envs to match. Not checked at start: see [the note](../concepts/approval.md#the-kinds-of-change). |
-| `approval.rules[].cluster_selector` | map | all | Cluster labels to match. Not checked at start either. |
+| `approval.rules[].cluster_selector` | map | all | Cluster labels to match. Not checked at start: see [the note](../concepts/approval.md#the-kinds-of-change). |
 | `approval.rules[].addons` | list of strings | all | Addons to match. |
 | `approval.rules[].categories` | list of strings | all | Addon categories to match. |
 | `approval.rules[].gate` | string | none | The gate to use. `none` means not gated. |
@@ -110,7 +109,7 @@ See [Events](../concepts/events.md).
 
 ## Inventories
 
-See [Inventories](../concepts/inventories.md).
+See [Inventories](../concepts/inventories.md). An admin can also [add one in the UI](../concepts/inventories.md#add-an-inventory-in-the-ui), with no config.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -120,18 +119,6 @@ See [Inventories](../concepts/inventories.md).
 | `inventories[].url` | string | none | `http` or `https` URL. Only for `http`. |
 | `inventories[].token_env` | string | empty | Env var with a bearer token. Only for `http`. |
 | `inventories[].interval` | duration | `1h` | How often the leader reads the inventory again. |
-
-## Access providers
-
-See [Access providers](../concepts/access-providers.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `access_providers` | list | none | Outside providers of one-time cluster access. |
-| `access_providers[].name` | string | none | Name: a DNS label, used once. `inline` is reserved. |
-| `access_providers[].type` | string | none | `http` is built in. |
-| `access_providers[].url` | string | none | `http` or `https` URL. Only for `http`. |
-| `access_providers[].token_env` | string | empty | Env var with a bearer token. Only for `http`. |
 
 ## Catalog sources
 

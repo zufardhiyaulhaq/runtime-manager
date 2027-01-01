@@ -14,7 +14,6 @@ go build -o runtime-manager ./cmd/runtime-manager
 
 ```console
 runtime-manager adapter-check inventory --url https://cmdb.example.com/rm --token-env RM_CMDB_TOKEN
-runtime-manager adapter-check access    --url https://access.example.com/api --token-env ACCESS_TOKEN --request request.json
 runtime-manager adapter-check approval  --url https://approvals.example.com/api --token-env RM_APPROVAL_TOKEN --create-ticket --wait 5m
 runtime-manager adapter-check events    --url https://hooks.example.com/rm --secret-env RM_HOOK_SECRET
 runtime-manager adapter-check catalog   --url https://catalog.example.com/api --token-env CATALOG_TOKEN
@@ -26,7 +25,7 @@ The kind comes first, then the flags:
 |---|---|---|
 | `--url URL` | all, required | The `url` that you set in the config of runtime-manager. |
 | `--token-env NAME` | all except `events` | The name of the environment variable that holds the bearer token. Leave it out when your service wants no token. |
-| `--request FILE` | `access`, required | A JSON file with the request body for a cluster that your service knows. See [access](#access). |
+| `--kubeconfig-of NAME` | `inventory` | A cluster of your inventory. The check asks your service for its kubeconfig. Leave it out when your service has none. |
 | `--secret-env NAME` | `events`, required | The name of the environment variable that holds the secret of the sink. |
 | `--create-ticket` | `approval`, required | Allows the check to open one test ticket. |
 | `--wait DURATION` | `approval` | How long to wait for a decision on that ticket, for example `5m`. It must be more than 0. Without it, the decision is not checked. |
@@ -68,8 +67,7 @@ These rules are the same for every kind:
 
 | Kind | Side effects |
 |---|---|
-| `inventory` | None. |
-| `access` | It gets a real admin kubeconfig. It checks the kubeconfig in memory, drops it, and does not call the cluster. |
+| `inventory` | None. With `--kubeconfig-of`, it gets a real admin kubeconfig. It checks it in memory, drops it, and does not call the cluster. |
 | `approval` | It opens one ticket. A service that fails `same-ref` opens 2. The command does not close them. |
 | `events` | It sends exactly 4 test events. When the first one is not taken, it sends no other. |
 | `catalog` | None. |
@@ -83,32 +81,7 @@ These rules are the same for every kind:
 | `labels` | The labels are valid Kubernetes labels. |
 | `get` | `GET /clusters/<name>` gives the same cluster as the list. It reads the first 20 clusters of the list. When a cluster changed in between, it reads the list once more. |
 | `not-found` | `GET /clusters/adapter-check-missing` answers `404`. |
-
-### access
-
-`--request` is a file with the body that the server sends, for a cluster that your service knows:
-
-```json
-{"cluster": {"name": "c1", "env": "prod", "provider": "", "labels": {},
- "endpoint": {"server": "https://10.0.0.10:6443"},
- "access_config": {"kubeconfig_ref": "db://kubeconfigs/c1"}}}
-```
-
-`access_config` is optional. The other fields of `cluster` are required, also when they are empty.
-
-| Check | Passes when |
-|---|---|
-| `request` | The file matches the contract. When it fails, no call is made. |
-| `kubeconfig` | `POST /kubeconfig` matches the contract, and runtime-manager can log in with the kubeconfig: it has [inline data only](../concepts/access-providers.md#what-a-kubeconfig-may-hold), a login, and a `server` that starts with `https://`. |
-| `not-found` | The same body with the name `adapter-check-missing` and the server `https://adapter-check.invalid` answers `404`. |
-
-`not-found` is a `SKIP` when the file has an `access_config` that is not empty and your service answers with a `2xx`. Your service may then find the kubeconfig by `access_config`, and that is allowed:
-
-```
-PASS request
-PASS kubeconfig
-SKIP not-found: the service answered for an unknown cluster; it may find the kubeconfig by access_config
-```
+| `kubeconfig` | Only with `--kubeconfig-of NAME`: `GET /clusters/NAME/kubeconfig` matches the contract, and runtime-manager can log in with the kubeconfig. It has [inline data only](../concepts/clusters.md#what-a-kubeconfig-may-hold), a login, and a `server` that starts with `https://`. |
 
 ### approval
 

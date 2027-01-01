@@ -9,7 +9,7 @@ export TOKEN=...   # the admin token
 
 ## Before you start
 
-The `serviceaccount-token` login needs an admin kubeconfig of the target cluster. runtime-manager uses it once to make the ServiceAccount and its token, and never stores it. The pods of runtime-manager must reach the `server` in it. It must hold its token or certificates inline, and must run no command: see [what a kubeconfig may hold](../concepts/access-providers.md#what-a-kubeconfig-may-hold).
+The `serviceaccount-token` login needs an admin kubeconfig of the target cluster. runtime-manager uses it once to make the ServiceAccount and its token, and never stores it. The pods of runtime-manager must reach the `server` in it. It must hold its token or certificates inline, and must run no command: see [what a kubeconfig may hold](../concepts/clusters.md#what-a-kubeconfig-may-hold).
 
 ## 1. Onboard a cluster
 

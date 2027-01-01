@@ -136,11 +136,14 @@ test('log in, adopt, release, install, uninstall and sign out', async ({ page, b
     await expect(dialog).toBeVisible()
     const confirm = dialog.getByRole('button', { name: 'Adopt', exact: true })
     await expect(confirm).toBeDisabled()
-    // The environment is left empty: it comes from the label on the record.
-    await dialog.getByLabel('Provider', { exact: true }).fill('kind')
+    // The label env comes from the record.
+    await dialog.getByRole('button', { name: 'Add label', exact: true }).click()
+    await dialog.getByLabel('Label key 1', { exact: true }).fill('provider')
+    await dialog.getByLabel('Label value 1', { exact: true }).fill('kind')
     await dialog.getByRole('button', { name: 'Preview', exact: true }).click()
     const preview = dialog.getByRole('region', { name: 'Preview', exact: true })
     await expect(preview).toContainText('env=test')
+    await expect(preview).toContainText('provider=kind')
     await expect(preview).toContainText(`addons-${adopt}`)
     await expect(preview).toContainText('Adopt creates it.')
     await expect(confirm).toBeEnabled()
