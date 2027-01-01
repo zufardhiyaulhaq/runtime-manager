@@ -84,9 +84,6 @@ func matches(r config.ApprovalRule, s Subject) bool {
 	if len(r.Kinds) > 0 && !slices.Contains(r.Kinds, s.Kind) {
 		return false
 	}
-	if len(r.Env) > 0 && !slices.Contains(r.Env, s.Cluster.Env) {
-		return false
-	}
 	for k, v := range r.ClusterSelector {
 		if got, ok := s.Cluster.Labels[k]; !ok || got != v {
 			return false

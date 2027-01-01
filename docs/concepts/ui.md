@@ -10,7 +10,7 @@ The service has a web UI at `/` when it is built with it (`make build`; a plain 
 | Cluster (`/clusters/<c>`) | Tabs: Instances, Namespaces, Capabilities, Operations, Activity, Orphans. Operators install and uninstall here. On the Namespaces tab, operators **Create** a namespace, **Edit** its labels and annotations, **Stop managing** it, and **Manage again** a namespace that is not managed any more. See [Namespaces](namespaces.md#in-the-ui). When an [automatic install](clusters.md#automatic-installs) failed, the page shows the addon and the reason, and operators get a link to its install page. Admins offboard, use **Rotate token** and **Change address**, and **Change login** when the cluster logs in with a given token or a client certificate. An adopted cluster has the `adopted` badge. Its page has none of these 3 buttons, and the delete button is named **Release**. While an onboarding or an adopt is not finished, the page says so, and the delete button works. |
 | Install (`/clusters/<c>/install`, `/clusters/<c>/instances/<n>`) | A form made from the version's values schema. Preview shows the merged values, the ArgoCD Application and the Secrets it needs. The same page upgrades an instance and changes its values. See [the install page](#the-install-page). |
 | Operations (`/operations`, `/operations/<id>`) | The operations, with filters. One operation shows its state, gate and message. A waiting one can be cancelled. |
-| Admin: Catalog, ArgoCD, Sources (`/admin/...`) | Admins change the addons that came from the API (addons of a catalog source are read only), add an ArgoCD instance with its token, set or change the token of an instance, **Edit** its URL and namespace, stop new clusters on it, **Delete** it, reset its delete breaker, and see the inventories. They also [add a git or HTTP catalog source](git-catalog.md#add-a-source-in-the-ui), test it, edit it and delete it. **Sync now** reads a catalog source at once. The dialogs to add and edit an overlay say that it [changes running addons](addon-catalog.md#values). The delete of an overlay needs its typed name, and the server refuses it while the overlay is in use. |
+| Admin: Catalog, ArgoCD, Sources (`/admin/...`) | Admins change the addons that came from the API (addons of a catalog source are read only), add an ArgoCD instance with its token, set or change the token of an instance, **Edit** its URL and namespace, stop new clusters on it, **Delete** it, and reset its delete breaker. They also [add an inventory](inventories.md#add-an-inventory-in-the-ui) or a [git or HTTP catalog source](git-catalog.md#add-a-source-in-the-ui), test it, edit it and delete it. **Sync now** reads a catalog source at once. The dialogs to add and edit an overlay say that it [changes running addons](addon-catalog.md#values). The delete of an overlay needs its typed name, and the server refuses it while the overlay is in use. |
 
 When the state of an instance is **Unknown**, its health shows as **Unknown** too. The API still has the last health that ArgoCD gave, and that can be old.
 
@@ -33,11 +33,17 @@ When the state of an instance is **Unknown**, its health shows as **Unknown** to
 Go to **Clusters** and press **Onboard cluster**. Paste the kubeconfig of the cluster or choose the file, give a name, and pick the ArgoCD instance. The server and the CA come from the kubeconfig.
 
 - When the file has many contexts, choose one. Only that context leaves the browser.
-- A kubeconfig that runs a command (`exec`) or points to files on your computer cannot log in. The form says why. See [what a kubeconfig may hold](access-providers.md#what-a-kubeconfig-may-hold). When only its login is the problem, open **Advanced**, choose **Login: Token** and give a token. The form then takes only the server and the CA from the kubeconfig.
+- A kubeconfig that runs a command (`exec`) or points to files on your computer cannot log in. The form says why. See [what a kubeconfig may hold](clusters.md#what-a-kubeconfig-may-hold). When only its login is the problem, open **Advanced**, choose **Login: Token** and give a token. The form then takes only the server and the CA from the kubeconfig.
 - A server such as `127.0.0.1` gives a warning, because the pods of runtime-manager and ArgoCD cannot reach it. Change `server` in the text that you pasted.
 - When only ArgoCD needs another address, open **Advanced** and change **Server for ArgoCD**.
 - **Advanced** also has the login with a token, the CA, a proxy, the names of the ServiceAccount, and refs in place of pasted text.
-- With an [inventory](inventories.md), the server, CA and labels come from the inventory. The kubeconfig is used only to log in.
+
+With an [inventory](inventories.md), the form starts with **From**. Choose the inventory and pick the cluster from its list. You can search by name, label and server. The name, the address and the labels come from the inventory.
+
+- When the inventory has the kubeconfig of the cluster, you paste nothing. **Paste another one** uses your own in its place.
+- When it has none, the form asks for one.
+- A cluster that runtime-manager has already, or that has an error, is in the list, but you cannot pick it.
+- **Paste a kubeconfig** in **From** gives the form without an inventory.
 
 ## What you paste
 
@@ -48,7 +54,7 @@ So runtime-manager cannot use it again later:
 - **Rotate token** and **Change address** need the kubeconfig again.
 - **Offboard** cannot log in to the cluster. The ServiceAccount and its token stay there, and the dialog says so. [Delete them by hand](clusters.md#the-serviceaccount-on-the-cluster).
 
-Use a ref (`k8s-secret://...`) in place of pasted text when runtime-manager must log in again by itself. A change that waits for an [approval](approval.md) needs refs too.
+When runtime-manager must log in again by itself, use an [inventory](inventories.md#the-kubeconfig) that has the kubeconfig, or a ref (`k8s-secret://...`) in place of pasted text. This is also needed for a change that waits for an [approval](approval.md).
 
 The token of an ArgoCD is different: it is stored encrypted, because runtime-manager uses it all the time.
 

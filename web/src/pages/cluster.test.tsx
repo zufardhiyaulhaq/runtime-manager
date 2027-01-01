@@ -15,8 +15,6 @@ const loginAs = useUser
 const cluster = {
   name: 'c1',
   state: 'READY',
-  env: 'prod',
-  provider: 'cloud-a',
   labels: { tier: 'one' },
   inventory: 'main',
   inventory_missing: true,
@@ -120,12 +118,10 @@ function show(roles: Role[], opts: Opts = {}, route = '/clusters/c1') {
 }
 
 describe('Cluster header', () => {
-  it('shows state, env, provider, labels and inventory flags', async () => {
+  it('shows state, labels and inventory flags', async () => {
     show(['viewer'])
     expect(await screen.findByRole('heading', { name: 'c1' })).toBeInTheDocument()
     expect(await screen.findByText('Ready')).toBeInTheDocument()
-    expect(screen.getByText('prod')).toBeInTheDocument()
-    expect(screen.getByText('cloud-a')).toBeInTheDocument()
     expect(screen.getByText('tier=one')).toBeInTheDocument()
     expect(screen.getByText('Missing from inventory')).toBeInTheDocument()
     expect(screen.getByText('endpoint differs')).toBeInTheDocument()
@@ -133,9 +129,13 @@ describe('Cluster header', () => {
 
   it('renders hostile text as text', async () => {
     const { container } = show(['viewer'], {
-      cluster: { ...cluster, env: '<script>alert(1)</script>', inventory_note: '<b>note</b>' },
+      cluster: {
+        ...cluster,
+        labels: { x: '<script>alert(1)</script>' },
+        inventory_note: '<b>note</b>',
+      },
     })
-    expect(await screen.findByText('<script>alert(1)</script>')).toBeInTheDocument()
+    expect(await screen.findByText('x=<script>alert(1)</script>')).toBeInTheDocument()
     expect(screen.getByText('<b>note</b>')).toBeInTheDocument()
     expect(container.querySelector('script, b')).toBeNull()
   })
@@ -1067,5 +1067,36 @@ describe('A second try after a 502', () => {
     await t.click('Rotate')
     await waitFor(() => expect(sent).toHaveLength(2))
     expect(sent.map((s) => s.ifMatch)).toEqual(['"7"', '"7"'])
+  })
+})
+
+describe('A cluster of an inventory', () => {
+  const of = (inventory: string) => ({ ...withLogin('serviceaccount-token'), inventory })
+
+  it.each(['Rotate token', 'Change address'])('needs no kubeconfig for %s', async (action) => {
+    show(['admin'], { cluster: of('cmdb') })
+    const t = await openDialog(action)
+    expect(t.dialog.getByText(/Leave it empty to get it from cmdb/)).toBeInTheDocument()
+  })
+
+  it.each(['Rotate token', 'Change address'])('says when %s needs one', async (action) => {
+    show(['admin'], { cluster: of('builtin') })
+    const t = await openDialog(action)
+    expect(
+      t.dialog.getByText(/Needed when the cluster was onboarded with a pasted kubeconfig/),
+    ).toBeInTheDocument()
+  })
+
+  it('says what an offboard does with the ServiceAccount', async () => {
+    show(['admin'], { cluster: of('cmdb') })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Offboard' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Offboard cluster' })
+    expect(dialog).toHaveTextContent(/asks cmdb for a kubeconfig/)
+    expect(dialog).toHaveTextContent(
+      /When cmdb has none or does not answer, the ServiceAccount stays/,
+    )
+    expect(dialog).not.toHaveTextContent(/onboarded with a pasted kubeconfig/)
+    expect(within(dialog).getByRole('link', { name: 'How to remove them' })).toBeInTheDocument()
   })
 })

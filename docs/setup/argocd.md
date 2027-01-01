@@ -122,7 +122,7 @@ When you do not want to copy the data, register the new ArgoCD as a second insta
 
 ## Permissions on the target cluster
 
-The `serviceaccount-token` login uses an admin kubeconfig of the target cluster, from an [access provider](../concepts/access-providers.md). The other logins need none. An onboarding, a move of the address, a token rotation and an offboard use it, and so does the hourly refresh when a CA ref has a new value. A user with `cluster-admin` is enough. A user with less needs:
+The `serviceaccount-token` login uses an admin kubeconfig of the target cluster, which you paste or which comes from an [inventory](../concepts/inventories.md#the-kubeconfig). The other logins need none. An onboarding, a move of the address, a token rotation and an offboard use it, and so does the hourly refresh when a CA ref has a new value. A user with `cluster-admin` is enough. A user with less needs:
 
 | Resource | Verbs | Where |
 |---|---|---|

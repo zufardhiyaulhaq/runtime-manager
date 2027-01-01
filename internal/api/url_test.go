@@ -168,7 +168,7 @@ func TestStoredBadURLsKeepWorking(t *testing.T) {
 		t.Errorf("onboard again: %d %s", r.Code, r.Body)
 	}
 	// So does the move to an inventory that reports the same endpoint.
-	h.inv.set(adapter.InventoryCluster{Name: "c1", Env: "prod", Provider: "test", Endpoint: adapter.Endpoint{Server: argoServer, ProxyURL: badProxy}})
+	h.inv.set(adapter.InventoryCluster{Name: "c1", Labels: map[string]string{"env": "prod"}, Endpoint: adapter.Endpoint{Server: argoServer, ProxyURL: badProxy}})
 	moved := inventoryBody("c1", "a1", "inv1")
 	moved["access"] = body["access"]
 	if r := h.do("POST", "/v1/clusters", moved); r.Code != 200 || r.json(t)["inventory"] != "inv1" {
@@ -291,7 +291,7 @@ func TestOffboardHidesPasswordOfRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.storeBadServer()
-	h.argo.FailClusterDelete(badServer)
+	h.argo.KeepFailingClusterDelete(badServer)
 	h.startReconciler(config.Reconcile{})
 	id := h.offboardOp(h.offboard("c1", ""))
 	eventually(t, 10*time.Second, "the failed delete in the message", func() bool {

@@ -1,10 +1,13 @@
 // Package http is the built-in cluster inventory for any system that speaks
 // a small HTTP protocol.
 //
-//	GET <url>/clusters/<name>  ->  {name, env, provider, labels,
-//	                                endpoint: {server, ca_data?, server_name?, proxy_url?}}
+//	GET <url>/clusters/<name>  ->  {name, labels,
+//	                                endpoint: {server, ca_data?, server_name?, proxy_url?},
+//	                                has_kubeconfig?}
 //	                               404 means the cluster is not known
 //	GET <url>/clusters         ->  {clusters: [<the same object>, ...]}
+//	GET <url>/clusters/<name>/kubeconfig  ->  {kubeconfig: <base64>}
+//	                               404 means there is none for the cluster
 //
 // When a token is set, each call sends "Authorization: Bearer <token>".
 // The endpoint fields are the ones of adapter.Endpoint that an inventory may
@@ -18,6 +21,7 @@ package http
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,8 +84,6 @@ func (i *Inventory) Name() string { return i.o.Name }
 // wire is the JSON of one cluster.
 type wire struct {
 	Name     string            `json:"name"`
-	Env      string            `json:"env"`
-	Provider string            `json:"provider"`
 	Labels   map[string]string `json:"labels"`
 	Endpoint struct {
 		Server     string `json:"server"`
@@ -89,10 +91,11 @@ type wire struct {
 		ServerName string `json:"server_name"`
 		ProxyURL   string `json:"proxy_url"`
 	} `json:"endpoint"`
+	HasKubeconfig bool `json:"has_kubeconfig"`
 }
 
 func (w wire) cluster() adapter.InventoryCluster {
-	return adapter.InventoryCluster{Name: w.Name, Env: w.Env, Provider: w.Provider, Labels: w.Labels,
+	return adapter.InventoryCluster{Name: w.Name, Labels: w.Labels, HasKubeconfig: w.HasKubeconfig,
 		Endpoint: adapter.Endpoint{Server: w.Endpoint.Server, CAData: w.Endpoint.CAData,
 			ServerName: w.Endpoint.ServerName, ProxyURL: w.Endpoint.ProxyURL}}
 }
@@ -104,6 +107,26 @@ func (i *Inventory) Get(ctx context.Context, name string) (adapter.InventoryClus
 		return adapter.InventoryCluster{}, err
 	}
 	return w.cluster(), nil
+}
+
+// Kubeconfig reads the admin kubeconfig of one cluster. A 404, and an answer
+// with an empty kubeconfig, is adapter.ErrNotFound.
+func (i *Inventory) Kubeconfig(ctx context.Context, name string) ([]byte, error) {
+	var body struct {
+		Kubeconfig string `json:"kubeconfig"`
+	}
+	if err := i.do(ctx, "/clusters/"+url.PathEscape(name)+"/kubeconfig", &body); err != nil {
+		return nil, err
+	}
+	shown := i.url + "/clusters/<name>/kubeconfig"
+	kc, err := base64.StdEncoding.DecodeString(body.Kubeconfig)
+	if err != nil {
+		return nil, fmt.Errorf("inventory http %q: GET %s: the kubeconfig is not base64", i.o.Name, shown)
+	}
+	if len(kc) == 0 {
+		return nil, fmt.Errorf("inventory http %q: GET %s: the answer has no kubeconfig: %w", i.o.Name, shown, adapter.ErrNotFound)
+	}
+	return kc, nil
 }
 
 // List reads every cluster. An answer without a "clusters" list (for example
@@ -132,6 +155,9 @@ func (i *Inventory) do(ctx context.Context, path string, v any) error {
 	shown := i.url + "/clusters"
 	if strings.HasPrefix(path, "/clusters/") {
 		shown += "/<name>"
+		if strings.HasSuffix(path, "/kubeconfig") {
+			shown += "/kubeconfig"
+		}
 	}
 	req, err := nethttp.NewRequestWithContext(ctx, nethttp.MethodGet, i.o.URL+path, nil)
 	if err != nil {

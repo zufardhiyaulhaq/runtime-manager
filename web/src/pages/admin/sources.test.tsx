@@ -19,6 +19,12 @@ const inventory = {
   errors: { 'cluster-a': 'bad endpoint' },
   last_attempt_at: '2026-12-01T10:00:00Z',
   last_success_at: '2026-11-30T10:00:00Z',
+  managed_in: 'config',
+  url: 'https://cmdb.example.com/rm',
+  interval_seconds: 3600,
+  has_token: false,
+  hidden: false,
+  clusters: 2,
 }
 const source = {
   name: 'git-main',
@@ -79,7 +85,7 @@ describe('Sources page', () => {
     show([], [{ ...source, errors: {}, last_success_at: '2026-12-01T10:00:00Z' }])
     const table = await screen.findByRole('table', { name: 'Catalog sources' })
     expect(within(table).getByText('OK')).toBeInTheDocument()
-    expect(await screen.findByText('No inventories are configured')).toBeInTheDocument()
+    expect(await screen.findByText('No inventories')).toBeInTheDocument()
   })
 
   it('shows the problem when a list fails', async () => {
@@ -262,5 +268,61 @@ describe('Catalog sources of the UI', () => {
     await act(() => vi.advanceTimersByTimeAsync(5_500))
     expect(reads).toBe(n)
     vi.useRealTimers()
+  })
+})
+
+describe('Inventories', () => {
+  const ui = { ...inventory, name: 'cmdb', managed_in: 'api', error: '', errors: {} }
+  const row = async (name: RegExp) =>
+    within(
+      within(await screen.findByRole('table', { name: 'Inventories' })).getByRole('row', { name }),
+    )
+
+  it('has no buttons for a viewer', async () => {
+    show([ui], [], ['viewer'])
+    const r = await row(/cmdb/)
+    expect(r.getByText('https://cmdb.example.com/rm')).toBeInTheDocument()
+    expect(r.getByText('UI')).toBeInTheDocument()
+    expect(r.getByText('2 clusters')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /inventory|cmdb/ })).not.toBeInTheDocument()
+  })
+
+  it('lets an admin edit and delete one of the UI, and not one of the config', async () => {
+    show([inventory, ui], [], ['admin'])
+    const config = await row(/main-inv/)
+    expect(config.getByText('Server config')).toBeInTheDocument()
+    expect(config.queryByRole('button')).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Edit cmdb' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete cmdb' })).toBeInTheDocument()
+  })
+
+  it('shows a hidden one, which can only be deleted', async () => {
+    show(
+      [
+        { ...inventory, error: '' },
+        { ...ui, name: 'main-inv', hidden: true },
+      ],
+      [],
+      ['admin'],
+    )
+    expect(
+      await screen.findByText('Not used: the server config has an inventory with the same name.'),
+    ).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Delete main-inv' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit main-inv' })).not.toBeInTheDocument()
+  })
+
+  it('opens the dialogs', async () => {
+    show([ui], [], ['admin'])
+    server.use(
+      http.get('/v1/inventories/cmdb', () => HttpResponse.json(ui, { headers: { ETag: '"1"' } })),
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Add inventory' }))
+    const add = await screen.findByRole('dialog', { name: 'Add inventory' })
+    await user.click(within(add).getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'Delete cmdb' }))
+    const del = await screen.findByRole('dialog', { name: 'Delete cmdb' })
+    expect(del).toHaveTextContent(/2 clusters use it/)
   })
 })

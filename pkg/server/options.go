@@ -17,7 +17,6 @@ type Option func(*options)
 
 type options struct {
 	creds       []adapter.CredentialStore
-	access      []adapter.ClusterAccessProvider
 	strategies  []adapter.ClusterAuthStrategy
 	authn       []adapter.Authenticator
 	authz       adapter.Authorizer
@@ -41,11 +40,6 @@ type options struct {
 // built-in "db" replaces it.
 func WithCredentialStore(s adapter.CredentialStore) Option {
 	return func(o *options) { o.creds = append(o.creds, s) }
-}
-
-// WithAccessProvider adds a ClusterAccessProvider (by Name).
-func WithAccessProvider(p adapter.ClusterAccessProvider) Option {
-	return func(o *options) { o.access = append(o.access, p) }
 }
 
 // WithAuthStrategy adds a ClusterAuthStrategy (by Name).

@@ -15,10 +15,10 @@ import (
 // Server and CAData; an inventory may also carry ServerName and ProxyURL.
 func inventorySeed() []adapter.InventoryCluster {
 	return []adapter.InventoryCluster{
-		{Name: "conformance-a", Env: "dev", Provider: "cloud-one",
+		{Name: "conformance-a", HasKubeconfig: true,
 			Labels:   map[string]string{"team": "x", "tier": "1"},
 			Endpoint: adapter.Endpoint{Server: "https://198.51.100.10:6443", CAData: "Y2EtYQ=="}},
-		{Name: "conformance-b", Env: "prod", Provider: "cloud-two",
+		{Name: "conformance-b",
 			Labels:   map[string]string{"team": "y"},
 			Endpoint: adapter.Endpoint{Server: "https://198.51.100.11:6443"}},
 	}

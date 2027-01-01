@@ -3,14 +3,12 @@ import { useId, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { api } from '@/api/client'
 import type { components } from '@/api/schema'
+import { Field, text } from '@/components/cluster-fields'
 import {
-  ClusterFields,
-  EMPTY_META,
-  Field,
-  metaRequest,
-  text,
-  type ClusterMeta,
-} from '@/components/cluster-fields'
+  InventoryClusterPicker,
+  type InventoryCluster,
+} from '@/components/inventory-cluster-picker'
+import { KeyValueRows, toMap, type KeyValue } from '@/components/key-value-rows'
 import { EMPTY_KUBECONFIG, KubeconfigField, pickedContext } from '@/components/kubeconfig-field'
 import { NativeSelect } from '@/components/native-select'
 import { PemField } from '@/components/pem-field'
@@ -51,7 +49,7 @@ type FormState = {
   name: string
   inventory: string
   argocd: string
-  meta: ClusterMeta
+  labels: KeyValue[]
   strategy: Strategy
   // The payload of the pasted kubeconfig. Empty when there is none.
   kubeconfig: string
@@ -60,6 +58,8 @@ type FormState = {
   refs: Refs
   sa: ServiceAccount
 }
+
+const NO_REFS: Refs = { kubeconfig: '', ca: '', token: '' }
 
 // compact leaves out each field that is empty.
 function compact<T extends Record<string, string>>(o: T): Partial<T> {
@@ -99,13 +99,13 @@ function buildRequest(f: FormState): OnboardRequest {
   }
   if (f.strategy === 'serviceaccount-token') {
     const access = compact({ kubeconfig: f.kubeconfig, kubeconfig_ref: f.refs.kubeconfig })
-    // The server defaults access.provider to inline.
     if (Object.keys(access).length > 0) req.access = access as OnboardRequest['access']
   }
-  // With an inventory, env, provider, labels and endpoint come from it.
-  // Sending them is a 400.
+  // With an inventory, the labels and the endpoint come from it. Sending them is a
+  // 400.
   if (f.inventory === BUILTIN) {
-    Object.assign(req, metaRequest(f.meta))
+    const labels = toMap(f.labels)
+    if (Object.keys(labels).length > 0) req.labels = labels
     req.argocd_endpoint = {
       server: f.endpoint.server.trim(),
       ...compact({
@@ -129,10 +129,13 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
       return (data?.items ?? []) as Inventory[]
     },
   })
-  const [name, setName] = useState('')
+  const [typed, setTyped] = useState('')
+  const [picked, setPicked] = useState<InventoryCluster | null>(null)
+  // The user gives a kubeconfig, although the inventory has one.
+  const [another, setAnother] = useState(false)
   const [inventory, setInventory] = useState<string | null>(null)
   const [argocd, setArgocd] = useState(instances.length === 1 ? (instances[0] ?? '') : '')
-  const [meta, setMeta] = useState(EMPTY_META)
+  const [labels, setLabels] = useState<KeyValue[]>([])
   const [advanced, setAdvanced] = useState(false)
   const [strategy, setStrategy] = useState<Strategy>('serviceaccount-token')
   // The kubeconfig and the token hold a login. They stay in this state only.
@@ -140,18 +143,28 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
   const [token, setToken] = useState('')
   // Only what the user typed. Every other field comes from the kubeconfig.
   const [edits, setEdits] = useState<Partial<Endpoint>>({})
-  const [refs, setRefs] = useState<Refs>({ kubeconfig: '', ca: '', token: '' })
+  const [refs, setRefs] = useState(NO_REFS)
   const [sa, setSa] = useState<ServiceAccount>({ namespace: '', name: '', clusterRole: '' })
   const advancedId = useId()
 
-  const names = (inventories.data ?? []).map((i) => i.name)
+  const names = (inventories.data ?? []).filter((i) => !i.hidden).map((i) => i.name)
   const chosen = inventory ?? names[0] ?? BUILTIN
+  // The first answer sets the choice. A later read of the list does not change it.
+  if (inventory === null && !inventories.isPending) setInventory(chosen)
+  const byHand = chosen === BUILTIN
+  // One that was deleted in between stays in the list while it is chosen.
+  const options = byHand || names.includes(chosen) ? names : [chosen, ...names]
+  const name = byHand ? typed : (picked?.name ?? '')
   const nameBad = name !== '' && (name.length > 63 || !NAME_PATTERN.test(name))
 
   const usesSa = strategy === 'serviceaccount-token'
-  const found = pickedContext(kubeconfig, usesSa)
+  const fromInventory = !byHand && picked?.has_kubeconfig === true && !another
+  // By hand, the server and the CA also come from the kubeconfig. With an inventory it
+  // is only for the ServiceAccount login.
+  const needsKubeconfig = byHand || (usesSa && picked !== null && !fromInventory)
+  const found = needsKubeconfig ? pickedContext(kubeconfig, usesSa) : null
   // Its server and CA are good, but its login is not.
-  const onlyLoginBad = !found && pickedContext(kubeconfig, false) !== null
+  const onlyLoginBad = byHand && !found && pickedContext(kubeconfig, false) !== null
   const endpoint: Endpoint = {
     server: edits.server ?? found?.server ?? '',
     // A CA ref takes the place of the CA of the kubeconfig.
@@ -159,14 +172,25 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
     serverName: edits.serverName ?? found?.serverName ?? '',
     proxyUrl: edits.proxyUrl ?? found?.proxyUrl ?? '',
   }
-  const pasted = kubeconfig.text.trim() !== ''
+  const pasted = needsKubeconfig && kubeconfig.text.trim() !== ''
   const bothKubeconfig = usesSa && pasted && !!text(refs.kubeconfig)
-  const bothCa = chosen === BUILTIN && !!text(endpoint.ca) && !!text(refs.ca)
+  const bothCa = byHand && !!text(endpoint.ca) && !!text(refs.ca)
   const bothToken = !usesSa && !!text(token) && !!text(refs.token)
-  const blocked = (pasted && !found) || bothKubeconfig || bothCa || bothToken
+  const blocked =
+    (!byHand && !picked) || (pasted && !found) || bothKubeconfig || bothCa || bothToken
 
   const edit = (patch: Partial<Endpoint>) => setEdits((e) => ({ ...e, ...patch }))
   const setRef = (patch: Partial<Refs>) => setRefs((r) => ({ ...r, ...patch }))
+
+  // A login and an address are for one cluster, so another choice forgets them.
+  function choose(c: InventoryCluster | null) {
+    setPicked(c)
+    setAnother(false)
+    setKubeconfig(EMPTY_KUBECONFIG)
+    setToken('')
+    setRefs(NO_REFS)
+    setEdits({})
+  }
 
   // The mutation takes no variables: TanStack Query keeps them in its cache,
   // and this request can hold a login.
@@ -177,7 +201,7 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
         name,
         inventory: chosen,
         argocd,
-        meta,
+        labels,
         strategy,
         kubeconfig: found?.payload ?? '',
         token,
@@ -191,6 +215,7 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
     onSuccess: (cluster) => {
       void qc.invalidateQueries({ queryKey: ['list', '/v1/clusters'] })
       void qc.invalidateQueries({ queryKey: ['summary'] })
+      void qc.invalidateQueries({ queryKey: ['inventories'] })
       onClose()
       void navigate(`/clusters/${encodeURIComponent(cluster)}`)
     },
@@ -201,56 +226,118 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
     if (!blocked && !mutation.isPending) mutation.mutate()
   }
 
+  // A form that changes while the user types in it would lose the text.
+  if (inventories.isPending) return <p role="status">Loading the inventories.</p>
+
   return (
     <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
-      <KubeconfigField
-        value={kubeconfig}
-        onChange={setKubeconfig}
-        loginUsed={usesSa}
-        hint={
-          usesSa
-            ? 'runtime-manager uses it for this request only and never stores it. The server and the CA come from it.'
-            : 'Only the server and the CA are read from it. It is not sent.'
-        }
-      />
+      {options.length > 0 && (
+        <Field
+          label="From"
+          hint={
+            byHand
+              ? undefined
+              : 'This inventory gives the address and the labels, and the kubeconfig when it has one.'
+          }
+        >
+          {(id) => (
+            <NativeSelect
+              id={id}
+              value={chosen}
+              onChange={(e) => {
+                setInventory(e.target.value)
+                choose(null)
+              }}
+            >
+              {options.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+              <option value={BUILTIN}>Paste a kubeconfig</option>
+            </NativeSelect>
+          )}
+        </Field>
+      )}
+      {!byHand && (
+        <InventoryClusterPicker
+          key={chosen}
+          inventory={chosen}
+          value={picked}
+          onChange={choose}
+          onPaste={() => {
+            setInventory(BUILTIN)
+            choose(null)
+          }}
+        />
+      )}
+      {fromInventory && usesSa && !!text(refs.kubeconfig) && (
+        <p className="text-sm">
+          runtime-manager uses the kubeconfig ref in Advanced, not the kubeconfig from{' '}
+          <span className="font-mono">{chosen}</span>.
+        </p>
+      )}
+      {fromInventory && usesSa && !text(refs.kubeconfig) && (
+        <div className="flex flex-col items-start gap-1.5">
+          <p className="text-sm">
+            runtime-manager gets the kubeconfig from <span className="font-mono">{chosen}</span>. It
+            uses it for this request only and never stores it.
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={() => setAnother(true)}>
+            Paste another one
+          </Button>
+        </div>
+      )}
+      {needsKubeconfig && (
+        <KubeconfigField
+          value={kubeconfig}
+          onChange={setKubeconfig}
+          loginUsed={usesSa}
+          hint={
+            !byHand
+              ? picked?.has_kubeconfig
+                ? 'runtime-manager uses it for this request only and never stores it.'
+                : `${chosen} has no kubeconfig of this cluster. runtime-manager uses this one for this request only and never stores it.`
+              : usesSa
+                ? 'runtime-manager uses it for this request only and never stores it. The server and the CA come from it.'
+                : 'Only the server and the CA are read from it. It is not sent.'
+          }
+        />
+      )}
+      {another && usesSa && !byHand && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="self-start"
+          onClick={() => choose(picked)}
+        >
+          Use the one from {chosen}
+        </Button>
+      )}
       {onlyLoginBad && (
         <p className="text-sm">
           You can still use its server and CA with a token: open Advanced and choose Login: Token.
         </p>
       )}
-      <Field
-        label="Name"
-        hint={
-          nameBad
-            ? 'Use lowercase letters, digits and dashes. Start and end with a letter or digit. Max 63 characters.'
-            : undefined
-        }
-      >
-        {(id) => (
-          <Input
-            id={id}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            autoComplete="off"
-            aria-invalid={nameBad}
-            className="font-mono"
-          />
-        )}
-      </Field>
-      {names.length > 0 && (
+      {byHand && (
         <Field
-          label="Inventory"
-          hint="An inventory gives the environment, provider, labels and endpoint."
+          label="Name"
+          hint={
+            nameBad
+              ? 'Use lowercase letters, digits and dashes. Start and end with a letter or digit. Max 63 characters.'
+              : undefined
+          }
         >
           {(id) => (
-            <NativeSelect id={id} value={chosen} onChange={(e) => setInventory(e.target.value)}>
-              {names.map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-              <option value={BUILTIN}>builtin (enter the details here)</option>
-            </NativeSelect>
+            <Input
+              id={id}
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+              autoComplete="off"
+              aria-invalid={nameBad}
+              className="font-mono"
+            />
           )}
         </Field>
       )}
@@ -266,7 +353,9 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
           </NativeSelect>
         )}
       </Field>
-      {chosen === BUILTIN && <ClusterFields value={meta} onChange={setMeta} />}
+      {byHand && (
+        <KeyValueRows label="Labels" rows={labels} onChange={setLabels} addLabel="Add label" />
+      )}
 
       <Button
         type="button"
@@ -360,7 +449,7 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
                 />
               </>
             )}
-            {chosen === BUILTIN && (
+            {byHand && (
               <>
                 <TextField
                   label="Server for ArgoCD"

@@ -8,11 +8,14 @@ import (
 	"net/http"
 	"strings"
 
+	"k8s.io/client-go/rest"
+
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/inventory"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	invhttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/inventory/http"
+	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/kubeconfig"
 )
 
 // maxGets is how many clusters of the list are read one by one.
@@ -51,7 +54,45 @@ func checkInventory(ctx context.Context, c *checker) error {
 	}
 
 	_, err = inv.Get(ctx, missing)
-	c.notFound(err, adapter.ErrNotFound)
+	c.notFound("not-found", err, adapter.ErrNotFound)
+
+	// An inventory without kubeconfigs answers 404 too.
+	_, err = inv.Kubeconfig(ctx, missing)
+	c.notFound("no-kubeconfig", err, adapter.ErrNotFound)
+	if c.o.KubeconfigOf == "" {
+		c.skip("give --kubeconfig-of with the name of a cluster", "kubeconfig")
+		return nil
+	}
+	kc, err := inv.Kubeconfig(ctx, c.o.KubeconfigOf)
+	reasons = c.answer(err, http.MethodGet, "/clusters/x/kubeconfig")
+	if len(reasons) == 0 {
+		reasons = checkKubeconfig(kc)
+	}
+	c.result("kubeconfig", reasons)
+	return nil
+}
+
+// checkKubeconfig makes a client from kc, as a login does, and drops it. It
+// calls no cluster. A kubeconfig with no login gives a client too, so the login
+// is checked on its own.
+func checkKubeconfig(kc []byte) []string {
+	rc, err := kubeconfig.RESTConfig(kc)
+	if err != nil {
+		var ke *kubeconfig.Error
+		if errors.As(err, &ke) {
+			return []string{ke.Msg} // it never holds text of the kubeconfig
+		}
+		return []string{"it cannot be used"}
+	}
+	if !rest.IsConfigTransportTLS(*rc) {
+		return []string{"cluster.server must start with https://, or the login is not sent"} // by client-go
+	}
+	if rc.BearerToken == "" && (len(rc.CertData) == 0 || len(rc.KeyData) == 0) && (rc.Username == "" || rc.Password == "") {
+		return []string{"the user of current-context has no token, client certificate or password"}
+	}
+	if _, err := kubeconfig.Clientset(kc, invhttp.Timeout); err != nil {
+		return []string{"no client can be made from it: check the certificates and the key"}
+	}
 	return nil
 }
 
@@ -149,9 +190,8 @@ func differences(got, want adapter.InventoryCluster) []string {
 		name string
 		same bool
 	}{
-		{"env", got.Env == want.Env},
-		{"provider", got.Provider == want.Provider},
 		{"labels", maps.Equal(got.Labels, want.Labels)},
+		{"has_kubeconfig", got.HasKubeconfig == want.HasKubeconfig},
 		{"endpoint", inventory.SameEndpoint(got.Endpoint, want.Endpoint)},
 	} {
 		if !f.same {

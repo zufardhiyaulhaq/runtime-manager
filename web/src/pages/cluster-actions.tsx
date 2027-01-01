@@ -127,16 +127,34 @@ const MODES: { value: Mode; text: string }[] = [
 const CLEANUP =
   'https://github.com/zufardhiyaulhaq/runtime-manager/blob/main/docs/concepts/clusters.md#the-serviceaccount-on-the-cluster'
 
+// inventoryOf is the inventory that can give a kubeconfig, or '' when the cluster has
+// none.
+const inventoryOf = (name?: string) => (name === 'builtin' ? '' : (name ?? ''))
+
+// kubeconfigHint says when a change of the login needs a pasted kubeconfig.
+export const kubeconfigHint = (inventory?: string) =>
+  inventoryOf(inventory)
+    ? `Leave it empty to get it from ${inventory}, when it has one.`
+    : 'Needed when the cluster was onboarded with a pasted kubeconfig.'
+
 // OffboardDialog offboards an onboarded cluster, or releases an adopted one.
 // madeAccount: runtime-manager made a ServiceAccount on the cluster.
 export function OffboardDialog({
   cluster,
   adopted,
   madeAccount,
+  inventory,
   etag,
   open,
   onOpenChange,
-}: Dialog & { cluster: string; adopted: boolean; madeAccount: boolean; etag: string }) {
+}: Dialog & {
+  cluster: string
+  adopted: boolean
+  madeAccount: boolean
+  inventory?: string
+  etag: string
+}) {
+  const source = inventoryOf(inventory)
   // The parent passes the ETag it saw when the dialog opened.
   const navigate = useNavigate()
   const title = adopted ? 'Release cluster' : 'Offboard cluster'
@@ -191,8 +209,9 @@ export function OffboardDialog({
       </fieldset>
       {madeAccount && (
         <p className="text-sm">
-          If this cluster was onboarded with a pasted kubeconfig, runtime-manager cannot log in to
-          it any more. Then its ServiceAccount stays on the cluster and the token keeps working,
+          {source
+            ? `runtime-manager asks ${source} for a kubeconfig, to remove its ServiceAccount from the cluster. When ${source} has none or does not answer, the ServiceAccount stays and its token keeps working, `
+            : 'If this cluster was onboarded with a pasted kubeconfig, runtime-manager cannot log in to it any more. Then its ServiceAccount stays on the cluster and the token keeps working, '}
           with cluster-admin, unless you chose another role.{' '}
           <a href={CLEANUP} target="_blank" rel="noreferrer" className="font-medium underline">
             How to remove them
@@ -209,6 +228,7 @@ export function OffboardDialog({
 // keeps them in its cache.
 export function RotateDialog({
   cluster,
+  inventory,
   etag,
   open,
   onOpenChange,
@@ -216,6 +236,7 @@ export function RotateDialog({
   onPartlySaved,
 }: Dialog & {
   cluster: string
+  inventory?: string
   etag: string
   onRotated: () => void
   onPartlySaved: () => Promise<void>
@@ -261,7 +282,7 @@ export function RotateDialog({
       <KubeconfigField
         value={kubeconfig}
         onChange={setKubeconfig}
-        hint="Needed when the cluster was onboarded with a pasted kubeconfig. It is used for this request only and never stored."
+        hint={`${kubeconfigHint(inventory)} It is used for this request only and never stored.`}
       />
       {mutation.error && <MutationError error={mutation.error} />}
     </ConfirmDialog>

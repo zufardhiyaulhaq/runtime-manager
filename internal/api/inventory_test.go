@@ -21,6 +21,11 @@ type testInventory struct {
 	err      error
 	getName  string
 	gets     int
+	// kubeconfigs has the kubeconfig of a cluster by its name, and kcErr makes
+	// the call for one fail. kcAsks counts these calls.
+	kubeconfigs map[string]string
+	kcErr       error
+	kcAsks      int
 }
 
 func (f *testInventory) Name() string { return "inv1" }
@@ -40,6 +45,27 @@ func (f *testInventory) Get(_ context.Context, name string) (adapter.InventoryCl
 		c.Name = f.getName
 	}
 	return c, nil
+}
+
+func (f *testInventory) Kubeconfig(_ context.Context, name string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.kcAsks++
+	if f.kcErr != nil {
+		return nil, f.kcErr
+	}
+	kc, ok := f.kubeconfigs[name]
+	if !ok {
+		return nil, fmt.Errorf("test inventory: %w", adapter.ErrNotFound)
+	}
+	return []byte(kc), nil
+}
+
+// asks is how many times the inventory was asked for a kubeconfig.
+func (f *testInventory) asks() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.kcAsks
 }
 
 func (f *testInventory) List(context.Context) ([]adapter.InventoryCluster, error) {
@@ -70,15 +96,15 @@ func (f *testInventory) calls() int {
 
 // invCluster is what inv1 knows about a cluster.
 func invCluster(name string) adapter.InventoryCluster {
-	return adapter.InventoryCluster{Name: name, Env: "prod", Provider: "cloud-a", Labels: map[string]string{"team": "x"},
+	return adapter.InventoryCluster{Name: name, Labels: map[string]string{"team": "x"},
 		Endpoint: adapter.Endpoint{Server: "https://10.0.0.20:6443/", CAData: "Y2E="}}
 }
 
-// inventoryBody onboards name from inventory inv; it has no env, provider,
-// labels or endpoint.
+// inventoryBody onboards name from inventory inv; it has no labels
+// or endpoint.
 func inventoryBody(name, argo, inv string) map[string]any {
 	b := onboardBody(name, argo)
-	for _, k := range []string{"env", "provider", "labels", "argocd_endpoint"} {
+	for _, k := range []string{"labels", "argocd_endpoint"} {
 		delete(b, k)
 	}
 	b["inventory"] = inv
@@ -96,7 +122,7 @@ func TestOnboardFromInventory(t *testing.T) {
 	got := r.json(t)
 	ep, _ := got["argocd_endpoint"].(map[string]any)
 	labels, _ := got["labels"].(map[string]any)
-	if got["inventory"] != "inv1" || got["env"] != "prod" || got["provider"] != "cloud-a" || labels["team"] != "x" || len(labels) != 1 ||
+	if got["inventory"] != "inv1" || labels["team"] != "x" || len(labels) != 1 ||
 		ep["server"] != "https://10.0.0.20:6443" || ep["ca_data"] != "Y2E=" || got["state"] != "READY" {
 		t.Fatalf("cluster = %s", r.Body)
 	}
@@ -130,8 +156,6 @@ func TestOnboardInventoryWithFieldsIs400(t *testing.T) {
 	h.seedArgoCD("a1")
 	h.inv.set(invCluster("c1"))
 	for field, v := range map[string]any{
-		"env":             "prod",
-		"provider":        "cloud-a",
 		"labels":          map[string]string{},
 		"argocd_endpoint": map[string]any{"server": "https://10.0.0.20:6443"},
 	} {
@@ -234,7 +258,7 @@ func TestOnboardInvalidLabelsIs422(t *testing.T) {
 }
 
 // A later POST may move a READY cluster to an inventory (D3). The inventory
-// then owns env, provider and labels; the endpoint must be the same.
+// then owns the labels; the endpoint must be the same.
 func TestOnboardMovesClusterToInventory(t *testing.T) {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
@@ -255,7 +279,7 @@ func TestOnboardMovesClusterToInventory(t *testing.T) {
 	r := h.do("POST", "/v1/clusters", inventoryBody("c1", "a1", "inv1"))
 	got := r.json(t)
 	labels, _ := got["labels"].(map[string]any)
-	if r.Code != 200 || got["inventory"] != "inv1" || got["provider"] != "cloud-a" || labels["team"] != "x" || got["state"] != "READY" {
+	if r.Code != 200 || got["inventory"] != "inv1" || labels["team"] != "x" || got["state"] != "READY" {
 		t.Fatalf("move: %d %s", r.Code, r.Body)
 	}
 	if etag(r) == before {
@@ -270,7 +294,7 @@ func TestOnboardMovesClusterToInventory(t *testing.T) {
 	}
 	// And back: builtin with the same fields as now.
 	b := onboardBody("c1", "a1")
-	b["provider"], b["labels"] = "cloud-a", map[string]string{"team": "x"}
+	b["labels"] = map[string]string{"team": "x"}
 	if r := h.do("POST", "/v1/clusters", b); r.Code != 200 || r.json(t)["inventory"] != "builtin" {
 		t.Errorf("back to builtin: %d %s", r.Code, r.Body)
 	}

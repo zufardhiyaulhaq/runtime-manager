@@ -16,7 +16,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/inline"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/satoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/db"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
@@ -56,7 +55,7 @@ func dbCreds(t *testing.T) adapter.CredentialStore {
 }
 
 func cluster(strategy string) store.Cluster {
-	return store.Cluster{Name: "c1", AuthStrategy: strategy, AuthConfig: json.RawMessage(`{}`), AccessProvider: "inline", AccessConfig: json.RawMessage(`{}`)}
+	return store.Cluster{Name: "c1", AuthStrategy: strategy, AuthConfig: json.RawMessage(`{}`), AccessConfig: json.RawMessage(`{}`)}
 }
 
 func TestLoginCAFromRef(t *testing.T) {
@@ -98,7 +97,6 @@ func TestLoginNeedsKubeconfig422(t *testing.T) {
 	sa := satoken.New(satoken.Options{TokenWait: time.Second, Clientset: func([]byte) (kubernetes.Interface, error) { return fake.NewSimpleClientset(), nil }})
 	d := clusterlogin.Deps{
 		Strategies: map[string]adapter.ClusterAuthStrategy{"serviceaccount-token": sa},
-		Access:     map[string]adapter.ClusterAccessProvider{"inline": inline.New(creds)},
 		Creds:      creds,
 	}
 	_, err := d.Login(ctx, cluster("serviceaccount-token"), adapter.Endpoint{Server: "https://10.0.0.10:6443"}, clusterlogin.Input{})

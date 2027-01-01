@@ -34,7 +34,7 @@ func (m *memInventory) Get(ctx context.Context, name string) (adapter.InventoryC
 	for _, c := range m.clusters {
 		if c.Name == name {
 			if m.mangle {
-				c.Env = "other"
+				c.HasKubeconfig = !c.HasKubeconfig
 			}
 			return c, nil
 		}

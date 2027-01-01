@@ -22,34 +22,50 @@ type CatalogSyncer interface {
 
 // CatalogLoop is how a catalog source syncs. Key changes with each change of the
 // source, and then its loop starts again.
-type CatalogLoop = catalog.Loop
+type CatalogLoop = store.SyncLoop
 
-// catalogListRetry is the wait after a list of the sources that failed.
-const catalogListRetry = 5 * time.Second
+// listRetry is the wait after a list of the loops that failed.
+const listRetry = 5 * time.Second
 
-// catalogLoops runs one sync loop for each catalog source, and follows the list of
-// the sources.
-type catalogLoops struct {
-	m       *Manager
+// syncLoops runs one loop for each catalog source, or for each inventory, and
+// follows the list of them.
+type syncLoops struct {
+	m    *Manager
+	what string // for the log
+	// list returns the loops that must run now, by name.
+	list func(ctx context.Context) (map[string]store.SyncLoop, error)
+	// one is the loop of one name. It runs until ctx ends.
+	one func(ctx context.Context, name string, every time.Duration, trigger <-chan struct{})
+	// payload is the notification of a changed list. triggerPrefix and a name is
+	// the one that asks for a sync now; "" means that there is none.
+	payload, triggerPrefix string
+
 	changed chan struct{} // the list may have changed
 
 	mu       sync.Mutex
 	triggers map[string]chan struct{} // of each running loop
 }
 
-func newCatalogLoops(m *Manager) *catalogLoops {
-	return &catalogLoops{m: m, changed: make(chan struct{}, 1), triggers: map[string]chan struct{}{}}
+func (m *Manager) catalogLoops() *syncLoops {
+	return &syncLoops{m: m, what: "catalog sources", list: m.d.Catalog.Loops, one: m.syncCatalog,
+		payload: store.CatalogSourcesPayload, triggerPrefix: catalog.SyncPayloadPrefix,
+		changed: make(chan struct{}, 1), triggers: map[string]chan struct{}{}}
 }
 
-// notified handles a notification for the catalog and reports whether it was one.
+func (m *Manager) inventoryLoops() *syncLoops {
+	return &syncLoops{m: m, what: "inventories", list: m.d.Inventory.Loops, one: m.resyncInventory,
+		payload: store.InventoriesPayload, changed: make(chan struct{}, 1), triggers: map[string]chan struct{}{}}
+}
+
+// notified handles a notification for these loops and reports whether it was one.
 // A trigger for a source with no loop is dropped: a new loop starts with a sync.
-func (l *catalogLoops) notified(payload string) bool {
-	if payload == store.CatalogSourcesPayload {
+func (l *syncLoops) notified(payload string) bool {
+	if payload == l.payload {
 		poke(l.changed)
 		return true
 	}
-	name, ok := strings.CutPrefix(payload, catalog.SyncPayloadPrefix)
-	if !ok {
+	name, ok := strings.CutPrefix(payload, l.triggerPrefix)
+	if !ok || l.triggerPrefix == "" {
 		return false
 	}
 	l.mu.Lock()
@@ -69,9 +85,9 @@ func poke(c chan struct{}) {
 }
 
 // run starts, restarts and stops loops until ctx ends, and then waits for them.
-func (l *catalogLoops) run(ctx context.Context) {
+func (l *syncLoops) run(ctx context.Context) {
 	type loop struct {
-		CatalogLoop
+		store.SyncLoop
 		cancel context.CancelFunc
 	}
 	running := map[string]loop{}
@@ -87,7 +103,7 @@ func (l *catalogLoops) run(ctx context.Context) {
 		delete(l.triggers, name)
 		l.mu.Unlock()
 	}
-	start := func(name string, c CatalogLoop) {
+	start := func(name string, c store.SyncLoop) {
 		lctx, cancel := context.WithCancel(ctx)
 		trigger, done, before := make(chan struct{}, 1), make(chan struct{}), ended[name]
 		running[name], ended[name] = loop{c, cancel}, done
@@ -102,22 +118,22 @@ func (l *catalogLoops) run(ctx context.Context) {
 			if before != nil {
 				<-before // the old sync may still write
 			}
-			l.m.syncCatalog(lctx, name, c.Every, trigger)
+			l.one(lctx, name, c.Every, trigger)
 		}()
 	}
 
 	for {
-		wait := l.m.d.CatalogListEvery
-		want, err := l.m.d.Catalog.Loops(ctx)
+		wait := l.m.d.ListEvery
+		want, err := l.list(ctx)
 		if err != nil {
 			// Not an empty list: every loop goes on.
 			if ctx.Err() == nil {
-				l.m.d.Logger.Warn("reconciler: list the catalog sources", "err", err)
+				l.m.d.Logger.Warn("reconciler: list the "+l.what, "err", err)
 			}
-			wait = min(wait, catalogListRetry)
+			wait = min(wait, listRetry)
 		} else {
 			for name, r := range running {
-				if want[name] != r.CatalogLoop {
+				if want[name] != r.SyncLoop {
 					stop(name)
 				}
 			}

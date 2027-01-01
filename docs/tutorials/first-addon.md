@@ -9,7 +9,7 @@ export TOKEN=...   # the admin token
 
 ## Before you start
 
-The `serviceaccount-token` login needs an admin kubeconfig of the target cluster. runtime-manager uses it once to make the ServiceAccount and its token, and never stores it. The pods of runtime-manager must reach the `server` in it. It must hold its token or certificates inline, and must run no command: see [what a kubeconfig may hold](../concepts/access-providers.md#what-a-kubeconfig-may-hold).
+The `serviceaccount-token` login needs an admin kubeconfig of the target cluster. runtime-manager uses it once to make the ServiceAccount and its token, and never stores it. The pods of runtime-manager must reach the `server` in it. It must hold its token or certificates inline, and must run no command: see [what a kubeconfig may hold](../concepts/clusters.md#what-a-kubeconfig-may-hold).
 
 ## 1. Onboard a cluster
 
@@ -65,8 +65,7 @@ Give the cluster a name, the ArgoCD instance, and how ArgoCD logs in to it. `ser
 curl -X POST $RM/v1/clusters -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
   "name": "c1",
   "argocd_instance": "main",
-  "env": "dev",
-  "provider": "onprem",
+  "labels": {"env": "dev", "provider": "onprem"},
   "argocd_endpoint": {"server": "https://10.0.0.10:6443"},
   "auth": {"strategy": "serviceaccount-token"},
   "access": {"kubeconfig_ref": "k8s-secret://runtime-manager-kubeconfigs/c1-kubeconfig/kubeconfig"}

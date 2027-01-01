@@ -83,11 +83,15 @@ func run(t *testing.T, kind string, s *service, o adaptercheck.Options) (out str
 	return strings.ReplaceAll(b.String(), ts.URL+"/rm", "URL"), failed
 }
 
-var kinds = []string{"access", "approval", "catalog", "events", "inventory"}
+// noKubeconfig are the last lines of the check of an inventory without
+// --kubeconfig-of.
+var noKubeconfig = []string{"PASS no-kubeconfig", "SKIP kubeconfig: give --kubeconfig-of with the name of a cluster"}
+
+var kinds = []string{"approval", "catalog", "events", "inventory"}
 
 // options has what each kind needs to run.
 func options(token string) adaptercheck.Options {
-	return adaptercheck.Options{Token: token, Secret: []byte(secret), Request: []byte(request), CreateTicket: true}
+	return adaptercheck.Options{Token: token, Secret: []byte(secret), KubeconfigOf: "a", CreateTicket: true}
 }
 
 // expect compares the whole output, so that a test also sees the other checks.
@@ -102,7 +106,7 @@ func expect(t *testing.T, out string, failed bool, want ...string) {
 }
 
 const (
-	clusterA = `{"name":"a","env":"prod","labels":{"team":"x"},"endpoint":{"server":"https://10.0.0.1:6443","ca_data":"Y2E="}}`
+	clusterA = `{"name":"a","labels":{"env":"prod","team":"x"},"has_kubeconfig":true,"endpoint":{"server":"https://10.0.0.1:6443","ca_data":"Y2E="}}`
 	clusterB = `{"name":"b","endpoint":{"server":"https://10.0.0.2:6443"}}`
 )
 
@@ -121,7 +125,7 @@ func inventory(list string, more ...string) *service {
 func TestInventoryGood(t *testing.T) {
 	s := inventory(clusterA + "," + clusterB)
 	out, failed := run(t, "inventory", s, adaptercheck.Options{Token: "tok-1"})
-	expect(t, out, failed, "PASS list", "PASS names", "PASS labels", "PASS get", "PASS not-found")
+	expect(t, out, failed, "PASS list", "PASS names", "PASS labels", "PASS get", "PASS not-found", noKubeconfig[0], noKubeconfig[1])
 	for _, c := range s.calls {
 		if c.auth != "Bearer tok-1" {
 			t.Errorf("%s: Authorization = %q", c.line, c.auth)
@@ -144,11 +148,11 @@ func TestInventoryTolerant(t *testing.T) {
 		}},
 		"text after the JSON": inventory(clusterA, "GET /rm/clusters", `{"clusters":[`+clusterA+`]} bye`),
 		"an endpoint with a slash at the end, null and unknown fields": inventory(clusterA, "GET /rm/clusters/a",
-			`{"name":"a","env":"prod","provider":null,"labels":{"team":"x"},"size":3,"endpoint":{"server":"https://10.0.0.1:6443/","ca_data":"Y2E=","proxy_url":null}}`),
+			`{"name":"a","labels":{"env":"prod","team":"x"},"has_kubeconfig":true,"size":3,"endpoint":{"server":"https://10.0.0.1:6443/","ca_data":"Y2E=","proxy_url":null}}`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, failed := run(t, "inventory", s, adaptercheck.Options{})
-			expect(t, out, failed, "PASS list", "PASS names", "PASS labels", "PASS get", "PASS not-found")
+			expect(t, out, failed, "PASS list", "PASS names", "PASS labels", "PASS get", "PASS not-found", noKubeconfig[0], noKubeconfig[1])
 		})
 	}
 }
@@ -161,15 +165,15 @@ func TestInventoryNameIsNotADNSLabel(t *testing.T) {
 	out, failed := run(t, "inventory", s, adaptercheck.Options{})
 	expect(t, out, failed, "PASS list",
 		`FAIL names: cluster "b/c d": runtime-manager cannot onboard this cluster: a cluster name must be a DNS label`,
-		"PASS labels", "PASS get", "PASS not-found")
+		"PASS labels", "PASS get", "PASS not-found", noKubeconfig[0], noKubeconfig[1])
 }
 
 // The list can change while the clusters are read one by one.
 func TestInventoryChangesDuringTheCheck(t *testing.T) {
 	list := func(clusters ...string) string { return `{"clusters":[` + strings.Join(clusters, ",") + `]}` }
 	newA := strings.Replace(clusterA, "prod", "dev", 1)
-	differs := []string{"PASS list", "PASS names", "PASS labels", `FAIL get: cluster "a": not the same as in the list: env`, "PASS not-found"}
-	good := []string{"PASS list", "PASS names", "PASS labels", "PASS get", "PASS not-found"}
+	differs := []string{"PASS list", "PASS names", "PASS labels", `FAIL get: cluster "a": not the same as in the list: labels`, "PASS not-found", noKubeconfig[0], noKubeconfig[1]}
+	good := []string{"PASS list", "PASS names", "PASS labels", "PASS get", "PASS not-found", noKubeconfig[0], noKubeconfig[1]}
 	for name, c := range map[string]struct {
 		first, second string
 		a             answer // of GET /clusters/a
@@ -183,10 +187,10 @@ func TestInventoryChangesDuringTheCheck(t *testing.T) {
 		"still differs":             {list(clusterA, clusterB), list(clusterA, clusterB), answer{200, newA}, 2, differs},
 		"the second list is broken": {list(clusterA, clusterB), `{}`, answer{200, newA}, 2, differs},
 		"still in the list": {list(clusterA, clusterB), list(clusterA, clusterB), answer{404, ""}, 2,
-			[]string{"PASS list", "PASS names", "PASS labels", `FAIL get: cluster "a": GET URL/clusters/<name> answered 404: not found`, "PASS not-found"}},
+			[]string{"PASS list", "PASS names", "PASS labels", `FAIL get: cluster "a": GET URL/clusters/<name> answered 404: not found`, "PASS not-found", noKubeconfig[0], noKubeconfig[1]}},
 		// The server refuses this answer, whatever is in the list.
 		"another name and gone": {list(clusterA, clusterB), list(clusterB), answer{200, clusterB}, 1,
-			[]string{"PASS list", "PASS names", "PASS labels", `FAIL get: cluster "a": the answer has the name "b"`, "PASS not-found"}},
+			[]string{"PASS list", "PASS names", "PASS labels", `FAIL get: cluster "a": the answer has the name "b"`, "PASS not-found", noKubeconfig[0], noKubeconfig[1]}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lists := 0
@@ -217,17 +221,17 @@ func TestInventoryChangesDuringTheCheck(t *testing.T) {
 
 func TestInventoryEmpty(t *testing.T) {
 	out, failed := run(t, "inventory", inventory(""), adaptercheck.Options{})
-	expect(t, out, failed, "PASS list", "PASS names", "PASS labels", "SKIP get: the list has no cluster", "PASS not-found")
+	expect(t, out, failed, "PASS list", "PASS names", "PASS labels", "SKIP get: the list has no cluster", "PASS not-found", noKubeconfig[0], noKubeconfig[1])
 }
 
 func TestInventoryBad(t *testing.T) {
 	listFails := func(reason string) []string {
-		return []string{"FAIL list: " + reason, "SKIP names: needs list", "SKIP labels: needs list", "SKIP get: needs list", "PASS not-found"}
+		return []string{"FAIL list: " + reason, "SKIP names: needs list", "SKIP labels: needs list", "SKIP get: needs list", "PASS not-found", noKubeconfig[0], noKubeconfig[1]}
 	}
 	cluster := func(endpoint string) string { return `{"name":"a","endpoint":` + endpoint + `}` }
 	badLabel := `{"name":"a","labels":{"Bad Key":"x"},"endpoint":{"server":"https://10.0.0.1:6443"}}`
 	get := func(reason string) []string {
-		return []string{"PASS list", "PASS names", "PASS labels", "FAIL get: " + reason, "PASS not-found"}
+		return []string{"PASS list", "PASS names", "PASS labels", "FAIL get: " + reason, "PASS not-found", noKubeconfig[0], noKubeconfig[1]}
 	}
 	for name, c := range map[string]struct {
 		s    *service
@@ -238,7 +242,7 @@ func TestInventoryBad(t *testing.T) {
 		"no list":        {inventory("", "GET /rm/clusters", `{}`), listFails("/clusters: required")},
 		"not JSON":       {inventory("", "GET /rm/clusters", `<html>`), listFails("GET URL/clusters: the answer is not the expected JSON")},
 		"too large":      {inventory("", "GET /rm/clusters", `{"clusters":[], "x":"`+strings.Repeat("x", 8<<20)+`"}`), listFails("GET URL/clusters: the answer is larger than 8 MiB")},
-		"2 wrong types":  {inventory(`{"name":"a","env":5,"endpoint":{"server":7}}`), listFails("/clusters/0/endpoint/server: type; /clusters/0/env: type")},
+		"2 wrong types":  {inventory(`{"name":"a","has_kubeconfig":"yes","endpoint":{"server":7}}`), listFails("/clusters/0/endpoint/server: type; /clusters/0/has_kubeconfig: type")},
 		"server not URL": {inventory(cluster(`{"server":"10.0.0.1"}`)), listFails(`cluster "a": endpoint.server must be an http or https URL with a host`)},
 		"password in the server": {inventory(cluster(`{"server":"https://u:CANARY@10.0.0.1"}`)),
 			listFails(`cluster "a": endpoint.server must not hold a user or a password: every viewer can read it`)},
@@ -246,17 +250,17 @@ func TestInventoryBad(t *testing.T) {
 			listFails(`cluster "a": endpoint.proxy_url must be an http, https or socks5 URL with a host`)},
 		"CA not base64": {inventory(cluster(`{"server":"https://10.0.0.1","ca_data":"-----BEGIN"}`)), listFails(`cluster "a": endpoint.ca_data is not base64`)},
 		"duplicate names": {inventory(clusterA + "," + clusterA), []string{"PASS list",
-			`FAIL names: the list has cluster "a" more than once`, "PASS labels", "SKIP get: needs names", "PASS not-found"}},
+			`FAIL names: the list has cluster "a" more than once`, "PASS labels", "SKIP get: needs names", "PASS not-found", noKubeconfig[0], noKubeconfig[1]}},
 		"bad label": {inventory(badLabel, "GET /rm/clusters/a", badLabel), []string{"PASS list", "PASS names",
 			`FAIL labels: cluster "a": label key "Bad Key" is not valid: name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')`,
-			"PASS get", "PASS not-found"}},
-		"get differs": {inventory(clusterA, "GET /rm/clusters/a", `{"name":"a","env":"dev","provider":"p","endpoint":{"server":"https://10.0.0.9:6443"}}`),
-			get(`cluster "a": not the same as in the list: env, provider, labels, endpoint`)},
+			"PASS get", "PASS not-found", noKubeconfig[0], noKubeconfig[1]}},
+		"get differs": {inventory(clusterA, "GET /rm/clusters/a", `{"name":"a","endpoint":{"server":"https://10.0.0.9:6443"}}`),
+			get(`cluster "a": not the same as in the list: labels, has_kubeconfig, endpoint`)},
 		"get of another cluster": {inventory(clusterA, "GET /rm/clusters/a", clusterB), get(`cluster "a": the answer has the name "b"`)},
 		"get breaks the file":    {inventory(clusterA, "GET /rm/clusters/a", `{"name":"a","endpoint":{}}`), get(`cluster "a": /endpoint/server: required`)},
 		"get does not know it":   {inventory(`{"name":"z","endpoint":{"server":"https://10.0.0.1"}}`), get(`cluster "z": GET URL/clusters/<name> answered 404: not found`)},
 		"unknown name answers 200": {inventory(clusterA, "GET /rm/clusters/adapter-check-missing", clusterA), []string{"PASS list", "PASS names", "PASS labels", "PASS get",
-			"FAIL not-found: the service answered 200 for a cluster that it does not know, want 404"}},
+			"FAIL not-found: the service answered 200 for a cluster that it does not know, want 404", noKubeconfig[0], noKubeconfig[1]}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, failed := run(t, "inventory", c.s, adaptercheck.Options{})
@@ -276,7 +280,7 @@ func TestInventoryGetsAtMost20(t *testing.T) {
 	}
 	s.answers["GET /rm/clusters"] = answer{200, `{"clusters":[` + strings.Join(list, ",") + `]}`}
 	out, failed := run(t, "inventory", s, adaptercheck.Options{})
-	expect(t, out, failed, "PASS list", "PASS names", "PASS labels", "PASS get", "PASS not-found")
+	expect(t, out, failed, "PASS list", "PASS names", "PASS labels", "PASS get", "PASS not-found", noKubeconfig[0], noKubeconfig[1])
 	gets := 0
 	for _, c := range s.calls {
 		if strings.HasPrefix(c.line, "GET /rm/clusters/c") {
@@ -294,7 +298,7 @@ func TestServiceTextIsQuotedAndCut(t *testing.T) {
 	c := `{"name":` + string(name) + `,"endpoint":{"server":"https://10.0.0.1"}}`
 	out, _ := run(t, "inventory", inventory(c+","+c), adaptercheck.Options{})
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 5 || !strings.HasPrefix(lines[1], `FAIL names: the list has cluster "a\nPASS names\x1b[2Jxxx`) ||
+	if len(lines) != 7 || !strings.HasPrefix(lines[1], `FAIL names: the list has cluster "a\nPASS names\x1b[2Jxxx`) ||
 		!strings.Contains(lines[1], `x" more than once; cluster "a\nPASS names\x1b[2Jxxx`) ||
 		!strings.HasSuffix(lines[1], "a cluster name must be a DNS label") || len(lines[1]) > 1000 {
 		t.Errorf("output:\n%.2000s", out)
@@ -309,8 +313,6 @@ func TestServiceTextIsQuotedAndCut(t *testing.T) {
 		t.Errorf("line: %s", line)
 	}
 }
-
-const request = `{"cluster":{"name":"a","env":"prod","provider":"","labels":{"team":"x"},"endpoint":{"server":"https://10.0.0.1:6443","ca_data":"Y2E="},"access_config":{"kubeconfig_ref":"db://k/a"}}}`
 
 // kubeconfig is a kubeconfig with these fields of the user (a YAML flow map).
 func kubeconfig(user string) string {
@@ -330,49 +332,29 @@ func kubeconfigAnswer(kc string) answer {
 	return answer{200, `{"kubeconfig":"` + base64.StdEncoding.EncodeToString([]byte(kc)) + `"}`}
 }
 
-// access answers a for the cluster of request, and missing for any other.
-func access(a, missing answer) *service {
-	return &service{handle: func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		out := missing
-		if strings.Contains(string(b), `"name":"a"`) {
-			out = a
-		}
-		w.WriteHeader(out.status)
-		_, _ = io.WriteString(w, out.body)
-	}}
+// withKubeconfig is a good inventory that answers a for the kubeconfig of cluster a.
+func withKubeconfig(a answer) *service {
+	s := inventory(clusterA)
+	s.answers["GET /rm/clusters/a/kubeconfig"] = a
+	return s
 }
 
-func TestAccessGood(t *testing.T) {
-	s := access(kubeconfigAnswer(kubeconfig(`{token: t}`)), answer{404, ""})
-	out, failed := run(t, "access", s, adaptercheck.Options{Token: "tok-1", Request: []byte(request)})
-	expect(t, out, failed, "PASS request", "PASS kubeconfig", "PASS not-found")
+var goodInventory = []string{"PASS list", "PASS names", "PASS labels", "PASS get", "PASS not-found", "PASS no-kubeconfig"}
 
-	// The calls are the ones of the server.
-	missing := strings.NewReplacer(`"name":"a"`, `"name":"adapter-check-missing"`, "https://10.0.0.1:6443", "https://adapter-check.invalid").Replace(request)
-	want := []call{{"POST /rm/kubeconfig", "Bearer tok-1", request}, {"POST /rm/kubeconfig", "Bearer tok-1", missing}}
-	if len(s.calls) != 2 || s.calls[0] != want[0] || s.calls[1] != want[1] {
-		t.Errorf("calls = %q\nwant %q", s.calls, want)
-	}
-}
-
-// A service can find the kubeconfig by access_config and not look at the name.
-func TestAccessFindsByAccessConfig(t *testing.T) {
-	for _, status := range []int{200, 201} {
-		good := kubeconfigAnswer(kubeconfig(`{username: u, password: p}`))
-		good.status = status
-		out, failed := run(t, "access", access(good, good), adaptercheck.Options{Request: []byte(request)})
-		expect(t, out, failed, "PASS request", "PASS kubeconfig",
-			"SKIP not-found: the service answered for an unknown cluster; it may find the kubeconfig by access_config")
-	}
-}
-
-// A client certificate with its key is a login too.
-func TestAccessClientCertificate(t *testing.T) {
+func TestInventoryKubeconfigGood(t *testing.T) {
 	cert, key := clientCertificate(t)
-	kc := kubeconfig(`{client-certificate-data: ` + cert + `, client-key-data: ` + key + `}`)
-	out, failed := run(t, "access", access(kubeconfigAnswer(kc), answer{404, ""}), adaptercheck.Options{Request: []byte(request)})
-	expect(t, out, failed, "PASS request", "PASS kubeconfig", "PASS not-found")
+	for name, user := range map[string]string{
+		"token":       `{token: t}`,
+		"password":    `{username: u, password: p}`,
+		"certificate": `{client-certificate-data: ` + cert + `, client-key-data: ` + key + `}`,
+	} {
+		s := withKubeconfig(kubeconfigAnswer(kubeconfig(user)))
+		out, failed := run(t, "inventory", s, adaptercheck.Options{Token: "tok-1", KubeconfigOf: "a"})
+		expect(t, out, failed, append(goodInventory, "PASS kubeconfig")...)
+		if last := s.calls[len(s.calls)-1]; last.line != "GET /rm/clusters/a/kubeconfig" || last.auth != "Bearer tok-1" {
+			t.Errorf("%s: the last call = %+v", name, last)
+		}
+	}
 }
 
 // clientCertificate gives a new certificate and its key, as a kubeconfig has
@@ -398,51 +380,34 @@ func clientCertificate(t *testing.T) (cert, key string) {
 	return enc("CERTIFICATE", c), enc("PRIVATE KEY", kb)
 }
 
-func TestAccessBad(t *testing.T) {
-	good, none := kubeconfigAnswer(kubeconfig(`{token: t}`)), answer{404, ""}
+func TestInventoryKubeconfigBad(t *testing.T) {
 	const noLogin = "the user of current-context has no token, client certificate or password"
 	const noTLS = "cluster.server must start with https://, or the login is not sent"
-	noConfig := strings.Replace(request, `,"access_config":{"kubeconfig_ref":"db://k/a"}`, "", 1)
-	kc := func(reason string) []string {
-		return []string{"PASS request", "FAIL kubeconfig: " + reason, "PASS not-found"}
-	}
 	for name, c := range map[string]struct {
-		request string
-		s       *service
-		want    []string
+		a    answer
+		want string
 	}{
-		"request without env": {strings.Replace(request, `"env":"prod",`, "", 1), access(good, none),
-			[]string{"FAIL request: /cluster/env: required", "SKIP kubeconfig: needs request", "SKIP not-found: needs request"}},
-		"request not JSON": {"CANARY", access(good, none),
-			[]string{"FAIL request: body: not valid JSON", "SKIP kubeconfig: needs request", "SKIP not-found: needs request"}},
-		"request with text at the end": {request + " CANARY", access(good, none),
-			[]string{"FAIL request: body: not valid JSON", "SKIP kubeconfig: needs request", "SKIP not-found: needs request"}},
-		"a file": {request, access(kubeconfigAnswer(kubeconfig(`{client-certificate: /x}`)), none),
-			kc("user.client-certificate is not allowed: put the content in user.client-certificate-data")},
-		"not a kubeconfig": {request, access(kubeconfigAnswer("CANARY: ["), none), kc("it cannot be parsed as a kubeconfig")},
+		"a file": {kubeconfigAnswer(kubeconfig(`{client-certificate: /x}`)),
+			"user.client-certificate is not allowed: put the content in user.client-certificate-data"},
+		"not a kubeconfig": {kubeconfigAnswer("CANARY: ["), "it cannot be parsed as a kubeconfig"},
 		// The server cannot make a client from it, so a PASS would be wrong.
-		"a broken certificate": {request, access(kubeconfigAnswer(kubeconfig(`{client-certificate-data: Q0FOQVJZ, client-key-data: Q0FOQVJZ}`)), none),
-			kc("no client can be made from it: check the certificates and the key")},
-		"not base64": {request, access(answer{200, `{"kubeconfig":"CANARY: x"}`}, none), kc("POST URL/kubeconfig: the kubeconfig is not base64")},
-		"empty":      {request, access(answer{200, `{"kubeconfig":""}`}, none), kc("/kubeconfig: minLength")},
-		"no field":   {request, access(answer{200, `{"CANARY":"CANARY"}`}, none), kc("/kubeconfig: required")},
-		"unknown":    {request, access(none, none), kc("POST URL/kubeconfig answered 404: no kubeconfig for this cluster")},
-		"the missing cluster has one": {noConfig, access(good, good), []string{"PASS request", "PASS kubeconfig",
-			"FAIL not-found: the service answered 200 for a cluster that it does not know, want 404"}},
-		"the missing cluster has one, with an empty access_config": {strings.Replace(request, `{"kubeconfig_ref":"db://k/a"}`, "{}", 1), access(good, good),
-			[]string{"PASS request", "PASS kubeconfig", "FAIL not-found: the service answered 200 for a cluster that it does not know, want 404"}},
-		"no login":                  {request, access(kubeconfigAnswer(kubeconfig(`{}`)), none), kc(noLogin)},
-		"a key with no certificate": {request, access(kubeconfigAnswer(kubeconfig(`{client-key-data: Q0FOQVJZ}`)), none), kc(noLogin)},
+		"a broken certificate": {kubeconfigAnswer(kubeconfig(`{client-certificate-data: Q0FOQVJZ, client-key-data: Q0FOQVJZ}`)),
+			"no client can be made from it: check the certificates and the key"},
+		"not base64":                {answer{200, `{"kubeconfig":"CANARY: x"}`}, "GET URL/clusters/<name>/kubeconfig: the kubeconfig is not base64"},
+		"empty":                     {answer{200, `{"kubeconfig":""}`}, "/kubeconfig: minLength"},
+		"no field":                  {answer{200, `{"CANARY":"CANARY"}`}, "/kubeconfig: required"},
+		"none":                      {answer{404, ""}, "GET URL/clusters/<name>/kubeconfig answered 404: not found"},
+		"an error":                  {answer{500, "CANARY"}, "GET URL/clusters/<name>/kubeconfig answered 500"},
+		"no login":                  {kubeconfigAnswer(kubeconfig(`{}`)), noLogin},
+		"a key with no certificate": {kubeconfigAnswer(kubeconfig(`{client-key-data: Q0FOQVJZ}`)), noLogin},
 		// client-go sends no login to it.
-		"a server with http":          {request, access(kubeconfigAnswer(strings.Replace(kubeconfig(`{token: CANARY}`), "https:", "http:", 1)), none), kc(noTLS)},
-		"a server with no scheme":     {request, access(kubeconfigAnswer(strings.Replace(kubeconfig(`{token: CANARY}`), "https://", "", 1)), none), kc(noTLS)},
-		"a username with no password": {request, access(kubeconfigAnswer(kubeconfig(`{username: CANARY}`)), none), kc(noLogin)},
-		"the missing cluster is an error": {request, access(good, answer{500, "CANARY"}), []string{"PASS request", "PASS kubeconfig",
-			"FAIL not-found: the service answered 500 for a cluster that it does not know, want 404"}},
+		"a server with http":          {kubeconfigAnswer(strings.Replace(kubeconfig(`{token: CANARY}`), "https:", "http:", 1)), noTLS},
+		"a server with no scheme":     {kubeconfigAnswer(strings.Replace(kubeconfig(`{token: CANARY}`), "https://", "", 1)), noTLS},
+		"a username with no password": {kubeconfigAnswer(kubeconfig(`{username: CANARY}`)), noLogin},
 	} {
 		t.Run(name, func(t *testing.T) {
-			out, failed := run(t, "access", c.s, adaptercheck.Options{Request: []byte(c.request)})
-			expect(t, out, failed, c.want...)
+			out, failed := run(t, "inventory", withKubeconfig(c.a), adaptercheck.Options{KubeconfigOf: "a"})
+			expect(t, out, failed, append(goodInventory, "FAIL kubeconfig: "+c.want)...)
 			if strings.Contains(out, "CANARY") || strings.Contains(out, "Q0FOQVJZ") {
 				t.Errorf("the output shows a value: %s", out)
 			}
@@ -450,8 +415,17 @@ func TestAccessBad(t *testing.T) {
 	}
 }
 
+// A service that gives a kubeconfig for a cluster that it does not know is wrong.
+func TestInventoryKubeconfigOfUnknownCluster(t *testing.T) {
+	s := inventory(clusterA)
+	s.answers["GET /rm/clusters/adapter-check-missing/kubeconfig"] = kubeconfigAnswer(kubeconfig(`{token: t}`))
+	out, failed := run(t, "inventory", s, adaptercheck.Options{})
+	expect(t, out, failed, "PASS list", "PASS names", "PASS labels", "PASS get", "PASS not-found",
+		"FAIL no-kubeconfig: the service answered 200 for a cluster that it does not know, want 404", noKubeconfig[1])
+}
+
 // Every text of kubeconfig.Error is shown, so none may hold a value.
-func TestAccessShowsNoValueOfAKubeconfig(t *testing.T) {
+func TestInventoryShowsNoValueOfAKubeconfig(t *testing.T) {
 	base := kubeconfig(`{token: CANARY}`)
 	for name, kc := range map[string]string{
 		"context":       strings.Replace(base, "current-context: main", "current-context: CANARY", 1),
@@ -468,7 +442,7 @@ func TestAccessShowsNoValueOfAKubeconfig(t *testing.T) {
 		"2 logins":      kubeconfig(`{token: CANARY, username: CANARY, password: CANARY}`),
 	} {
 		t.Run(name, func(t *testing.T) {
-			out, failed := run(t, "access", access(kubeconfigAnswer(kc), answer{404, ""}), adaptercheck.Options{Request: []byte(request)})
+			out, failed := run(t, "inventory", withKubeconfig(kubeconfigAnswer(kc)), adaptercheck.Options{KubeconfigOf: "a"})
 			if !failed || !strings.Contains(out, "FAIL kubeconfig: ") || strings.Contains(out, "CANARY") {
 				t.Errorf("output:\n%s", out)
 			}
@@ -608,13 +582,13 @@ func TestOutputHoldsNoSecret(t *testing.T) {
 	full := kubeconfig(`{token: ` + token + `, client-key-data: "-----BEGIN CERTIFICATE-----"}`)
 	quoted, _ := json.Marshal(full)
 	tok := `"` + token + `"`
-	entry := `{"name":` + tok + `,"env":` + tok + `,"labels":{` + tok + `:` + tok + `},"endpoint":{"server":"https://10.0.0.1"}}`
+	entry := `{"name":` + tok + `,"labels":{` + tok + `:` + tok + `},"endpoint":{"server":"https://10.0.0.1"}}`
 	var refs atomic.Int64
 	fakes := map[string]http.HandlerFunc{
 		"a failing status": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500); _, _ = io.WriteString(w, token+full) },
 		"not JSON":         func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, full) },
 		"every field": func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, `{"name":`+tok+`,"env":`+string(quoted)+`,"endpoint":{"server":`+tok+`},"kubeconfig":`+string(quoted)+`,"revision":`+tok+`,"ref":`+tok+`,"state":`+tok+`,"message":`+tok+`,
+			_, _ = io.WriteString(w, `{"name":`+tok+`,"endpoint":{"server":`+tok+`},"kubeconfig":`+string(quoted)+`,"revision":`+tok+`,"ref":`+tok+`,"state":`+tok+`,"message":`+tok+`,
 				"addons":[{"name":`+tok+`,`+tok+`:1,"target_namespace":`+string(quoted)+`}],"clusters":[`+entry+`,`+entry+`]}`)
 		},
 		"a kubeconfig that is refused": func(w http.ResponseWriter, _ *http.Request) {
@@ -692,12 +666,10 @@ func TestRunErrors(t *testing.T) {
 		kind, want string
 		o          adaptercheck.Options
 	}{
-		"unknown kind":         {"CANARY", "unknown kind, use one of: access, approval, catalog, events, inventory", adaptercheck.Options{URL: ts.URL}},
+		"unknown kind":         {"CANARY", "unknown kind, use one of: approval, catalog, events, inventory", adaptercheck.Options{URL: ts.URL}},
 		"approval without url": {"approval", "url must be an http or https URL with a host", adaptercheck.Options{CreateTicket: true}},
 		"events without url":   {"events", "url must be an http or https URL with a host", adaptercheck.Options{Secret: []byte("CANARY")}},
 		"no url":               {"inventory", "url must be an http or https URL with a host", adaptercheck.Options{}},
-		"access without url":   {"access", "url must be an http or https URL with a host", adaptercheck.Options{Request: []byte(request)}},
-		"access without file":  {"access", "access needs --request", adaptercheck.Options{URL: ts.URL}},
 		"catalog with user":    {"catalog", "url must not hold a user or password", adaptercheck.Options{URL: withUser}},
 		"catalog with query":   {"catalog", "url must not hold a query or a fragment", adaptercheck.Options{URL: ts.URL + "?t=CANARY"}},
 		"token with a newline": {"inventory", "the token holds a control character", adaptercheck.Options{URL: ts.URL, Token: "CANARY\n"}},
@@ -756,13 +728,13 @@ func TestServiceIsDown(t *testing.T) {
 
 // The examples of the contract files pass the checks.
 func TestContractExamplesPass(t *testing.T) {
-	examples, err := adaptercontract.Examples("access", "POST", "/kubeconfig", 200)
+	examples, err := adaptercontract.Examples("inventory", "GET", "/clusters/{name}/kubeconfig", 200)
 	if err != nil || len(examples) == 0 {
 		t.Fatal(len(examples), err)
 	}
 	for _, ex := range examples {
-		out, failed := run(t, "access", access(answer{200, string(ex)}, answer{404, ""}), adaptercheck.Options{Request: []byte(request)})
-		expect(t, out, failed, "PASS request", "PASS kubeconfig", "PASS not-found")
+		out, failed := run(t, "inventory", withKubeconfig(answer{200, string(ex)}), adaptercheck.Options{KubeconfigOf: "a"})
+		expect(t, out, failed, append(goodInventory, "PASS kubeconfig")...)
 	}
 
 	tickets, err := adaptercontract.Examples("approval", "POST", "/", 200)

@@ -205,7 +205,7 @@ func TestInventoryWriteDuringPush(t *testing.T) {
 			go func() { out <- call(h, cur) }()
 			<-entered
 			if err := h.store.InTx(context.Background(), func(tx *store.Tx) error {
-				_, err := tx.SetClusterInventoryData("c1", "staging", "p2", map[string]string{"from": "inventory"})
+				_, err := tx.SetClusterInventoryData("c1", map[string]string{"from": "inventory"})
 				return err
 			}); err != nil {
 				t.Fatal(err)
@@ -218,7 +218,7 @@ func TestInventoryWriteDuringPush(t *testing.T) {
 				t.Error("ArgoCD has the old token")
 			}
 			row := h.cluster("c1")
-			if row.Env != "staging" || row.Provider != "p2" || row.Labels["from"] != "inventory" {
+			if row.Labels["from"] != "inventory" {
 				t.Errorf("the inventory data is gone: %+v", row)
 			}
 			if what == "login" && !strings.Contains(string(row.AuthConfig), "new") {

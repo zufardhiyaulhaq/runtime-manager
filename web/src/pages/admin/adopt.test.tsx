@@ -29,8 +29,6 @@ const records = [
 
 const plan = {
   record: record('c1'),
-  env: 'prod',
-  provider: 'cloud-a',
   labels: { env: 'prod', tier: 'one' },
   project: 'addons-c1',
   project_exists: false,
@@ -90,6 +88,12 @@ const table = () => screen.findByRole('table', { name: 'Clusters to adopt' })
 async function openForm(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole('button', { name: 'Adopt c1' }))
   return screen.findByRole('dialog', { name: 'Adopt c1' })
+}
+
+async function typeLabel(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement) {
+  await user.click(within(dialog).getByRole('button', { name: 'Add label' }))
+  await user.type(within(dialog).getByLabelText('Label key 1'), 'env')
+  await user.type(within(dialog).getByLabelText('Label value 1'), 'dev')
 }
 
 const adoptButton = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: 'Adopt' })
@@ -208,15 +212,12 @@ describe('Adopt form', () => {
     const state = show(['admin'])
     const user = userEvent.setup()
     const dialog = await openForm(user)
-    expect(
-      within(dialog).getByText(/default to the labels on the ArgoCD record/),
-    ).toBeInTheDocument()
+    expect(within(dialog).getByText(/gets the labels of its ArgoCD record/)).toBeInTheDocument()
     expect(adoptButton(dialog)).toBeDisabled()
 
     await preview(user, dialog)
     const region = await within(dialog).findByRole('region', { name: 'Preview' })
-    expect(within(region).getByText('prod')).toBeInTheDocument()
-    expect(within(region).getByText('cloud-a')).toBeInTheDocument()
+    expect(within(region).getByText('env=prod')).toBeInTheDocument()
     expect(within(region).getByText('tier=one')).toBeInTheDocument()
     expect(within(region).getByText('addons-c1')).toBeInTheDocument()
     expect(within(region).getByText('Adopt creates it.')).toBeInTheDocument()
@@ -255,12 +256,10 @@ describe('Adopt form', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Adopt c2' })).toHaveFocus())
   })
 
-  it('sends env, provider and labels', async () => {
+  it('sends the labels', async () => {
     const state = show(['admin'])
     const user = userEvent.setup()
     const dialog = await openForm(user)
-    await user.type(within(dialog).getByLabelText('Environment'), 'dev')
-    await user.type(within(dialog).getByLabelText('Provider'), 'cloud-b')
     await user.click(within(dialog).getByRole('button', { name: 'Add label' }))
     await user.type(within(dialog).getByLabelText('Label key 1'), 'tier')
     await user.type(within(dialog).getByLabelText('Label value 1'), 'two')
@@ -268,8 +267,6 @@ describe('Adopt form', () => {
     await waitFor(() => expect(state.calls).toHaveLength(1))
     expect(state.calls[0]?.body).toEqual({
       argocd_instance: 'main',
-      env: 'dev',
-      provider: 'cloud-b',
       labels: { tier: 'two' },
     })
   })
@@ -280,7 +277,7 @@ describe('Adopt form', () => {
     const dialog = await openForm(user)
     await preview(user, dialog)
     await waitFor(() => expect(adoptButton(dialog)).toBeEnabled())
-    await user.type(within(dialog).getByLabelText('Environment'), 'dev')
+    await typeLabel(user, dialog)
     expect(adoptButton(dialog)).toBeDisabled()
     expect(within(dialog).getByText(/The values changed after this preview/)).toBeInTheDocument()
     await preview(user, dialog)
@@ -289,7 +286,7 @@ describe('Adopt form', () => {
     await screen.findByRole('status')
     expect(state.calls.at(-1)).toEqual({
       dryRun: false,
-      body: { argocd_instance: 'main', env: 'dev' },
+      body: { argocd_instance: 'main', labels: { env: 'dev' } },
     })
   })
 
@@ -306,7 +303,7 @@ describe('Adopt form', () => {
     const user = userEvent.setup()
     const dialog = await openForm(user)
     await preview(user, dialog)
-    await user.type(within(dialog).getByLabelText('Environment'), 'dev')
+    await typeLabel(user, dialog)
     answer()
     expect(
       await within(dialog).findByText(/The values changed after this preview/),
@@ -331,7 +328,7 @@ describe('Adopt form', () => {
   })
 
   it.each([
-    [422, 'env is required: the ArgoCD record has no label env'],
+    [422, 'label key "a b" is not valid'],
     [409, 'ArgoCD already has a project addons-c1 that runtime-manager did not make'],
   ])('shows the text of a %i preview in the form', async (status, detail) => {
     show(['admin'])
@@ -374,7 +371,7 @@ describe('Adopt form', () => {
     show(['admin'])
     server.use(
       http.post('/v1/clusters/c1\\:adopt', () =>
-        HttpResponse.json({ name: 'c1', origin: 'adopted', state: 'READY', env: 'prod' }),
+        HttpResponse.json({ name: 'c1', origin: 'adopted', state: 'READY' }),
       ),
     )
     const user = userEvent.setup()

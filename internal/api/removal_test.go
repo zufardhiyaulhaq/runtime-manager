@@ -177,7 +177,7 @@ func TestRemoveOnboardingWithRecord(t *testing.T) {
 			h.checkOffboarded("c1")
 			want := "offboarded"
 			if !reach {
-				want += "; ServiceAccount kept: admin kubeconfig: inline access: send the kubeconfig in the request or set access.kubeconfig_ref; send access.kubeconfig"
+				want += "; ServiceAccount kept: no admin kubeconfig: nothing gives one for the cluster"
 			}
 			if op.Message != want {
 				t.Errorf("message = %q, want %q", op.Message, want)

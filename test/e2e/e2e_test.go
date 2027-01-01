@@ -449,22 +449,20 @@ func (a *argo) logApp(name, project string) {
 	}
 }
 
-// M4a names: the http inventory, the http access provider, the webhook sink
-// and the git catalog source of the e2e config.
+// M4a names: the http inventory, the webhook sink and the git catalog source of
+// the e2e config.
 const (
-	invName    = "e2e-inv"
-	accessName = "e2e-access"
-	sinkName   = "e2e-hook"
-	gitSource  = "e2e-git"
+	invName   = "e2e-inv"
+	sinkName  = "e2e-hook"
+	gitSource = "e2e-git"
 	// gitAddon is the addon the git catalog holds. No other subtest uses it.
 	gitAddon = "podinfo-git"
 )
 
 // Secrets of the M4a test servers. The server reads them from env vars.
 var (
-	invToken    = "e2e-inventory-token"
-	accessToken = "e2e-access-token"
-	hookSecret  = []byte("e2e-hook-secret")
+	invToken   = "e2e-inventory-token"
+	hookSecret = []byte("e2e-hook-secret")
 )
 
 // hookEvent is one event the webhook receiver took.
@@ -539,11 +537,14 @@ func (h *hook) has(typ, key string) bool {
 	return false
 }
 
-// inventory is a fake http inventory: GET /clusters and GET /clusters/<name>.
+// inventory is a fake http inventory: GET /clusters, GET /clusters/<name> and
+// GET /clusters/<name>/kubeconfig.
 type inventory struct {
-	mu       sync.Mutex
-	clusters map[string]map[string]any
-	bad      []string
+	mu          sync.Mutex
+	clusters    map[string]map[string]any
+	kubeconfigs map[string][]byte
+	asked       []string // the clusters whose kubeconfig was asked for
+	bad         []string
 }
 
 func (v *inventory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -561,6 +562,15 @@ func (v *inventory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			list = append(list, c)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"clusters": list})
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/kubeconfig"):
+		name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/clusters/"), "/kubeconfig")
+		v.asked = append(v.asked, name)
+		kc, ok := v.kubeconfigs[name]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"kubeconfig": base64.StdEncoding.EncodeToString(kc)})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/clusters/"):
 		c, ok := v.clusters[strings.TrimPrefix(r.URL.Path, "/clusters/")]
 		if !ok {
@@ -577,43 +587,41 @@ func (v *inventory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (v *inventory) set(name string, labels map[string]string, endpoint map[string]any) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.clusters[name] = map[string]any{"name": name, "env": "test", "provider": "kind", "labels": labels, "endpoint": endpoint}
+	v.clusters[name] = map[string]any{"name": name, "labels": labels, "endpoint": endpoint}
 }
 
-// access is a fake http access provider: POST /kubeconfig answers the admin
-// kubeconfig of target 1 and 404 for any other cluster.
-type access struct {
-	mu         sync.Mutex
-	kubeconfig []byte
-	requests   []map[string]any
-	bad        []string
+// setKubeconfig gives cluster name this kubeconfig; nil takes it away.
+func (v *inventory) setKubeconfig(name string, kc []byte) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if kc == nil {
+		delete(v.kubeconfigs, name)
+	} else {
+		v.kubeconfigs[name] = kc
+	}
+	v.clusters[name]["has_kubeconfig"] = kc != nil
 }
 
-func (a *access) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if r.Header.Get("Authorization") != "Bearer "+accessToken {
-		a.bad = append(a.bad, "no or wrong bearer token on "+r.Method+" "+r.URL.Path)
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
+func (v *inventory) kubeconfigCalls() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.asked)
+}
+
+// clusterCA is the CA of the only cluster of a kubeconfig.
+func clusterCA(t *testing.T, kubeconfig []byte) []byte {
+	t.Helper()
+	kc, err := clientcmd.Load(kubeconfig)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if r.Method != http.MethodPost || r.URL.Path != "/kubeconfig" {
-		http.NotFound(w, r)
-		return
+	for _, cl := range kc.Clusters {
+		if len(kc.Clusters) == 1 && len(cl.CertificateAuthorityData) > 0 {
+			return cl.CertificateAuthorityData
+		}
 	}
-	var body struct {
-		Cluster map[string]any `json:"cluster"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	a.requests = append(a.requests, body.Cluster)
-	if body.Cluster["name"] != t1 {
-		http.NotFound(w, r)
-		return
-	}
-	_ = json.NewEncoder(w).Encode(map[string]string{"kubeconfig": base64.StdEncoding.EncodeToString(a.kubeconfig)})
+	t.Fatal("the kubeconfig has no single cluster with a CA")
+	return nil
 }
 
 // gitRepo is the file:// repository of the git catalog source.
@@ -748,7 +756,7 @@ func kubeconfigLeaks(t *testing.T, dbURL string, secrets [][]byte) []string {
 
 // integrations are the URLs of the test servers the config points at.
 type integrations struct {
-	gate, inventory, access, hook, catalog string
+	gate, inventory, hook, catalog string
 }
 
 func startServer(t *testing.T, env map[string]string, urls integrations) *client {
@@ -766,7 +774,6 @@ func startServer(t *testing.T, env map[string]string, urls integrations) *client
 	t.Setenv("E2E_ADMIN_TOKEN", "e2e-admin")
 	t.Setenv("E2E_GATE_SECRET", string(gateSecret))
 	t.Setenv("E2E_INVENTORY_TOKEN", invToken)
-	t.Setenv("E2E_ACCESS_TOKEN", accessToken)
 	t.Setenv("E2E_HOOK_SECRET", string(hookSecret))
 	t.Setenv("E2E_DEX_CLIENT_SECRET", env["E2E_DEX_CLIENT_SECRET"])
 	// The API listens on a fixed port: the redirect URI that Dex allows
@@ -810,14 +817,12 @@ events:
   - {name: %s, type: webhook, url: %q, secret_env: E2E_HOOK_SECRET}
 inventories:
 - {name: %s, type: http, url: %q, token_env: E2E_INVENTORY_TOKEN, interval: 3s}
-access_providers:
-- {name: %s, type: http, url: %q, token_env: E2E_ACCESS_TOKEN}
 catalog_sources:
 - {name: %s, type: git, url: %q, branch: main, interval: 1h}
 namespaces:
   chart: {repo_url: %q}
 `, apiAddr, pollInterval, gateName, urls.gate, gateName, env["E2E_ARGOCD_KUBECONFIG"], secretNS,
-		env["E2E_DEX_ISSUER"], env["E2E_DEX_CLIENT_ID"], sinkName, urls.hook, invName, urls.inventory, accessName, urls.access, gitSource, urls.catalog,
+		env["E2E_DEX_ISSUER"], env["E2E_DEX_CLIENT_ID"], sinkName, urls.hook, invName, urls.inventory, gitSource, urls.catalog,
 		env["E2E_CHARTS_URL"])
 	if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
@@ -1232,7 +1237,7 @@ var podinfoSchema = map[string]any{"type": "object", "properties": map[string]an
 // reads the admin kubeconfig at kubeconfigRef and makes the ServiceAccount.
 func target1Spec(server, kubeconfigRef string) map[string]any {
 	return map[string]any{
-		"name": t1, "env": "test", "labels": map[string]string{"env": "test"}, "argocd_instance": "a1",
+		"name": t1, "labels": map[string]string{"env": "test"}, "argocd_instance": "a1",
 		"argocd_endpoint": map[string]any{"server": server},
 		"auth":            map[string]any{"strategy": "serviceaccount-token"},
 		"access":          map[string]any{"kubeconfig_ref": kubeconfigRef},
@@ -1361,19 +1366,17 @@ func TestE2E(t *testing.T) {
 	gw := newGate()
 	gateSrv := httptest.NewServer(gw)
 	t.Cleanup(gateSrv.Close)
-	// M4a: the http inventory, the http access provider, the webhook
-	// receiver and the git catalog. The receiver gets every event from the
+	// M4a: the http inventory, the webhook receiver and the git catalog. The receiver gets every event from the
 	// start; TestE2EWebhookEvents reads what it got.
-	inv := &inventory{clusters: map[string]map[string]any{}}
+	inv := &inventory{clusters: map[string]map[string]any{}, kubeconfigs: map[string][]byte{}}
 	kc1, err := os.ReadFile(env["E2E_TARGET1_KUBECONFIG"])
 	if err != nil {
 		t.Fatal(err)
 	}
 	kc1Secrets := kubeconfigSecrets(t, kc1)
-	acc := &access{kubeconfig: kc1}
 	hk := &hook{}
 	var srvURLs []string
-	for _, h := range []http.Handler{inv, acc, hk} {
+	for _, h := range []http.Handler{inv, hk} {
 		s := httptest.NewServer(h)
 		t.Cleanup(s.Close)
 		srvURLs = append(srvURLs, s.URL)
@@ -1382,7 +1385,7 @@ func TestE2E(t *testing.T) {
 	// not found") and changes nothing; TestE2EGitCatalog fills it.
 	repo := &gitRepo{t: t, dir: t.TempDir()}
 	repo.run("init", "-q", "-b", "main")
-	c := startServer(t, env, integrations{gate: gateSrv.URL + "/gate", inventory: srvURLs[0], access: srvURLs[1], hook: srvURLs[2], catalog: "file://" + repo.dir})
+	c := startServer(t, env, integrations{gate: gateSrv.URL + "/gate", inventory: srvURLs[0], hook: srvURLs[1], catalog: "file://" + repo.dir})
 	k1 := kubeClient(t, env["E2E_TARGET1_KUBECONFIG"])
 	k2 := kubeClient(t, env["E2E_TARGET2_KUBECONFIG"])
 	kArgo := kubeClient(t, env["E2E_ARGOCD_KUBECONFIG"])
@@ -1395,7 +1398,7 @@ func TestE2E(t *testing.T) {
 	ipServer := "https://" + env["E2E_TARGET1_IP"] + ":6443"
 	t2Spec := func(name string) map[string]any {
 		return map[string]any{
-			"name": name, "env": "test", "labels": map[string]string{"env": "test"}, "argocd_instance": "a1",
+			"name": name, "labels": map[string]string{"env": "test"}, "argocd_instance": "a1",
 			"argocd_endpoint": map[string]any{"server": ep2, "ca_ref": ref("target2-login", "ca.crt"), "client_cert_ref": ref("target2-login", "client.pem")},
 			"auth":            map[string]any{"strategy": "client-cert"},
 		}
@@ -2242,7 +2245,7 @@ func TestE2E(t *testing.T) {
 		use(t)
 		c.must(200, "PATCH", "/v1/argocd-instances/a1", map[string]any{"status": "active"}, "If-Match", c.etag("/v1/argocd-instances/a1"))
 		m, _ := c.must(201, "POST", "/v1/clusters", map[string]any{
-			"name": t1, "env": "test", "argocd_instance": "a1",
+			"name": t1, "argocd_instance": "a1",
 			"argocd_endpoint": map[string]any{"server": ep1, "ca_ref": ref("target1-token", "ca.crt")},
 			"auth":            map[string]any{"strategy": "provided-token", "config": map[string]any{"token_ref": ref("target1-token", "token")}},
 		})
@@ -2346,7 +2349,7 @@ func TestE2E(t *testing.T) {
 			t.Fatalf("the Deployment did not hold the delete to the end: %v", err)
 		}
 	})
-	// M4a: the inventory and the http access provider onboard the 2 targets
+	// M4a: the inventory onboards the 2 targets
 	// again, so they run after the M2 offboards, as
 	// TestE2EReonboardProvidedToken does. A cluster with another name at the
 	// same server would be refused (the server is taken). Each one offboards
@@ -2355,17 +2358,11 @@ func TestE2E(t *testing.T) {
 	// addon is not installed again.
 	ok = ok && t.Run("TestE2EInventoryOnboard", func(t *testing.T) {
 		use(t)
-		kc, err := clientcmd.LoadFromFile(env["E2E_TARGET2_KUBECONFIG"])
+		kc2, err := os.ReadFile(env["E2E_TARGET2_KUBECONFIG"])
 		if err != nil {
 			t.Fatal(err)
 		}
-		var ca []byte
-		for _, cl := range kc.Clusters {
-			ca = cl.CertificateAuthorityData
-		}
-		if len(ca) == 0 || len(kc.Clusters) != 1 {
-			t.Fatalf("no single cluster CA in %s", env["E2E_TARGET2_KUBECONFIG"])
-		}
+		ca := clusterCA(t, kc2)
 		endpoint := map[string]any{"server": ep2, "ca_data": base64.StdEncoding.EncodeToString(ca)}
 		inv.set(t2, map[string]string{"team": "e2e", "tier": "one"}, endpoint)
 		sec, err := kArgo.CoreV1().Secrets(secretNS).Get(bg, "target2-login", metav1.GetOptions{})
@@ -2386,7 +2383,7 @@ func TestE2E(t *testing.T) {
 		}
 		m, _ := c.must(201, "POST", "/v1/clusters", spec)
 		labels := func(cl map[string]any) string { return fmt.Sprint(cl["labels"]) }
-		if m["state"] != "READY" || m["inventory"] != invName || m["env"] != "test" || m["provider"] != "kind" || labels(m) != "map[team:e2e tier:one]" {
+		if m["state"] != "READY" || m["inventory"] != invName || labels(m) != "map[team:e2e tier:one]" {
 			t.Fatalf("onboard from the inventory = %v", m)
 		}
 		if ep, _ := m["argocd_endpoint"].(map[string]any); ep["server"] != ep2 {
@@ -2422,63 +2419,82 @@ func TestE2E(t *testing.T) {
 		c.offboard(ad, t2, "orphan", "offboard orphan of the inventory cluster")
 		ad.wantServers(t2)
 	})
-	ok = ok && t.Run("TestE2EAccessHTTP", func(t *testing.T) {
+	// What an admin does in the UI: add an inventory, pick a cluster from its
+	// list and onboard it. Nobody gives a kubeconfig: it comes from the
+	// inventory, also for the rotation and the offboard.
+	ok = ok && t.Run("TestE2EInventoryKubeconfig", func(t *testing.T) {
 		use(t)
-		m, _ := c.must(201, "POST", "/v1/clusters", map[string]any{
-			"name": t1, "env": "test", "labels": map[string]string{"team": "e2e"}, "argocd_instance": "a1",
-			"argocd_endpoint": map[string]any{"server": ep1},
-			"auth":            map[string]any{"strategy": "serviceaccount-token"},
-			"access":          map[string]any{"provider": accessName},
-		})
-		if m["state"] != "READY" || m["access_provider"] != accessName || m["auth_strategy"] != "serviceaccount-token" {
-			t.Fatalf("onboard with the http access provider = %v", m)
+		const name = "e2e-api-inv"
+		path := "/v1/inventories/" + name
+		endpoint := map[string]any{"server": ep1, "ca_data": base64.StdEncoding.EncodeToString(clusterCA(t, kc1))}
+		inv.set(t1, map[string]string{"team": "e2e"}, endpoint)
+		inv.setKubeconfig(t1, kc1)
+		source := map[string]any{"url": srvURLs[0], "token": invToken}
+		m, _ := c.must(200, "POST", "/v1/inventories:test", source)
+		if m["with_kubeconfig"] != 1.0 || fmt.Sprint(m["errors"]) != "[]" {
+			t.Fatalf("test of the inventory = %v", m)
 		}
-		// The login ran with the kubeconfig from the provider: it made the
-		// ServiceAccount on target 1.
+		source["name"] = name
+		c.must(201, "POST", "/v1/inventories", source)
+		removed := false
+		t.Cleanup(func() {
+			if !removed {
+				c.call("DELETE", path, nil, "If-Match", c.etag(path))
+			}
+		})
+		m, _ = c.must(200, "GET", path+"/clusters", nil)
+		items, _ := m["items"].([]any)
+		found := false
+		for _, it := range items {
+			cl, _ := it.(map[string]any)
+			found = found || cl["name"] == t1 && cl["server"] == ep1 && cl["has_kubeconfig"] == true && cl["state"] == "OFFBOARDED" && cl["error"] == ""
+		}
+		if !found {
+			t.Fatalf("clusters of the inventory = %v, want %s", m, t1)
+		}
+		if asked := inv.kubeconfigCalls(); len(asked) != 0 {
+			t.Fatalf("a test or a list asked for a kubeconfig: %v", asked)
+		}
+
+		m, _ = c.must(201, "POST", "/v1/clusters", map[string]any{
+			"name": t1, "inventory": name, "argocd_instance": "a1", "auth": map[string]any{"strategy": "serviceaccount-token"},
+		})
+		if m["state"] != "READY" || m["inventory"] != name || m["auth_strategy"] != "serviceaccount-token" || fmt.Sprint(m["labels"]) != "map[team:e2e]" {
+			t.Fatalf("onboard with the kubeconfig of the inventory = %v", m)
+		}
+		// The login ran with that kubeconfig: it made the ServiceAccount.
 		if _, err := k1.CoreV1().ServiceAccounts("kube-system").Get(bg, "argocd-manager", metav1.GetOptions{}); err != nil {
 			t.Fatalf("ServiceAccount on %s: %v", t1, err)
 		}
 		ad.wantServers(t1, ep1)
-		acc.mu.Lock()
-		reqs, bad := acc.requests, acc.bad
-		acc.mu.Unlock()
-		if len(bad) > 0 || len(reqs) == 0 {
-			t.Fatalf("access provider: requests %v, refused %v", reqs, bad)
-		}
-		for _, r := range reqs {
-			if r["name"] != t1 || r["env"] != "test" {
-				t.Fatalf("access provider request = %v", r)
-			}
-		}
+		c.must(200, "POST", clusterPath(t1)+":rotate-token", nil, "If-Match", c.etag(clusterPath(t1)))
+		ad.wantServers(t1, ep1)
 		// No stored credential and no audit row holds the kubeconfig. The
 		// login keeps its own ServiceAccount token (in the ArgoCD cluster
 		// record), so the test does not ask for an empty credentials table.
 		for _, where := range kubeconfigLeaks(t, env["E2E_DATABASE_URL"], kc1Secrets) {
-			t.Errorf("the bootstrap kubeconfig is in %s", where)
+			t.Errorf("the kubeconfig of the inventory is in %s", where)
 		}
-		// Offboard with uninstall: it deletes the ServiceAccount and its
-		// token, so a later run on these clusters starts clean.
-		c.offboard(ad, t1, "uninstall", "offboard uninstall of the access-provider cluster")
+		// The offboard logs in with the inventory too, so nothing stays.
+		c.offboard(ad, t1, "orphan", "offboard orphan of the cluster with the kubeconfig of the inventory")
 		ad.wantServers(t1)
 		if _, err := k1.CoreV1().ServiceAccounts("kube-system").Get(bg, "argocd-manager", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 			t.Fatalf("ServiceAccount argocd-manager after the offboard: err %v, want not found", err)
 		}
+		for _, n := range inv.kubeconfigCalls() {
+			if n != t1 {
+				t.Errorf("asked for the kubeconfig of %s", n)
+			}
+		}
+		inv.setKubeconfig(t1, nil)
+		c.must(204, "DELETE", path, nil, "If-Match", c.etag(path))
+		removed = true
 	})
 	// What the Onboard form of the UI sends for a pasted kubeconfig: the
 	// kubeconfig in access.kubeconfig, and its CA in argocd_endpoint.ca_data.
 	ok = ok && t.Run("TestE2EPastedKubeconfig", func(t *testing.T) {
 		use(t)
-		kc, err := clientcmd.Load(kc1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var ca []byte
-		for _, cl := range kc.Clusters {
-			ca = cl.CertificateAuthorityData
-		}
-		if len(ca) == 0 || len(kc.Clusters) != 1 {
-			t.Fatalf("no single cluster CA in %s", env["E2E_TARGET1_KUBECONFIG"])
-		}
+		ca := clusterCA(t, kc1)
 		m, _ := c.must(201, "POST", "/v1/clusters", map[string]any{
 			"name": t1, "inventory": "builtin", "argocd_instance": "a1",
 			"argocd_endpoint": map[string]any{"server": ep1, "ca_data": base64.StdEncoding.EncodeToString(ca)},
@@ -2584,7 +2600,7 @@ func TestE2E(t *testing.T) {
 		req := map[string]any{"argocd_instance": "a1"}
 		plan, _ := c.must(200, "POST", path+":adopt?dry_run=true", req)
 		apps, _ := plan["apps_in_project"].([]any)
-		if plan["env"] != "test" || plan["provider"] != "kind" || plan["project"] != project || plan["project_exists"] != false || len(apps) != 0 {
+		if fmt.Sprint(plan["labels"]) != fmt.Sprint(labels) || plan["project"] != project || plan["project_exists"] != false || len(apps) != 0 {
 			t.Fatalf("plan = %v", plan)
 		}
 		if ad.hasProject(project) {
@@ -2597,7 +2613,7 @@ func TestE2E(t *testing.T) {
 			t.Helper()
 			m, _ := c.must(201, "POST", path+":adopt", req)
 			ep, _ := m["argocd_endpoint"].(map[string]any)
-			if m["state"] != "READY" || m["origin"] != "adopted" || m["env"] != "test" || m["provider"] != "kind" || ep["server"] != ep2 {
+			if m["state"] != "READY" || m["origin"] != "adopted" || ep["server"] != ep2 {
 				t.Fatalf("%s = %v", when, m)
 			}
 			// Exactly the owner's labels: none that ArgoCD adds to its Secret.
@@ -2719,18 +2735,14 @@ func TestE2E(t *testing.T) {
 			t.Fatalf("unmanaged %s = %v, want it adoptable at %s", name, u, server)
 		}
 		t.Logf("unmanaged record: %v", u)
-		// The record has no labels, so the request must give env.
-		if code, m, _ := c.call("POST", path+":adopt", map[string]any{"argocd_instance": "a1"}); code != http.StatusUnprocessableEntity || !strings.Contains(fmt.Sprint(m["detail"]), "env is required") {
-			t.Fatalf("adopt without env = %d %v, want 422", code, m)
-		}
 		t.Cleanup(func() {
 			c.releaseIfLive(t, name)
 			if err := kArgo.CoreV1().Namespaces().Delete(bg, ns, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 				t.Error(err)
 			}
 		})
-		m, _ := c.must(201, "POST", path+":adopt", map[string]any{"argocd_instance": "a1", "env": "mgmt"})
-		if m["state"] != "READY" || m["origin"] != "adopted" || m["env"] != "mgmt" {
+		m, _ := c.must(201, "POST", path+":adopt", map[string]any{"argocd_instance": "a1", "labels": map[string]string{"env": "mgmt"}})
+		if m["state"] != "READY" || m["origin"] != "adopted" || fmt.Sprint(m["labels"]) != "map[env:mgmt]" {
 			t.Fatalf("adopt = %v", m)
 		}
 		if !ad.hasProject("addons-" + name) {
@@ -2797,7 +2809,7 @@ func TestE2E(t *testing.T) {
 		}
 		// No body holds a secret.
 		for _, b := range bodies {
-			for _, s := range append(kc1Secrets, hookSecret, []byte(invToken), []byte(accessToken), []byte(env["E2E_ARGOCD_TOKEN"])) {
+			for _, s := range append(kc1Secrets, hookSecret, []byte(invToken), []byte(env["E2E_ARGOCD_TOKEN"])) {
 				if bytes.Contains(b, s) {
 					t.Fatalf("an event body holds a secret: %s", b)
 				}
@@ -2931,7 +2943,7 @@ func TestE2E(t *testing.T) {
 			t.Fatalf("GET / = %d: the server does not serve the built UI. Run make web, then go test -tags e2e,ui (make e2e does both)", code)
 		}
 		m, _ := c.must(201, "POST", "/v1/clusters", map[string]any{
-			"name": t1, "env": "test", "labels": map[string]string{"team": "ui"}, "argocd_instance": "a1",
+			"name": t1, "labels": map[string]string{"team": "ui"}, "argocd_instance": "a1",
 			"argocd_endpoint": map[string]any{"server": ep1},
 			"auth":            map[string]any{"strategy": "serviceaccount-token"},
 			"access":          map[string]any{"kubeconfig_ref": ref("target1-admin", "kubeconfig")},
@@ -3010,7 +3022,7 @@ func TestE2E(t *testing.T) {
 		}
 		waitFor(t, 3*time.Minute, uiAddon+" gone from "+t1, uiGone)
 		cl, _ := c.must(200, "GET", clusterPath(brownUI), nil)
-		if cl["state"] != "OFFBOARDED" || cl["origin"] != "adopted" || cl["provider"] != "kind" {
+		if cl["state"] != "OFFBOARDED" || cl["origin"] != "adopted" || fmt.Sprint(cl["labels"]) != "map[env:test provider:kind]" {
 			t.Fatalf("the cluster the browser adopted and released = %v", cl)
 		}
 		o.unchanged(t, before, "after the browser's adopt and release")

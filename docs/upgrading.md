@@ -42,6 +42,33 @@ After a migration, `helm rollback` alone is not enough, unless the entry of the 
 
 5. Check that the pods run the older image and are Ready.
 
+## Unreleased
+
+This version breaks the API, the config and the adapters, and it has a migration that removes columns. **Back up the database first.** `helm rollback` alone does not work: 0.6.0 cannot use the new schema. See [Roll back](#roll-back).
+
+New:
+
+- **Add, test, edit and delete an inventory in the UI,** in **Admin > Sources**. See [Inventories](concepts/inventories.md).
+- **Onboard a cluster from an inventory in the UI.** Pick it from the list. When the inventory has its kubeconfig, you paste nothing.
+- **Offboard removes the ServiceAccount** of a cluster whose inventory has the kubeconfig. **Rotate token** and **Change address** then need no kubeconfig either.
+
+Changed:
+
+- **One adapter for clusters.** An inventory can now also give the kubeconfig, with the new call `GET /clusters/{name}/kubeconfig`. Access providers are removed: the config key `access_providers`, the request field `access.provider`, the contract `access.yaml`, `server.WithAccessProvider` and `adapter-check access`.
+- **A cluster has labels only.** `env` and `provider` are removed from the API, from the answers of an inventory and from the events. An adopt needs no `env` any more.
+- **Approval rules** have no `env`. Use `cluster_selector: {env: prod}`.
+- **Value templates** have no `.Cluster.Env` and `.Cluster.Provider`. Use `.Cluster.Labels.env` and `.Cluster.Labels.provider`.
+
+**Migration.** One new table, `inventories`. The columns `env`, `provider` and `access_provider` of `clusters` are removed. Before that, `env` and `provider` of each cluster become the labels `env` and `provider`, unless the cluster has that label already. So an overlay, a selector or an approval rule that uses these labels can match more clusters than before. For a cluster of an inventory, the next re-read writes the labels of the inventory again. Add `env` and `provider` to the labels in your inventory before the upgrade when you need them.
+
+Steps:
+
+1. Build the kubeconfig call into your inventory service, when you used an access provider. Remove `access_providers` from the config.
+2. In approval rules, replace `env: [prod]` with `cluster_selector: {env: prod}`. A rule for 2 envs becomes 2 rules. The server does not start with one of the removed keys.
+3. Check `env` and `provider` of your clusters. Each must be a valid [label value](https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/#syntax-and-character-set). The old version accepted any text, and the migration does not change it. With a value such as `Prod EU`, a repeated onboard call with these labels answers `422`.
+4. Back up the database. Then upgrade. Old pods show errors from the migration until they stop.
+5. In the default values, overlays and instance values, replace `.Cluster.Env` with `.Cluster.Labels.env` and `.Cluster.Provider` with `.Cluster.Labels.provider`. An instance that still has the old name keeps what runs, and its `last_error` says why.
+
 ## 0.6.0
 
 Admins can add, test, edit and delete a git or HTTP catalog source in **Admin > Sources**. See [Add a source in the UI](concepts/git-catalog.md#add-a-source-in-the-ui). Sources of the server config work as before.
@@ -186,7 +213,7 @@ The text below calls a build by this number, for example "a build with migration
    3. Set the token again with `PUT /v1/argocd-instances/<i>/credentials`. See [the calls](setup/argocd.md#the-same-argocd-with-a-new-address).
 
    Step 3 is right for every build. A build with migration `9` or later removes the token when the `url` changes, and nothing runs on the clusters of this ArgoCD until you set it. A build with migration `6` or less keeps the token. `GET /v1/argocd-instances/<i>` shows if a token is there: without one, `has_credentials` is `false`. See [Redirects](setup/argocd.md#redirects).
-7. **Replace kubeconfigs that do not hold their login inline.** One with `exec`, `auth-provider`, `tokenFile`, `client-certificate`, `client-key` or `certificate-authority` in its current context is now refused with `422`. So is one with a user, a password, a query or a fragment in `server`. This is also true for a kubeconfig that a cluster reads from a ref or an access provider: the cluster goes on working, but its next rotation or move answers `422`, and an offboard keeps the ServiceAccount. See [what a kubeconfig may hold](concepts/access-providers.md#what-a-kubeconfig-may-hold).
+7. **Replace kubeconfigs that do not hold their login inline.** One with `exec`, `auth-provider`, `tokenFile`, `client-certificate`, `client-key` or `certificate-authority` in its current context is now refused with `422`. So is one with a user, a password, a query or a fragment in `server`. This is also true for a kubeconfig that a cluster reads from a ref or an access provider: the cluster goes on working, but its next rotation or move answers `422`, and an offboard keeps the ServiceAccount. See [what a kubeconfig may hold](concepts/clusters.md#what-a-kubeconfig-may-hold).
 8. **Let every endpoint change end.** If an earlier move could not delete the old ArgoCD record, send `PATCH /v1/clusters/<c>/argocd-endpoint` with an empty `argocd_endpoint`. After the upgrade, runtime-manager does not know that it made the old record. It then leaves that record and reports it, and you delete it in ArgoCD.
 9. **Check what reads the API and the events:**
    - Every `cluster.` event now has `origin` in `data` (`onboarded` or `adopted`). A sink that reads `data` with a strict schema must allow the new field. There are 2 new types, `cluster.adopted` and `cluster.released`. See [Events](concepts/events.md).

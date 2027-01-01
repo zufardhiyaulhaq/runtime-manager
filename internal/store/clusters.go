@@ -33,14 +33,11 @@ const (
 // never returned by the API: they may hold refs a caller should not see.
 type Cluster struct {
 	Name             string            `db:"name" json:"name"`
-	Env              string            `db:"env" json:"env"`
-	Provider         string            `db:"provider" json:"provider"`
 	Labels           map[string]string `db:"labels" json:"labels"`
 	ArgoCDInstance   string            `db:"argocd_instance" json:"argocd_instance"`
 	Endpoint         adapter.Endpoint  `db:"argocd_endpoint" json:"argocd_endpoint"`
 	AuthStrategy     string            `db:"auth_strategy" json:"auth_strategy"`
 	AuthConfig       json.RawMessage   `db:"auth_config" json:"-"`
-	AccessProvider   string            `db:"access_provider" json:"access_provider"`
 	AccessConfig     json.RawMessage   `db:"access_config" json:"-"`
 	InventorySource  string            `db:"inventory_source" json:"inventory"`
 	InventoryMissing bool              `db:"inventory_missing" json:"inventory_missing"`
@@ -88,7 +85,7 @@ type AutoInstallError struct {
 	Error string `json:"error"`
 }
 
-const clusterCols = `name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, inventory_missing, inventory_note, origin, record_servers, unfinished, records_forgotten, attempt, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, auto_install_since, ` + shownAutoInstallErrors + `, rv, created_at, updated_at`
+const clusterCols = `name, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_config, inventory_source, inventory_missing, inventory_note, origin, record_servers, unfinished, records_forgotten, attempt, state, k8s_version, k8s_version_checked_at, refs_hash, refs_checked_at, last_error, auto_install_since, ` + shownAutoInstallErrors + `, rv, created_at, updated_at`
 
 // shownAutoInstallErrors leaves out an addon that has a desired instance on the
 // cluster, or had one since the error: somebody installed it. It also leaves out an
@@ -100,7 +97,7 @@ const shownAutoInstallErrors = `(SELECT COALESCE(jsonb_agg(f ORDER BY n), '[]') 
 
 // Info converts the row into what adapters see.
 func (c Cluster) Info() adapter.ClusterInfo {
-	return adapter.ClusterInfo{Name: c.Name, Env: c.Env, Provider: c.Provider, Labels: c.Labels, Endpoint: c.Endpoint, AuthConfig: c.AuthConfig, AccessConfig: c.AccessConfig}
+	return adapter.ClusterInfo{Name: c.Name, Labels: c.Labels, Endpoint: c.Endpoint, AuthConfig: c.AuthConfig}
 }
 
 // MadeNoRecord reports whether c is an onboarding that is not finished and
@@ -134,9 +131,6 @@ func (c *Cluster) defaults() {
 	if len(c.AccessConfig) == 0 {
 		c.AccessConfig = json.RawMessage(`{}`)
 	}
-	if c.AccessProvider == "" {
-		c.AccessProvider = "inline"
-	}
 	if c.InventorySource == "" {
 		c.InventorySource = "builtin"
 	}
@@ -157,18 +151,18 @@ func (c *Cluster) defaults() {
 // auto_install columns when the new state is not READY.
 func (t *Tx) UpsertCluster(c Cluster) (Cluster, error) {
 	c.defaults()
-	rows, err := t.tx.Query(t.ctx, `INSERT INTO clusters (name, env, provider, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_provider, access_config, inventory_source, origin, state)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-		ON CONFLICT (name) DO UPDATE SET env = EXCLUDED.env, provider = EXCLUDED.provider, labels = EXCLUDED.labels,
+	rows, err := t.tx.Query(t.ctx, `INSERT INTO clusters (name, labels, argocd_instance, argocd_endpoint, auth_strategy, auth_config, access_config, inventory_source, origin, state)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (name) DO UPDATE SET labels = EXCLUDED.labels,
 			argocd_instance = EXCLUDED.argocd_instance, argocd_endpoint = EXCLUDED.argocd_endpoint, auth_strategy = EXCLUDED.auth_strategy,
-			auth_config = EXCLUDED.auth_config, access_provider = EXCLUDED.access_provider, access_config = EXCLUDED.access_config,
+			auth_config = EXCLUDED.auth_config, access_config = EXCLUDED.access_config,
 			inventory_source = EXCLUDED.inventory_source, inventory_missing = false, inventory_note = '',
 			origin = EXCLUDED.origin, state = EXCLUDED.state, unfinished = false, attempt = gen_random_uuid(),
 			records_forgotten = clusters.records_forgotten AND clusters.state <> 'OFFBOARDED',
 			record_servers = CASE WHEN clusters.state = 'OFFBOARDED' THEN '{}' ELSE clusters.record_servers END,
 			last_error = CASE WHEN clusters.state = 'OFFBOARDED' THEN '' ELSE clusters.last_error END, rv = clusters.rv + 1, updated_at = now()
 		RETURNING `+clusterCols,
-		c.Name, c.Env, c.Provider, c.Labels, c.ArgoCDInstance, c.Endpoint, c.AuthStrategy, string(c.AuthConfig), c.AccessProvider, string(c.AccessConfig), c.InventorySource, c.Origin, c.State)
+		c.Name, c.Labels, c.ArgoCDInstance, c.Endpoint, c.AuthStrategy, string(c.AuthConfig), string(c.AccessConfig), c.InventorySource, c.Origin, c.State)
 	return one[Cluster](rows, err)
 }
 
@@ -329,15 +323,15 @@ func (t *Tx) SetClusterLogin(name string, ep adapter.Endpoint, authConfig json.R
 	return one[Cluster](rows, err)
 }
 
-// SetClusterInventoryData writes the env, provider and labels an inventory
-// reports for a cluster. It writes and bumps rv only when one of them
-// changed, and reports whether it did. An unknown name is ErrNotFound.
-func (t *Tx) SetClusterInventoryData(name, env, provider string, labels map[string]string) (bool, error) {
+// SetClusterInventoryData writes the labels an inventory reports for a
+// cluster. It writes and bumps rv only when they changed, and reports whether
+// they did. An unknown name is ErrNotFound.
+func (t *Tx) SetClusterInventoryData(name string, labels map[string]string) (bool, error) {
 	if labels == nil {
 		labels = map[string]string{}
 	}
-	tag, err := t.tx.Exec(t.ctx, `UPDATE clusters SET env = $2, provider = $3, labels = $4, rv = rv + 1, updated_at = now()
-		WHERE name = $1 AND (env, provider, labels) IS DISTINCT FROM ($2, $3, $4::jsonb)`, name, env, provider, labels)
+	tag, err := t.tx.Exec(t.ctx, `UPDATE clusters SET labels = $2, rv = rv + 1, updated_at = now()
+		WHERE name = $1 AND labels IS DISTINCT FROM $2::jsonb`, name, labels)
 	if err != nil {
 		return false, err
 	}

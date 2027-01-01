@@ -20,7 +20,7 @@ import (
 var jsonHeader = http.Header{"Content-Type": {"application/json"}}
 
 func TestFilesValid(t *testing.T) {
-	for _, name := range []string{"inventory", "access", "approval", "events", "catalog"} {
+	for _, name := range []string{"inventory", "approval", "events", "catalog"} {
 		if len(adapterspec.Files[name]) == 0 {
 			t.Errorf("no contract file %q", name)
 		}
@@ -34,8 +34,9 @@ func TestFilesValid(t *testing.T) {
 		if doc.OpenAPI != "3.1.0" {
 			t.Errorf("%s: openapi = %q, want 3.1.0", name, doc.OpenAPI)
 		}
-		if doc.Info.Version != "1.0.0" {
-			t.Errorf("%s: info.version = %q, want 1.0.0", name, doc.Info.Version)
+		want := map[string]string{"inventory": "2.0.0", "events": "2.0.0", "approval": "1.0.0", "catalog": "1.0.0"}[name]
+		if doc.Info.Version != want {
+			t.Errorf("%s: info.version = %q, want %q", name, doc.Info.Version, want)
 		}
 		if len(doc.Servers) != 0 {
 			t.Errorf("%s: has servers; the paths are relative to the url in the config", name)
@@ -247,7 +248,6 @@ func TestCleanUnknownContract(t *testing.T) {
 }
 
 func TestValidateRequest(t *testing.T) {
-	const body = `{"cluster":{"name":"c1","env":"","provider":"","labels":null,"endpoint":{"server":"https://10.0.0.10:6443"}}}`
 	const approval = `{"operation_id":"1","kind":"update","cluster":"c1","instance":"","actor":"","approval_ref":"","summary":"","callback_url":""}`
 	const evt = `{"id":"1","type":"breaker.reset","time":"2026-12-11T08:00:00Z","subject":{"kind":"k","key":"a"},"data":{}}`
 	event := func(typ string) http.Header {
@@ -263,11 +263,12 @@ func TestValidateRequest(t *testing.T) {
 		{"one, escaped", "inventory", "GET", "/clusters/a%2Fb", nil, "", ""},
 		{"path", "inventory", "GET", "/s3cr3t", nil, "", "path: not in the contract"},
 		{"method", "inventory", "DELETE", "/clusters", nil, "", "method: not in the contract"},
-		{"kubeconfig", "access", "POST", "/kubeconfig", jsonHeader, body, ""},
-		{"no body", "access", "POST", "/kubeconfig", jsonHeader, "", "body: required"},
-		{"not JSON", "access", "POST", "/kubeconfig", jsonHeader, "s3cr3t", "body: not valid JSON"},
-		{"content type", "access", "POST", "/kubeconfig", http.Header{"Content-Type": {"text/s3cr3t"}}, body, "header Content-Type: not in the contract"},
-		{"no cluster name", "access", "POST", "/kubeconfig", jsonHeader, strings.Replace(body, `"name":"c1",`, "", 1), "/cluster/name: required"},
+		{"kubeconfig", "inventory", "GET", "/clusters/a%2Fb/kubeconfig", nil, "", ""},
+		{"ticket", "approval", "POST", "/", jsonHeader, approval, ""},
+		{"no body", "approval", "POST", "/", jsonHeader, "", "body: required"},
+		{"not JSON", "approval", "POST", "/", jsonHeader, "s3cr3t", "body: not valid JSON"},
+		{"content type", "approval", "POST", "/", http.Header{"Content-Type": {"text/s3cr3t"}}, approval, "header Content-Type: not in the contract"},
+		{"no operation", "approval", "POST", "/", jsonHeader, strings.Replace(approval, `"operation_id":"1",`, "", 1), "/operation_id: required"},
 		// A later minor version can add a kind. A server made from the file
 		// must not refuse it.
 		{"a kind of a later version", "approval", "POST", "/", jsonHeader, strings.Replace(approval, "update", "s3cr3t", 1), ""},
@@ -291,7 +292,7 @@ func TestValidateRequest(t *testing.T) {
 
 // An answer with a schema of one level goes through the other validator of
 // kin-openapi. Its lines must have the same form.
-func TestCleanAccessAnswer(t *testing.T) {
+func TestCleanKubeconfigAnswer(t *testing.T) {
 	for _, c := range []struct{ body, want string }{
 		{`{"kubeconfig":"a3Vi"}`, ""},
 		{`{"s3cr3t":"s3cr3t"}`, "/kubeconfig: required"},
@@ -300,8 +301,8 @@ func TestCleanAccessAnswer(t *testing.T) {
 		{`"s3cr3t"`, "/: type"},
 		{`null`, "/: type"},
 	} {
-		r := httptest.NewRequest("POST", "/kubeconfig", nil)
-		err := adaptercontract.ValidateResponse("access", r, 200, jsonHeader, []byte(c.body))
+		r := httptest.NewRequest("GET", "/clusters/c1/kubeconfig", nil)
+		err := adaptercontract.ValidateResponse("inventory", r, 200, jsonHeader, []byte(c.body))
 		if (err == nil) != (c.want == "") {
 			t.Errorf("%s: accepted = %v, want lines %q", c.body, err == nil, c.want)
 		}
@@ -335,7 +336,7 @@ func TestCleanOtherErrors(t *testing.T) {
 }
 
 func TestBearerTokenIsOptional(t *testing.T) {
-	for _, name := range []string{"inventory", "access", "approval", "catalog"} {
+	for _, name := range []string{"inventory", "approval", "catalog"} {
 		doc, err := adaptercontract.Load(name)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)

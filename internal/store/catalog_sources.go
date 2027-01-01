@@ -88,15 +88,7 @@ func (t *Tx) DeleteCatalogSource(name string, ifMatch int64) error {
 // ErrConflict. A sync calls it before it locks an addon, so the lock order is the
 // source row, then the addon row.
 func (t *Tx) HoldCatalogSource(c CatalogSource) error {
-	var n int
-	if err := t.tx.QueryRow(t.ctx, `SELECT count(*) FROM (SELECT 1 FROM catalog_sources
-		WHERE name = $1 AND rv = $2 FOR SHARE) s`, c.Name, c.RV).Scan(&n); err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrConflict
-	}
-	return nil
+	return t.share(`SELECT count(*) FROM (SELECT 1 FROM catalog_sources WHERE name = $1 AND rv = $2 FOR SHARE) s`, ErrConflict, c.Name, c.RV)
 }
 
 // AddonOwners returns the source of every addon by addon name.

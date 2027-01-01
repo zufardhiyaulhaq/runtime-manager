@@ -1,20 +1,22 @@
 openapi: 3.1.0
 info:
   title: runtime-manager cluster inventory
-  version: 1.0.0
+  version: 2.0.0
   description: |
     The service that you build to be an inventory of type `http`. An inventory
     is an outside list of clusters, such as a CMDB. runtime-manager reads the
-    env, provider, labels and endpoint of a cluster from it.
+    labels and the endpoint of a cluster from it, and its admin kubeconfig when
+    your service has one.
 
-    Set the base URL of your service in `inventories[].url`. Each path in this
-    file is relative to that URL.
+    Add the base URL of your service in the UI (**Admin > Sources**) or in
+    `inventories[].url` of the server config. Each path in this file is relative
+    to that URL.
 
     How runtime-manager calls your service:
 
     - It sends `GET` requests only.
-    - When `token_env` is set, each request has the header
-      `Authorization: Bearer <token>`. When it is not set, the header is absent.
+    - When the inventory has a token, each request has the header
+      `Authorization: Bearer <token>`. When it has none, the header is absent.
     - A call has a time limit of 10 seconds.
     - It does not follow a redirect. A redirect is a failure.
     - It reads at most 8 MiB of an answer. A larger answer is a failure.
@@ -22,7 +24,8 @@ info:
       the same way.
     - Send the header `Content-Type: application/json` with each answer that
       has a body. runtime-manager does not read it today.
-    - A `404` for one cluster means that your service does not know it. Any
+    - A `404` for one cluster means that your service does not know it. A `404`
+      for its kubeconfig means that your service has none. Any
       other status that is not `2xx` is a failure.
     - The error of a failed call names the URL and the status code. It never
       holds the answer body.
@@ -31,9 +34,20 @@ info:
       runtime-manager cannot onboard a cluster with another name. It still
       reads the other clusters of the list.
     - It ignores a field in an answer that it does not know.
+    - It keeps a kubeconfig in memory for one action only. It never stores it or
+      logs it.
     - An optional field can be `null`. That is the same as a field that is not
       there. It is better to leave the field out. The value of a label can be
       `null` too, but that is an empty value: the label stays.
+
+    A kubeconfig must hold its login inline. runtime-manager checks only the
+    cluster and the user of the `current-context`. It refuses one that names a
+    file (`tokenFile`, `client-certificate`, `client-key`,
+    `certificate-authority`) or a command (`exec`, `auth-provider`). Use
+    `token`, or `client-certificate-data` with `client-key-data`, or `username`
+    with `password`. Use `certificate-authority-data` for the CA. The `server`
+    must start with `https://`. With `http://`, runtime-manager does not send the
+    login, and the cluster refuses the calls.
 
     Your service must ignore a request header or a query parameter that it
     does not know. A later minor version can add one.
@@ -64,9 +78,8 @@ paths:
                   value:
                     clusters:
                       - name: c1
-                        env: prod
-                        provider: cloud-a
-                        labels: {team: payments}
+                        labels: {env: prod, team: payments}
+                        has_kubeconfig: true
                         endpoint:
                           server: https://10.0.0.10:6443
                           ca_data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCg==
@@ -98,9 +111,8 @@ paths:
                   summary: Every field
                   value:
                     name: c1
-                    env: prod
-                    provider: cloud-a
-                    labels: {team: payments}
+                    labels: {env: prod, team: payments}
+                    has_kubeconfig: true
                     endpoint:
                       server: https://10.0.0.10:6443
                       ca_data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCg==
@@ -113,12 +125,46 @@ paths:
                     endpoint: {server: 'https://10.0.0.10:6443'}
         "404":
           description: The inventory does not know the cluster. runtime-manager does not read the body.
+  /clusters/{name}/kubeconfig:
+    get:
+      operationId: getKubeconfig
+      summary: Give the admin kubeconfig of one cluster
+      description: |
+        This call is optional. A service that has no kubeconfigs answers `404`,
+        and the user gives one.
+
+        runtime-manager calls it only when it must log in to the cluster: at the
+        onboarding, at a new token or a new address, and at the offboarding. It
+        does not call it at a re-read. Send `Cache-Control: no-store`, and log who
+        asked.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: The cluster name, escaped for a URL path.
+          schema: {type: string}
+          example: c1
+      responses:
+        "200":
+          description: The kubeconfig.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KubeconfigAnswer'}
+              examples:
+                kubeconfig:
+                  summary: A kubeconfig with a placeholder for the token
+                  value:
+                    kubeconfig: YXBpVmVyc2lvbjogdjEKa2luZDogQ29uZmlnCmN1cnJlbnQtY29udGV4dDogYzEKY2x1c3RlcnM6CiAgLSBuYW1lOiBjMQogICAgY2x1c3RlcjoKICAgICAgc2VydmVyOiBodHRwczovLzEwLjAuMC4xMDo2NDQzCmNvbnRleHRzOgogIC0gbmFtZTogYzEKICAgIGNvbnRleHQ6CiAgICAgIGNsdXN0ZXI6IGMxCiAgICAgIHVzZXI6IGFkbWluCnVzZXJzOgogIC0gbmFtZTogYWRtaW4KICAgIHVzZXI6CiAgICAgIHRva2VuOiBleGFtcGxlLXRva2VuCg==
+        "404":
+          description: |
+            There is no kubeconfig for this cluster. runtime-manager does not
+            read the body.
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
-      description: The token in the env var that `inventories[].token_env` names.
+      description: The token of the inventory. In the server config, it is in the env var that `inventories[].token_env` names.
   schemas:
     ClusterList:
       type: object
@@ -139,13 +185,28 @@ components:
             most 63 characters, with a letter or a digit at the start and at
             the end. runtime-manager cannot onboard a cluster with another
             name.
-        env: {type: [string, 'null'], description: 'The environment of the cluster, for example `prod`.'}
-        provider: {type: [string, 'null'], description: 'The cloud or platform of the cluster.'}
         labels:
           type: [object, 'null']
           additionalProperties: {type: [string, 'null']}
           description: Kubernetes label keys and values. A value of `null` is an empty value.
         endpoint: {$ref: '#/components/schemas/Endpoint'}
+        has_kubeconfig:
+          type: [boolean, 'null']
+          description: |
+            `true` when your service can give the kubeconfig of this cluster.
+            The onboard form then does not ask the user for one. When it is not
+            there, it is the same as `false`.
+    KubeconfigAnswer:
+      type: object
+      required: [kubeconfig]
+      properties:
+        kubeconfig:
+          type: string
+          contentEncoding: base64
+          minLength: 1
+          description: |
+            The kubeconfig, as standard base64 with padding. A value that is not
+            base64 is a failure. An empty value is the same as a `404`.
     Endpoint:
       type: object
       required: [server]

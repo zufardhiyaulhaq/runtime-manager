@@ -46,7 +46,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/access/inline"
 	httpgate "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/approval/http"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authn/statictoken"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/providedtoken"
@@ -128,8 +127,6 @@ type harness struct {
 	// inv is inventory "inv1" (type "test"); invSvc reads it.
 	inv    *testInventory
 	invSvc *inventory.Service
-	// access is the login's access providers; a test may add one.
-	access map[string]adapter.ClusterAccessProvider
 	// cat is catalog source "git1" (type "git"); catSync syncs it.
 	cat     *testCatalog
 	catSync *catalog.Syncer
@@ -237,8 +234,7 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 	kubeVersion := new(string)
 	beforeLogin := new(func())
 	inv := &testInventory{clusters: map[string]adapter.InventoryCluster{}}
-	invSvc := &inventory.Service{Store: st, Inventories: map[string]adapter.ClusterInventory{"inv1": inv}, Types: map[string]string{"inv1": "test"}}
-	access := map[string]adapter.ClusterAccessProvider{"inline": inline.New(creds)}
+	invSvc := &inventory.Service{Store: st, Inventories: map[string]adapter.ClusterInventory{"inv1": inv}, Types: map[string]string{"inv1": "test"}, Creds: creds}
 	cat := &testCatalog{}
 	catSync := &catalog.Syncer{Store: st, Sources: map[string]adapter.CatalogSource{"git1": cat}, Types: map[string]string{"git1": "git"}, Creds: creds}
 	ob := &onboard.Service{
@@ -258,8 +254,8 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 				testMaterialStrategy: materialStrategy{},
 				"provided-token":     providedtoken.New(),
 			},
-			Access: access,
-			Creds:  creds,
+			Creds:     creds,
+			Inventory: invSvc,
 		},
 		NewArgoCD: newArgo,
 	}
@@ -310,7 +306,7 @@ func newHarness(t *testing.T, opts ...func(*api.Deps)) *harness {
 		// A test that wants the approval poller sets rdeps.Approval.
 		ApprovalInterval: 50 * time.Millisecond,
 		AutoInstalls:     ob, AutoInstallsInterval: 50 * time.Millisecond}
-	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops, approval: appr, gate: gate, inv: inv, invSvc: invSvc, access: access, cat: cat, catSync: catSync}
+	return &harness{t: t, h: h, store: st, argo: argo, kube: kube, creds: creds, kubeVersion: kubeVersion, beforeLogin: beforeLogin, logs: logs, rdeps: rdeps, rlogs: rlogs, cops: cops, approval: appr, gate: gate, inv: inv, invSvc: invSvc, cat: cat, catSync: catSync}
 }
 
 // startReconciler runs the reconciler against the harness until the test
@@ -439,7 +435,7 @@ func (h *harness) seedArgoCD(name string) {
 
 func onboardBody(name, argo string) map[string]any {
 	return map[string]any{
-		"name": name, "env": "prod", "provider": "test", "labels": map[string]string{"env": "prod"},
+		"name": name, "labels": map[string]string{"env": "prod"},
 		"argocd_instance": argo,
 		"argocd_endpoint": map[string]any{"server": "https://10.0.0.10:6443"},
 		"auth":            map[string]any{"strategy": "serviceaccount-token"},

@@ -47,7 +47,7 @@ An **overlay** adds values to every instance of an addon on clusters whose label
 
 The API refuses the `DELETE` of an overlay with `409` while it matches a cluster that has an instance of the addon. To take an overlay away from running addons, first change its `selector` so that it matches none of these clusters. Their values then change as above. An overlay that is removed from a [git catalog](git-catalog.md) or an [HTTP catalog](http-catalog.md) is not refused, and the values change in the same way.
 
-The merge follows Helm: maps merge deeply, a list replaces the whole list, and `null` removes a key. Every layer may use Go-template variables: `.Cluster.Name`, `.Cluster.Env`, `.Cluster.Provider`, `.Cluster.Labels.<key>`, `.Instance` and `.Namespace`.
+The merge follows Helm: maps merge deeply, a list replaces the whole list, and `null` removes a key. Every layer may use Go-template variables: `.Cluster.Name`, `.Cluster.Labels.<key>`, `.Instance` and `.Namespace`.
 
 The final values must pass the version's `values_schema`. `POST .../instances/<n>:preview` shows the merged values, the Application and the Secrets it needs, and writes nothing.
 

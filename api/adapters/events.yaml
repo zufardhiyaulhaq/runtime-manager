@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: runtime-manager event receiver
-  version: 1.0.0
+  version: 2.0.0
   description: |
     The service that you build to receive events from a sink of type `webhook`.
     runtime-manager sends one call for each event.
@@ -117,7 +117,7 @@ paths:
                   type: cluster.onboarded
                   time: '2026-12-11T08:00:00Z'
                   subject: {kind: cluster, key: c1}
-                  data: {name: c1, env: prod, state: READY, origin: onboarded, path: /v1/clusters/c1}
+                  data: {name: c1, labels: {env: prod}, state: READY, origin: onboarded, path: /v1/clusters/c1}
               cluster.inventory_missing:
                 summary: The inventory no longer lists a cluster
                 value:
@@ -267,7 +267,7 @@ components:
         name: {type: string, description: The cluster name.}
         origin: {type: string, description: '`onboarded` or `adopted`.'}
         path: {type: string, description: The API path of the cluster.}
-        env: {type: string, description: The environment of the cluster. Not in `cluster.inventory_missing`.}
+        labels: {type: object, additionalProperties: {type: string}, description: The labels of the cluster. Not in `cluster.inventory_missing`.}
         state: {type: string, description: 'The new state, `READY` or `OFFBOARDED`. Not in `cluster.inventory_missing`.'}
         inventory: {type: string, description: The name of the inventory. Only in `cluster.inventory_missing`.}
     EventDataInstance:

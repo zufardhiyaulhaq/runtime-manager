@@ -9,7 +9,7 @@ import { EMPTY_KUBECONFIG, KubeconfigField, pickedContext } from '@/components/k
 import { PemField } from '@/components/pem-field'
 import { BOTH, TextField } from '@/components/text-field'
 import { fromBase64, toBase64 } from '@/lib/kubeconfig'
-import { MutationError, opHref, partlySaved, type Dialog } from './cluster-actions'
+import { kubeconfigHint, MutationError, opHref, partlySaved, type Dialog } from './cluster-actions'
 
 // Both dialogs keep a login in their state only. The parent mounts them when
 // they open, so a close forgets it. Their mutations take no variables:
@@ -141,7 +141,7 @@ export function AddressDialog({ cluster, etag, open, onOpenChange, onPartlySaved
           <KubeconfigField
             value={kubeconfig}
             onChange={setKubeconfig}
-            hint={`Needed when the cluster was onboarded with a pasted kubeconfig. It fills the fields below. ${NOT_STORED}`}
+            hint={`${kubeconfigHint(cluster.inventory)} It fills the fields below. ${NOT_STORED}`}
           />
         )}
         <TextField

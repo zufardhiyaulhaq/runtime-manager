@@ -1,3 +1,4 @@
+import { focusManager } from '@tanstack/react-query'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
@@ -13,17 +14,13 @@ const clusters = [
   {
     name: 'c1',
     state: 'READY',
-    env: 'prod',
-    provider: 'cloud-a',
-    labels: { tier: 'one', team: 'x' },
+    labels: { env: 'prod', tier: 'one', team: 'x' },
     inventory: 'main',
   },
   {
     name: 'c2',
     state: 'ONBOARDING',
-    env: 'dev',
-    provider: 'cloud-b',
-    labels: {},
+    labels: { env: 'dev' },
     inventory: 'main',
     inventory_missing: true,
     inventory_note: 'endpoint differs',
@@ -31,9 +28,7 @@ const clusters = [
   {
     name: 'c3',
     state: 'READY',
-    env: 'dev',
-    provider: 'cloud-b',
-    labels: {},
+    labels: { env: 'dev' },
     inventory: 'builtin',
     origin: 'adopted',
   },
@@ -44,7 +39,19 @@ type Opts = {
   next?: string
   argocd?: unknown[]
   inventories?: unknown[]
+  // What the inventory "main" has now.
+  members?: unknown[]
 }
+
+const member = (name: string, over: Record<string, unknown> = {}) => ({
+  name,
+  labels: { team: 'x' },
+  server: `https://${name}.example.com:6443`,
+  has_kubeconfig: true,
+  state: '',
+  error: '',
+  ...over,
+})
 
 function mock(o: Opts = {}) {
   server.use(
@@ -70,6 +77,9 @@ function mock(o: Opts = {}) {
           { name: 'main', type: 'http', errors: {}, error: '', revision: '' },
         ],
       }),
+    ),
+    http.get('/v1/inventories/main/clusters', () =>
+      HttpResponse.json({ items: o.members ?? [member('new-c')] }),
     ),
   )
 }
@@ -101,8 +111,9 @@ describe('Clusters list', () => {
     const row = within(table).getByRole('link', { name: 'c1' }).closest('tr') as HTMLElement
     expect(within(row).getByRole('link', { name: 'c1' })).toHaveAttribute('href', '/clusters/c1')
     expect(within(row).getByText('Ready')).toBeInTheDocument()
-    expect(within(row).getByText('prod')).toBeInTheDocument()
-    expect(within(row).getByText('cloud-a')).toBeInTheDocument()
+    expect(within(row).getByText('env=prod')).toBeInTheDocument()
+    expect(within(table).queryByRole('columnheader', { name: 'Env' })).not.toBeInTheDocument()
+    expect(within(table).queryByRole('columnheader', { name: 'Provider' })).not.toBeInTheDocument()
     expect(within(row).getByText('tier=one')).toBeInTheDocument()
     expect(within(row).getByText('team=x')).toBeInTheDocument()
     expect(within(row).getByText('main')).toBeInTheDocument()
@@ -118,7 +129,7 @@ describe('Clusters list', () => {
     const user = userEvent.setup()
     await screen.findByRole('link', { name: 'c1' })
     expect(screen.getByText(/rows loaded so far/)).toBeInTheDocument()
-    await user.type(screen.getByRole('searchbox'), 'cloud-b')
+    await user.type(screen.getByRole('searchbox'), 'env=dev')
     expect(screen.queryByRole('link', { name: 'c1' })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'c2' })).toBeInTheDocument()
   })
@@ -179,14 +190,13 @@ describe('Clusters list', () => {
         {
           name: 'c1',
           state: 'READY',
-          env: '<script>alert(1)</script>',
-          labels: { '"><b>k</b>': '<i>v</i>' },
+          labels: { '"><b>k</b>': '<i>v</i>', x: '<script>alert(1)</script>' },
           inventory: 'main',
           inventory_note: '<b>note</b>',
         },
       ],
     })
-    expect(await screen.findByText('<script>alert(1)</script>')).toBeInTheDocument()
+    expect(await screen.findByText('x=<script>alert(1)</script>')).toBeInTheDocument()
     expect(screen.getByText('<b>note</b>')).toBeInTheDocument()
     expect(container.querySelector('script, b, i')).toBeNull()
   })
@@ -221,37 +231,7 @@ describe('Clusters list', () => {
 })
 
 describe('Onboard dialog', () => {
-  it('onboards from an inventory with name and inventory only', async () => {
-    show(['admin'])
-    let body: Record<string, unknown> | undefined
-    server.use(
-      http.post('/v1/clusters', async ({ request }) => {
-        body = (await request.json()) as Record<string, unknown>
-        return HttpResponse.json(
-          { name: 'new-c', state: 'ONBOARDING', auto_installs: [] },
-          { status: 201 },
-        )
-      }),
-    )
-    const user = userEvent.setup()
-    const dialog = await openForm(user)
-    await user.type(within(dialog).getByLabelText('Name'), 'new-c')
-    await user.selectOptions(within(dialog).getByLabelText('Inventory'), 'main')
-    await user.selectOptions(within(dialog).getByLabelText('ArgoCD instance'), 'main')
-    await user.click(within(dialog).getByRole('button', { name: 'Advanced' }))
-    await user.type(within(dialog).getByLabelText('Kubeconfig ref'), 'k8s-secret://ns/kube/config')
-    await user.click(within(dialog).getByRole('button', { name: 'Onboard' }))
-    expect(await screen.findByText('detail page')).toBeInTheDocument()
-    expect(body).toEqual({
-      name: 'new-c',
-      inventory: 'main',
-      argocd_instance: 'main',
-      auth: { strategy: 'serviceaccount-token' },
-      access: { kubeconfig_ref: 'k8s-secret://ns/kube/config' },
-    })
-  })
-
-  it('onboards by hand with env, provider, labels and endpoint', async () => {
+  it('onboards by hand with labels and endpoint', async () => {
     show(['admin'])
     let body: Record<string, unknown> | undefined
     server.use(
@@ -265,11 +245,9 @@ describe('Onboard dialog', () => {
     )
     const user = userEvent.setup()
     const dialog = await openForm(user)
-    await user.selectOptions(within(dialog).getByLabelText('Inventory'), 'builtin')
+    await user.selectOptions(within(dialog).getByLabelText('From'), 'Paste a kubeconfig')
     await user.type(within(dialog).getByLabelText('Name'), 'hand')
     await user.selectOptions(within(dialog).getByLabelText('ArgoCD instance'), 'main')
-    await user.type(within(dialog).getByLabelText('Environment'), 'dev')
-    await user.type(within(dialog).getByLabelText('Provider'), 'cloud-a')
     await user.click(within(dialog).getByRole('button', { name: 'Add label' }))
     await user.type(within(dialog).getByLabelText('Label key 1'), 'tier')
     await user.type(within(dialog).getByLabelText('Label value 1'), 'one')
@@ -282,8 +260,6 @@ describe('Onboard dialog', () => {
       name: 'hand',
       inventory: 'builtin',
       argocd_instance: 'main',
-      env: 'dev',
-      provider: 'cloud-a',
       labels: { tier: 'one' },
       argocd_endpoint: { server: 'https://k.example.com' },
       auth: { strategy: 'serviceaccount-token' },
@@ -305,8 +281,7 @@ describe('Onboard dialog', () => {
     )
     const user = userEvent.setup()
     const dialog = await openForm(user)
-    await user.type(within(dialog).getByLabelText('Name'), 'p')
-    await user.selectOptions(within(dialog).getByLabelText('Inventory'), 'main')
+    await user.click(await within(dialog).findByRole('radio', { name: 'new-c' }))
     await user.selectOptions(within(dialog).getByLabelText('ArgoCD instance'), 'main')
     await user.click(within(dialog).getByRole('button', { name: 'Advanced' }))
     await user.selectOptions(within(dialog).getByLabelText('Login'), 'provided-token')
@@ -314,7 +289,7 @@ describe('Onboard dialog', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Onboard' }))
     await screen.findByText('detail page')
     expect(body).toEqual({
-      name: 'p',
+      name: 'new-c',
       inventory: 'main',
       argocd_instance: 'main',
       auth: { strategy: 'provided-token', config: { token_ref: 'k8s-secret://ns/t/token' } },
@@ -326,13 +301,14 @@ describe('Onboard dialog', () => {
     server.use(
       http.post('/v1/clusters', () =>
         HttpResponse.json(
-          { title: 'x', status: 422, detail: 'inventory does not know c' },
+          { title: 'x', status: 422, detail: 'the server says no' },
           { status: 422 },
         ),
       ),
     )
     const user = userEvent.setup()
     const dialog = await openForm(user)
+    await user.selectOptions(within(dialog).getByLabelText('From'), 'Paste a kubeconfig')
     await user.type(within(dialog).getByLabelText('Name'), 'Bad_Name')
     expect(within(dialog).getByText(/lowercase letters, digits and dashes/i)).toBeInTheDocument()
     await user.clear(within(dialog).getByLabelText('Name'))
@@ -340,12 +316,11 @@ describe('Onboard dialog', () => {
     expect(
       within(dialog).queryByText(/lowercase letters, digits and dashes/i),
     ).not.toBeInTheDocument()
-    await user.selectOptions(within(dialog).getByLabelText('Inventory'), 'main')
     await user.selectOptions(within(dialog).getByLabelText('ArgoCD instance'), 'main')
     await user.click(within(dialog).getByRole('button', { name: 'Advanced' }))
     await user.type(within(dialog).getByLabelText('Kubeconfig ref'), 'k8s-secret://a/b/c')
     await user.click(within(dialog).getByRole('button', { name: 'Onboard' }))
-    expect(await within(dialog).findByText('inventory does not know c')).toBeInTheDocument()
+    expect(await within(dialog).findByText('the server says no')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByText('detail page')).not.toBeInTheDocument())
   })
 })
@@ -402,7 +377,7 @@ describe('Onboard from a kubeconfig', () => {
 
   it('needs only the kubeconfig and a name', async () => {
     const t = await start()
-    expect(t.dialog.queryByLabelText('Inventory')).not.toBeInTheDocument()
+    expect(t.dialog.queryByLabelText('From')).not.toBeInTheDocument()
     expect(t.dialog.queryByLabelText('Kubeconfig ref')).not.toBeInTheDocument()
     await t.paste(kubeconfig())
     await t.user.type(t.dialog.getByLabelText('Name'), 'k')
@@ -596,28 +571,233 @@ describe('Onboard from a kubeconfig', () => {
   })
 })
 
-it('onboards from an inventory with a pasted kubeconfig and no endpoint', async () => {
-  show(['admin'])
-  let body: Body | undefined
-  server.use(
-    http.post('/v1/clusters', async ({ request }) => {
-      body = (await request.json()) as Body
-      return HttpResponse.json({ name: 'k', state: 'READY', auto_installs: [] }, { status: 201 })
-    }),
-  )
-  const user = userEvent.setup()
-  const dialog = within(await openForm(user))
-  await user.click(dialog.getByLabelText('Kubeconfig'))
-  await user.paste(kubeconfig())
-  await user.type(dialog.getByLabelText('Name'), 'k')
-  await user.click(dialog.getByRole('button', { name: 'Onboard' }))
-  await screen.findByText('detail page')
-  expect(Object.keys(body!).sort()).toEqual([
-    'access',
-    'argocd_instance',
-    'auth',
-    'inventory',
-    'name',
-  ])
-  expect(atob(body!.access!.kubeconfig!)).toContain('MARK-TOKEN')
+describe('Onboard from an inventory', () => {
+  async function start(opts: Opts = {}) {
+    show(['admin'], opts)
+    const bodies: Body[] = []
+    server.use(
+      http.post('/v1/clusters', async ({ request }) => {
+        bodies.push((await request.json()) as Body)
+        return HttpResponse.json({ name: 'k', state: 'READY', auto_installs: [] }, { status: 201 })
+      }),
+    )
+    const user = userEvent.setup()
+    const dialog = within(await openForm(user))
+    const pick = async (name: string) =>
+      user.click(await dialog.findByRole('radio', { name: new RegExp(`^${name}$`) }))
+    const onboard = () => user.click(dialog.getByRole('button', { name: 'Onboard' }))
+    return { user, dialog, bodies, pick, onboard }
+  }
+
+  it('needs only a cluster from the list when the inventory has its kubeconfig', async () => {
+    const t = await start({ members: [member('c-a'), member('c-b', { labels: { env: 'prod' } })] })
+    expect(t.dialog.queryByLabelText('Name')).not.toBeInTheDocument()
+    expect(t.dialog.queryByLabelText('Kubeconfig')).not.toBeInTheDocument()
+    expect(await t.dialog.findByText('https://c-b.example.com:6443')).toBeInTheDocument()
+    expect(t.dialog.getByText('env=prod')).toBeInTheDocument()
+    expect(t.dialog.getByRole('button', { name: 'Onboard' })).toBeDisabled()
+    await t.pick('c-b')
+    expect(t.dialog.getByText(/runtime-manager gets the kubeconfig from/)).toBeInTheDocument()
+    await t.onboard()
+    await screen.findByText('detail page')
+    expect(t.bodies).toEqual([
+      {
+        name: 'c-b',
+        inventory: 'main',
+        argocd_instance: 'main',
+        auth: { strategy: 'serviceaccount-token' },
+      },
+    ])
+  })
+
+  it('takes another kubeconfig, and forgets it for another cluster', async () => {
+    const t = await start({ members: [member('c-a'), member('c-b')] })
+    await t.pick('c-a')
+    await t.user.click(t.dialog.getByRole('button', { name: 'Paste another one' }))
+    await t.user.click(t.dialog.getByLabelText('Kubeconfig'))
+    await t.user.paste(kubeconfig())
+    await t.pick('c-b')
+    expect(t.dialog.queryByLabelText('Kubeconfig')).not.toBeInTheDocument()
+    await t.user.click(t.dialog.getByRole('button', { name: 'Paste another one' }))
+    expect(t.dialog.getByLabelText('Kubeconfig')).toHaveValue('')
+    await t.user.click(t.dialog.getByLabelText('Kubeconfig'))
+    await t.user.paste(kubeconfig())
+    await t.onboard()
+    await screen.findByText('detail page')
+    expect(Object.keys(t.bodies[0]!).sort()).toEqual([
+      'access',
+      'argocd_instance',
+      'auth',
+      'inventory',
+      'name',
+    ])
+    expect(t.bodies[0]!.name).toBe('c-b')
+    expect(atob(t.bodies[0]!.access!.kubeconfig!)).toContain('MARK-TOKEN')
+  })
+
+  it('goes back to the kubeconfig of the inventory', async () => {
+    const t = await start()
+    await t.pick('new-c')
+    await t.user.click(t.dialog.getByRole('button', { name: 'Paste another one' }))
+    await t.user.click(t.dialog.getByLabelText('Kubeconfig'))
+    await t.user.paste('not a kubeconfig')
+    expect(t.dialog.getByRole('button', { name: 'Onboard' })).toBeDisabled()
+    await t.user.click(t.dialog.getByRole('button', { name: 'Use the one from main' }))
+    await t.onboard()
+    await screen.findByText('detail page')
+    expect(t.bodies[0]!.access).toBeUndefined()
+  })
+
+  it('forgets a ref and a token of Advanced for another cluster', async () => {
+    const t = await start({ members: [member('c-a'), member('c-b')] })
+    await t.pick('c-a')
+    await t.user.click(t.dialog.getByRole('button', { name: 'Advanced' }))
+    await t.user.type(t.dialog.getByLabelText('Kubeconfig ref'), 'k8s-secret://ns/c-a/kubeconfig')
+    expect(t.dialog.queryByText(/runtime-manager gets the kubeconfig from/)).not.toBeInTheDocument()
+    expect(t.dialog.getByText(/uses the kubeconfig ref in Advanced/)).toBeInTheDocument()
+    await t.user.selectOptions(t.dialog.getByLabelText('Login'), 'Token')
+    await t.user.type(t.dialog.getByLabelText('Token'), 'TOKEN-OF-A')
+    await t.user.type(t.dialog.getByLabelText('Token ref'), 'k8s-secret://ns/c-a/token')
+    await t.pick('c-b')
+    expect(t.dialog.getByLabelText('Token')).toHaveValue('')
+    expect(t.dialog.getByLabelText('Token ref')).toHaveValue('')
+    await t.user.selectOptions(t.dialog.getByLabelText('Login'), 'ServiceAccount (recommended)')
+    expect(t.dialog.getByLabelText('Kubeconfig ref')).toHaveValue('')
+    await t.onboard()
+    await screen.findByText('detail page')
+    expect(JSON.stringify(t.bodies)).not.toMatch(/c-a|TOKEN-OF-A/)
+    expect(t.bodies[0]).toMatchObject({ name: 'c-b', inventory: 'main' })
+  })
+
+  it('keeps the inventory of the picked cluster when a new one comes first', async () => {
+    const row = { name: 'main', type: 'http', errors: {}, error: '', revision: '' }
+    show(['admin'], { members: [member('c-a')] })
+    const bodies: Body[] = []
+    let items = [row]
+    server.use(
+      http.get('/v1/inventories', () => HttpResponse.json({ items })),
+      http.post('/v1/clusters', async ({ request }) => {
+        bodies.push((await request.json()) as Body)
+        return HttpResponse.json({ name: 'k', state: 'READY', auto_installs: [] }, { status: 201 })
+      }),
+    )
+    const user = userEvent.setup()
+    const dialog = within(await openForm(user))
+    await user.click(await dialog.findByRole('radio', { name: /^c-a$/ }))
+    items = [{ ...row, name: 'aaa' }, row]
+    focusManager.setFocused(false)
+    focusManager.setFocused(true)
+    await dialog.findByRole('option', { name: 'aaa' })
+    focusManager.setFocused(undefined)
+    expect(dialog.getByLabelText('From')).toHaveDisplayValue('main')
+    await user.click(dialog.getByRole('button', { name: 'Onboard' }))
+    await screen.findByText('detail page')
+    expect(bodies[0]).toMatchObject({ name: 'c-a', inventory: 'main' })
+  })
+
+  it('shows no form before it knows the inventories', async () => {
+    let go = () => {}
+    const wait = new Promise<void>((r) => (go = r))
+    show(['admin'])
+    server.use(
+      http.get('/v1/inventories', async () => {
+        await wait
+        return HttpResponse.json({
+          items: [{ name: 'main', type: 'http', errors: {}, error: '', revision: '' }],
+        })
+      }),
+    )
+    const user = userEvent.setup()
+    const dialog = within(await openForm(user))
+    expect(dialog.queryByLabelText('Kubeconfig')).not.toBeInTheDocument()
+    go()
+    expect(await dialog.findByLabelText('From')).toHaveDisplayValue('main')
+  })
+
+  it('shows the box when the inventory has no kubeconfig of the cluster', async () => {
+    const t = await start({ members: [member('c-a', { has_kubeconfig: false })] })
+    await t.pick('c-a')
+    expect(t.dialog.getByLabelText('Kubeconfig')).toBeInTheDocument()
+    expect(t.dialog.getByText(/main has no kubeconfig of this cluster/)).toBeInTheDocument()
+    // A token login needs no kubeconfig: the address comes from the inventory.
+    await t.user.click(t.dialog.getByRole('button', { name: 'Advanced' }))
+    await t.user.selectOptions(t.dialog.getByLabelText('Login'), 'Token')
+    expect(t.dialog.queryByLabelText('Kubeconfig')).not.toBeInTheDocument()
+  })
+
+  it('shows a cluster that is here already or is broken, but it cannot be picked', async () => {
+    const t = await start({
+      members: [
+        member('here', { state: 'READY' }),
+        member('broken', { error: 'endpoint.server is required', server: '' }),
+        member('half', { state: 'ONBOARDING' }),
+        member('gone', { state: 'OFFBOARDED' }),
+      ],
+    })
+    expect(await t.dialog.findByRole('radio', { name: 'here' })).toBeDisabled()
+    expect(t.dialog.getByText('In runtime-manager already')).toBeInTheDocument()
+    expect(t.dialog.getByRole('radio', { name: 'broken' })).toBeDisabled()
+    expect(t.dialog.getByText('endpoint.server is required')).toBeInTheDocument()
+    // An onboarding that stopped is sent again, and an offboarded name is free.
+    expect(t.dialog.getByRole('radio', { name: 'half' })).toBeEnabled()
+    expect(t.dialog.getByRole('radio', { name: 'gone' })).toBeEnabled()
+  })
+
+  it('finds a cluster by name, label or server in a list of 5,000', async () => {
+    const members = Array.from({ length: 5000 }, (_, i) => member(`c${i}`))
+    members[4321] = member('c4321', { labels: { team: 'payments' } })
+    const t = await start({ members })
+    await waitFor(() => expect(t.dialog.getAllByRole('radio')).toHaveLength(100))
+    expect(t.dialog.getByText(/first 100 of 5000/)).toBeInTheDocument()
+    const find = t.dialog.getByLabelText('Find a cluster')
+    await t.user.type(find, 'payments')
+    expect(t.dialog.getAllByRole('radio')).toHaveLength(1)
+    await t.pick('c4321')
+    // A new search does not lose the choice.
+    await t.user.clear(find)
+    await t.user.type(find, 'nothing-like-this')
+    expect(t.dialog.getByText('No cluster matches.')).toBeInTheDocument()
+    expect(t.dialog.getByText('Chosen: c4321')).toBeInTheDocument()
+    await t.onboard()
+    await screen.findByText('detail page')
+    expect(t.bodies[0]!.name).toBe('c4321')
+  })
+
+  it('shows why the list cannot be read, and lets the user paste', async () => {
+    const t = await start()
+    server.use(
+      http.get('/v1/inventories/main/clusters', () =>
+        HttpResponse.json(
+          { title: 'x', status: 502, detail: 'GET https://cmdb: refused' },
+          { status: 502 },
+        ),
+      ),
+    )
+    // Another open: the first one may have read the good list.
+    await t.user.click(t.dialog.getByRole('button', { name: 'Cancel' }))
+    const again = within(await openForm(t.user))
+    expect(await again.findByText('GET https://cmdb: refused')).toBeInTheDocument()
+    await t.user.click(again.getByRole('button', { name: 'Paste a kubeconfig' }))
+    expect(again.getByLabelText('From')).toHaveDisplayValue('Paste a kubeconfig')
+    expect(again.getByLabelText('Name')).toBeInTheDocument()
+    expect(again.getByLabelText('Kubeconfig')).toBeInTheDocument()
+  })
+
+  it('says when the inventory has no clusters', async () => {
+    const t = await start({ members: [] })
+    expect(await t.dialog.findByText('This inventory has no clusters.')).toBeInTheDocument()
+  })
+
+  it('offers an inventory only once when the server config hides another', async () => {
+    const row = { name: 'main', type: 'http', errors: {}, error: '', revision: '' }
+    const t = await start({
+      inventories: [
+        { ...row, managed_in: 'config', hidden: false },
+        { ...row, managed_in: 'api', hidden: true },
+      ],
+    })
+    await waitFor(() => expect(t.dialog.getAllByRole('option', { name: 'main' })).toHaveLength(2))
+    // One is the ArgoCD instance.
+    expect(within(t.dialog.getByLabelText('From')).getAllByRole('option')).toHaveLength(2)
+  })
 })

@@ -16,15 +16,10 @@ import (
 
 // ClusterInfo is what adapters know about a cluster.
 type ClusterInfo struct {
-	Name         string
-	Env          string
-	Provider     string
-	Labels       map[string]string
-	Endpoint     Endpoint
-	AuthConfig   json.RawMessage
-	AccessConfig json.RawMessage
-	// BootstrapKubeconfig is set only during a request and never stored.
-	BootstrapKubeconfig []byte
+	Name       string
+	Labels     map[string]string
+	Endpoint   Endpoint
+	AuthConfig json.RawMessage
 }
 
 // Endpoint is where ArgoCD reaches the cluster's API server.
@@ -44,13 +39,6 @@ type CredentialStore interface {
 	Get(ctx context.Context, ref string) ([]byte, error)
 	Put(ctx context.Context, ref string, v []byte) error
 	Delete(ctx context.Context, ref string) error
-}
-
-// ClusterAccessProvider gives an admin kubeconfig for setup steps. The result
-// is held in memory only.
-type ClusterAccessProvider interface {
-	Name() string
-	AdminKubeconfig(ctx context.Context, c ClusterInfo) ([]byte, error)
 }
 
 // LoginInput is what a ClusterAuthStrategy gets.
@@ -323,10 +311,11 @@ type EventSink interface {
 // and Labels are valid Kubernetes labels.
 type InventoryCluster struct {
 	Name     string
-	Env      string
-	Provider string
 	Labels   map[string]string
 	Endpoint Endpoint
+	// HasKubeconfig says that the inventory can give the admin kubeconfig of
+	// this cluster (see KubeconfigSource). It is only a hint for the UI.
+	HasKubeconfig bool
 }
 
 // ErrNotFound is what ClusterInventory.Get returns, wrapped or not, for a
@@ -340,6 +329,18 @@ type ClusterInventory interface {
 	Name() string
 	Get(ctx context.Context, name string) (InventoryCluster, error)
 	List(ctx context.Context) ([]InventoryCluster, error)
+}
+
+// KubeconfigSource is a ClusterInventory that also has admin kubeconfigs. The
+// core asks for one only when it must log in to the cluster: at the onboarding,
+// at a new token or a new address, and at the offboarding. It keeps it in memory
+// for that action, and never stores it.
+//
+// Kubeconfig returns ErrNotFound, wrapped or not, when the inventory has none
+// for the cluster. It must stop when ctx ends. An error must not hold a secret
+// or the body of an answer.
+type KubeconfigSource interface {
+	Kubeconfig(ctx context.Context, name string) ([]byte, error)
 }
 
 // CatalogFile is one file of a catalog source. Path is relative to the

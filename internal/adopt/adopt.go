@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
@@ -17,20 +16,16 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
-// Request is POST /v1/clusters/{c}:adopt. An empty env or provider, and a
-// label that is not named, are not given: they come from the record's labels.
+// Request is POST /v1/clusters/{c}:adopt. A label
+// that is not named is not given: it comes from the record's labels.
 type Request struct {
 	ArgoCDInstance string            `json:"argocd_instance"`
-	Env            string            `json:"env"`
-	Provider       string            `json:"provider"`
 	Labels         map[string]string `json:"labels"`
 }
 
 // Plan is what an adopt would do: the answer of a dry run.
 type Plan struct {
 	Record        Candidate         `json:"record"`
-	Env           string            `json:"env"`
-	Provider      string            `json:"provider"`
 	Labels        map[string]string `json:"labels"`
 	Project       string            `json:"project"`
 	ProjectExists bool              `json:"project_exists"`
@@ -146,22 +141,11 @@ func refuseLive(cur store.Cluster, req Request) error {
 	case cur.State == store.ClusterOnboarding:
 		return nil
 	}
-	// Only field names go in the message, never a value.
-	var other []string
-	if req.Env != "" && req.Env != cur.Env {
-		other = append(other, "env")
-	}
-	if req.Provider != "" && req.Provider != cur.Provider {
-		other = append(other, "provider")
-	}
 	for k, v := range req.Labels {
 		if have, ok := cur.Labels[k]; !ok || have != v {
-			other = append(other, "labels")
-			break
+			// Never a value in the message.
+			return fail(http.StatusConflict, "cluster %s is adopted already with other labels; adopt does not change an adopted cluster", cur.Name)
 		}
-	}
-	if len(other) > 0 {
-		return fail(http.StatusConflict, "cluster %s is adopted already with another %s; adopt does not change an adopted cluster", cur.Name, strings.Join(other, ", "))
 	}
 	return nil
 }
@@ -180,18 +164,8 @@ func row(rec Record, instance string, req Request) (store.Cluster, error) {
 		// Their text belongs to the owner and is not shown.
 		return store.Cluster{}, fail(http.StatusUnprocessableEntity, "a label of the ArgoCD record is not a valid Kubernetes label")
 	}
-	env, provider := req.Env, req.Provider
-	if env == "" {
-		env = rec.Cluster.Labels["env"]
-	}
-	if env == "" {
-		return store.Cluster{}, fail(http.StatusUnprocessableEntity, "env is required: the ArgoCD record has no label env")
-	}
-	if provider == "" {
-		provider = rec.Cluster.Labels["provider"]
-	}
 	return store.Cluster{
-		Name: rec.Cluster.Name, Env: env, Provider: provider, Labels: labels, ArgoCDInstance: instance,
+		Name: rec.Cluster.Name, Labels: labels, ArgoCDInstance: instance,
 		Endpoint:     adapter.Endpoint{Server: clusterlogin.TrimServer(rec.Cluster.Server)},
 		AuthStrategy: clusterlogin.StrategyExternal, InventorySource: onboard.Builtin,
 		Origin: store.OriginAdopted, State: store.ClusterOnboarding,
@@ -219,7 +193,7 @@ func ownErr(err error) error {
 }
 
 func newPlan(ctx context.Context, ac *argocd.Client, rec Record, want store.Cluster, exists bool) (*Plan, error) {
-	plan := &Plan{Record: rec.Candidate, Env: want.Env, Provider: want.Provider, Labels: want.Labels,
+	plan := &Plan{Record: rec.Candidate, Labels: want.Labels,
 		Project: onboard.ProjectName(want.Name), ProjectExists: exists, AppsInProject: []string{}}
 	apps, err := ac.ListApplications(ctx, plan.Project)
 	if err != nil {

@@ -59,9 +59,11 @@ type Server struct {
 	broken map[string]broken
 	// hang holds the objects on which a request gets no answer, with the
 	// method ("" is every one), and hung counts these requests.
-	hang   map[string]string
-	hung   int
-	onHang func()
+	hang map[string]string
+	hung int
+	// keepFailing makes an entry of failDelete stay after a delete.
+	keepFailing bool
+	onHang      func()
 	// hidden holds the applications that a list leaves out.
 	hidden map[string]bool
 	// afterList holds applications that change right after the next list.
@@ -407,6 +409,15 @@ func (s *Server) FailClusterDeleteWith(server string, code int) {
 	s.failDelete[server] = code
 }
 
+// KeepFailingClusterDelete makes every delete of the record at server answer 500. A
+// test that waits for the error needs it: a reconciler tries again at once.
+func (s *Server) KeepFailingClusterDelete(server string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failDelete[server] = http.StatusInternalServerError
+	s.keepFailing = true
+}
+
 // ForbidMissingClusterDelete makes a delete of a record that does not exist
 // answer 403, as real ArgoCD does. Without it the fake answers 404.
 func (s *Server) ForbidMissingClusterDelete() {
@@ -730,7 +741,9 @@ func (s *Server) serveClusters(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if code := s.failDelete[server]; code != 0 {
-			delete(s.failDelete, server)
+			if !s.keepFailing {
+				delete(s.failDelete, server)
+			}
 			writeJSON(w, code, map[string]any{"message": "injected delete failure"})
 			return
 		}

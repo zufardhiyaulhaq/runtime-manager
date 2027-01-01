@@ -6,8 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
 	"strings"
 	"time"
 
@@ -19,7 +17,7 @@ const adapterCheckUsage = `Check a service that you built for runtime-manager ag
 Usage:
   runtime-manager adapter-check KIND --url URL [flags]
 
-KIND is inventory, access, approval, events or catalog.
+KIND is inventory, approval, events or catalog.
 
 Flags:
   --url URL            The url that you set in the config of runtime-manager.
@@ -27,8 +25,8 @@ Flags:
   --token-env NAME     The environment variable that holds the bearer token.
                        For every kind except events, when your service wants a
                        token.
-  --request FILE       A JSON file with the request body for a cluster that your
-                       service knows: {"cluster": {...}}. access needs it.
+  --kubeconfig-of NAME A cluster of your inventory. The check asks your service
+                       for its kubeconfig. Only for inventory.
   --secret-env NAME    The environment variable that holds the secret for the
                        signature. events needs it.
   --create-ticket      Allow the check to open one test ticket. approval needs it.
@@ -37,8 +35,9 @@ Flags:
                        ticket in your service during this time.
 
 Run it against a test instance of your service:
-  access     It gets a real admin kubeconfig from your service. It stays in
-             memory only, and it is not used to call the cluster.
+  inventory  With --kubeconfig-of, it gets a real admin kubeconfig from your
+             service. It stays in memory only, and it is not used to call the
+             cluster.
   approval   It opens one ticket, of the kind install for the cluster
              adapter-check. A service that fails the check same-ref opens 2. It
              does not close them.
@@ -63,18 +62,6 @@ func flagError(err error) string {
 		return "--create-ticket takes no value"
 	}
 	return "unknown flag"
-}
-
-// fileError says why a file cannot be read, without its path.
-func fileError(err error) string {
-	var pe *fs.PathError
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return "no such file"
-	case errors.As(err, &pe):
-		return pe.Err.Error()
-	}
-	return "the file cannot be read"
 }
 
 // fromEnv reads the environment variable name, which flag gave. A user can
@@ -112,7 +99,7 @@ func adapterCheck(args []string, env func(string) (string, bool), out, errOut io
 	flags.StringVar(&o.URL, "url", "", "")
 	tokenEnv := flags.String("token-env", "", "")
 	secretEnv := flags.String("secret-env", "", "")
-	request := flags.String("request", "", "")
+	flags.StringVar(&o.KubeconfigOf, "kubeconfig-of", "", "")
 	flags.BoolVar(&o.CreateTicket, "create-ticket", false, "")
 	wait := flags.String("wait", "", "")
 	err := flags.Parse(args)
@@ -154,10 +141,8 @@ func adapterCheck(args []string, env func(string) (string, bool), out, errOut io
 		}
 		o.Secret = []byte(secret)
 	}
-	if *request != "" {
-		if o.Request, err = os.ReadFile(*request); err != nil {
-			return usageError("--request: %s", fileError(err))
-		}
+	if given["kubeconfig-of"] && o.KubeconfigOf == "" {
+		return usageError("--kubeconfig-of: the flag is given with an empty name")
 	}
 	failed, err := adaptercheck.Run(context.Background(), kind, o, out)
 	switch {

@@ -76,7 +76,7 @@ func TestOnboardIdempotent(t *testing.T) {
 		t.Errorf("secrets %d clusters %d projects %d", len(secs.Items), len(h.argo.Clusters()), len(h.argo.Projects()))
 	}
 	diff := onboardBody("c1", "a1")
-	diff["env"] = "stg"
+	diff["labels"] = map[string]string{"env": "stg"}
 	if r := h.do("POST", "/v1/clusters", diff); r.Code != 409 {
 		t.Errorf("changed request on READY: %d, want 409", r.Code)
 	}
