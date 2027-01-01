@@ -247,7 +247,8 @@ describe('Addon page, an addon of the API', () => {
     expect(save).toBeEnabled()
 
     await user.click(save)
-    await within(screen.getByRole('table', { name: 'Versions' })).findByText('Default')
+    const table = await screen.findByRole('table', { name: 'Versions' }) // hidden while the dialog is open
+    expect(within(table).getByText('Default')).toBeInTheDocument()
     expect(body).toMatchObject({
       version: '2.0.0',
       artifact: {
