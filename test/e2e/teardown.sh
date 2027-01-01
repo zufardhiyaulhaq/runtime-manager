@@ -10,5 +10,5 @@ if [ -f "$WORK/port-forward.pid" ]; then kill "$(cat "$WORK/port-forward.pid")" 
 for c in rm-argocd rm-target-1 rm-target-2 rm-target; do go run "sigs.k8s.io/kind@$KIND_VERSION" delete cluster --name "$c" || true; done
 # kind delete can leave a node container stopped but not removed. setup.sh
 # would then reuse it and fail, so remove any node container that is left.
-docker rm -f rm-e2e-pg rm-e2e-dex rm-argocd-control-plane rm-target-1-control-plane rm-target-2-control-plane rm-target-control-plane >/dev/null 2>&1 || true
+docker rm -f rm-e2e-pg rm-argocd-control-plane rm-target-1-control-plane rm-target-2-control-plane rm-target-control-plane >/dev/null 2>&1 || true
 rm -rf "$WORK"
