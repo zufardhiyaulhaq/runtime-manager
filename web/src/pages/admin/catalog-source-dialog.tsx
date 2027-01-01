@@ -118,6 +118,7 @@ export function SourceDialog({ name = '', onClose }: { name?: string; onClose: (
   }
 
   const mutation = useMutation({
+    gcTime: 0,
     mutationFn: async () => {
       if (edit) {
         await api.PATCH('/v1/catalog-sources/{s}', {

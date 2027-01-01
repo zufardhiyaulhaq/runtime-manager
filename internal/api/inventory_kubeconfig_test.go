@@ -173,3 +173,33 @@ func TestOnboardAccessProviderIsGone(t *testing.T) {
 	b["access"] = map[string]any{"provider": "inline"}
 	wantError(t, h.do("POST", "/v1/clusters", b), 400, "provider")
 }
+
+// An offboard takes no kubeconfig, so its message does not ask for one.
+func TestOffboardInventoryThatFails(t *testing.T) {
+	for name, c := range map[string]struct {
+		breakIt func(*harness)
+		want    string
+	}{
+		"down": {func(h *harness) { h.inv.kcErr = errors.New("it is down") }, "admin kubeconfig: inventory inv1: it is down"},
+		"gone": {func(h *harness) { delete(h.invSvc.Inventories, "inv1") }, `admin kubeconfig: inventory "inv1": no such inventory`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.seedArgoCD("a1")
+			h.inv.set(invCluster("c1"))
+			r := h.do("POST", "/v1/clusters", inventoryBody("c1", "a1", "inv1"))
+			if r.Code != 201 {
+				t.Fatalf("onboard: %d %s", r.Code, r.Body)
+			}
+			c.breakIt(h)
+			if name == "gone" {
+				wantError(t, h.do("POST", "/v1/clusters/c1:rotate-token", map[string]any{}, "If-Match", etag(r)), 422, "no such inventory", "send access.kubeconfig")
+			}
+			h.startReconciler(config.Reconcile{})
+			op := h.waitOp(h.offboardOp(h.offboard("c1", "")), store.OpSucceeded)
+			if want := "offboarded; ServiceAccount kept: " + c.want; op.Message != want {
+				t.Errorf("message = %q, want %q", op.Message, want)
+			}
+		})
+	}
+}

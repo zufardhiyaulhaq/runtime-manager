@@ -59,14 +59,15 @@ Changed:
 - **Approval rules** have no `env`. Use `cluster_selector: {env: prod}`.
 - **Value templates** have no `.Cluster.Env` and `.Cluster.Provider`. Use `.Cluster.Labels.env` and `.Cluster.Labels.provider`.
 
-**Migration.** One new table, `inventories`. The columns `env`, `provider` and `access_provider` of `clusters` are removed. Before that, `env` and `provider` of each cluster become the labels `env` and `provider`, unless the cluster has that label already. So an overlay or a selector that uses these labels can match more clusters than before. For a cluster of an inventory, the next re-read writes the labels of the inventory again. Add `env` and `provider` to the labels in your inventory before the upgrade when you need them.
+**Migration.** One new table, `inventories`. The columns `env`, `provider` and `access_provider` of `clusters` are removed. Before that, `env` and `provider` of each cluster become the labels `env` and `provider`, unless the cluster has that label already. So an overlay, a selector or an approval rule that uses these labels can match more clusters than before. For a cluster of an inventory, the next re-read writes the labels of the inventory again. Add `env` and `provider` to the labels in your inventory before the upgrade when you need them.
 
 Steps:
 
 1. Build the kubeconfig call into your inventory service, when you used an access provider. Remove `access_providers` from the config.
 2. In approval rules, replace `env: [prod]` with `cluster_selector: {env: prod}`. A rule for 2 envs becomes 2 rules. The server does not start with one of the removed keys.
-3. Back up the database. Then upgrade. Old pods show errors from the migration until they stop.
-4. In the default values, overlays and instance values, replace `.Cluster.Env` with `.Cluster.Labels.env` and `.Cluster.Provider` with `.Cluster.Labels.provider`. An instance that still has the old name keeps what runs, and its `last_error` says why.
+3. Check `env` and `provider` of your clusters. Each must be a valid [label value](https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/#syntax-and-character-set). The old version accepted any text, and the migration does not change it. With a value such as `Prod EU`, a repeated onboard call with these labels answers `422`.
+4. Back up the database. Then upgrade. Old pods show errors from the migration until they stop.
+5. In the default values, overlays and instance values, replace `.Cluster.Env` with `.Cluster.Labels.env` and `.Cluster.Provider` with `.Cluster.Labels.provider`. An instance that still has the old name keeps what runs, and its `last_error` says why.
 
 ## 0.6.0
 

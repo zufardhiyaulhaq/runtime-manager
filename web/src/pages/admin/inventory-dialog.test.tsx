@@ -313,3 +313,15 @@ it('keeps no token in the page or the storage after it closes', async () => {
   ])
   expect(kept).not.toContain('s3cret')
 })
+
+it('keeps no request with the token after a save', async () => {
+  answer('post', '/v1/inventories', () => HttpResponse.json({ name: 'cmdb' }, { status: 201 }))
+  const { user, unmount, client } = add()
+  await user.type(box('Name'), 'cmdb')
+  await user.type(box('URL'), 'https://cmdb.example.com')
+  await user.type(box('Token'), 's3cret-token')
+  await user.click(button('Add'))
+  await waitFor(() => expect(calls).toHaveLength(1))
+  unmount()
+  await waitFor(() => expect(client.getMutationCache().getAll()).toHaveLength(0))
+})

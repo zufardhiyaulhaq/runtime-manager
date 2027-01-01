@@ -210,7 +210,7 @@ export function OffboardDialog({
       {madeAccount && (
         <p className="text-sm">
           {source
-            ? `runtime-manager asks ${source} for a kubeconfig, to remove its ServiceAccount from the cluster. When ${source} has none, the ServiceAccount stays and its token keeps working, `
+            ? `runtime-manager asks ${source} for a kubeconfig, to remove its ServiceAccount from the cluster. When ${source} has none or does not answer, the ServiceAccount stays and its token keeps working, `
             : 'If this cluster was onboarded with a pasted kubeconfig, runtime-manager cannot log in to it any more. Then its ServiceAccount stays on the cluster and the token keeps working, '}
           with cluster-admin, unless you chose another role.{' '}
           <a href={CLEANUP} target="_blank" rel="noreferrer" className="font-medium underline">

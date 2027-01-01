@@ -81,7 +81,8 @@ These rules are the same for every kind:
 | `labels` | The labels are valid Kubernetes labels. |
 | `get` | `GET /clusters/<name>` gives the same cluster as the list. It reads the first 20 clusters of the list. When a cluster changed in between, it reads the list once more. |
 | `not-found` | `GET /clusters/adapter-check-missing` answers `404`. |
-| `kubeconfig` | Only with `--kubeconfig-of NAME`: `GET /clusters/NAME/kubeconfig` matches the contract, and runtime-manager can log in with the kubeconfig. It has [inline data only](../concepts/clusters.md#what-a-kubeconfig-may-hold), a login, and a `server` that starts with `https://`. |
+| `no-kubeconfig` | `GET /clusters/adapter-check-missing/kubeconfig` answers `404`. A service that has no kubeconfigs answers `404` too. |
+| `kubeconfig` | Needs `--kubeconfig-of NAME`, and is a `SKIP` without it. `GET /clusters/NAME/kubeconfig` matches the contract, and runtime-manager can log in with the kubeconfig. It has [inline data only](../concepts/clusters.md#what-a-kubeconfig-may-hold), a login, and a `server` that starts with `https://`. |
 
 ### approval
 

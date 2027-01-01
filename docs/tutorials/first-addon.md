@@ -65,8 +65,7 @@ Give the cluster a name, the ArgoCD instance, and how ArgoCD logs in to it. `ser
 curl -X POST $RM/v1/clusters -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
   "name": "c1",
   "argocd_instance": "main",
-  "env": "dev",
-  "provider": "onprem",
+  "labels": {"env": "dev", "provider": "onprem"},
   "argocd_endpoint": {"server": "https://10.0.0.10:6443"},
   "auth": {"strategy": "serviceaccount-token"},
   "access": {"kubeconfig_ref": "k8s-secret://runtime-manager-kubeconfigs/c1-kubeconfig/kubeconfig"}

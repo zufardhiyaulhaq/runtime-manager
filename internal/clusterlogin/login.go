@@ -117,6 +117,9 @@ func (d Deps) ValidateConfig(strategy string, config json.RawMessage) error {
 // builtin is the inventory of a cluster whose request gave its data.
 const builtin = "builtin"
 
+// ErrUnknownInventory means no inventory has the name.
+var ErrUnknownInventory = errors.New("no such inventory")
+
 // fromInventory reports whether an inventory has the data of cl.
 func fromInventory(cl store.Cluster) bool {
 	return cl.InventorySource != "" && cl.InventorySource != builtin
@@ -158,6 +161,10 @@ func (d Deps) prepare(ctx context.Context, cl store.Cluster, ep adapter.Endpoint
 	li := adapter.LoginInput{Cluster: info, Credentials: d.Creds, Material: in.Material, CA: ca}
 	if strategy.NeedsBootstrap() {
 		kc, err := d.Kubeconfig(ctx, cl, in)
+		var e *Error
+		if errors.As(err, &e) {
+			return prepared{}, fail(e.Status, "%s; send access.kubeconfig", e.Msg)
+		}
 		if err != nil {
 			return prepared{}, err
 		}
@@ -292,7 +299,7 @@ func (d Deps) Kubeconfig(ctx context.Context, cl store.Cluster, in Input) ([]byt
 	if access.KubeconfigRef != "" {
 		kc, err := d.get(ctx, access.KubeconfigRef)
 		if err != nil {
-			return nil, fail(http.StatusUnprocessableEntity, "admin kubeconfig: %v; send access.kubeconfig", err)
+			return nil, fail(http.StatusUnprocessableEntity, "admin kubeconfig: %v", err)
 		}
 		return kc, nil
 	}
@@ -300,8 +307,11 @@ func (d Deps) Kubeconfig(ctx context.Context, cl store.Cluster, in Input) ([]byt
 		return nil, nil
 	}
 	kc, err := d.Inventory.Kubeconfig(ctx, cl.InventorySource, cl.Name)
+	if errors.Is(err, ErrUnknownInventory) {
+		return nil, fail(http.StatusUnprocessableEntity, "admin kubeconfig: %v", err)
+	}
 	if err != nil {
-		return nil, fail(http.StatusBadGateway, "admin kubeconfig: %v; send access.kubeconfig", err)
+		return nil, fail(http.StatusBadGateway, "admin kubeconfig: %v", err)
 	}
 	return kc, nil
 }

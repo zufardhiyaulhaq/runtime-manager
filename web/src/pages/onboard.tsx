@@ -59,6 +59,8 @@ type FormState = {
   sa: ServiceAccount
 }
 
+const NO_REFS: Refs = { kubeconfig: '', ca: '', token: '' }
+
 // compact leaves out each field that is empty.
 function compact<T extends Record<string, string>>(o: T): Partial<T> {
   return Object.fromEntries(
@@ -141,13 +143,17 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
   const [token, setToken] = useState('')
   // Only what the user typed. Every other field comes from the kubeconfig.
   const [edits, setEdits] = useState<Partial<Endpoint>>({})
-  const [refs, setRefs] = useState<Refs>({ kubeconfig: '', ca: '', token: '' })
+  const [refs, setRefs] = useState(NO_REFS)
   const [sa, setSa] = useState<ServiceAccount>({ namespace: '', name: '', clusterRole: '' })
   const advancedId = useId()
 
   const names = (inventories.data ?? []).filter((i) => !i.hidden).map((i) => i.name)
   const chosen = inventory ?? names[0] ?? BUILTIN
+  // The first answer sets the choice. A later read of the list does not change it.
+  if (inventory === null && !inventories.isPending) setInventory(chosen)
   const byHand = chosen === BUILTIN
+  // One that was deleted in between stays in the list while it is chosen.
+  const options = byHand || names.includes(chosen) ? names : [chosen, ...names]
   const name = byHand ? typed : (picked?.name ?? '')
   const nameBad = name !== '' && (name.length > 63 || !NAME_PATTERN.test(name))
 
@@ -176,11 +182,14 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
   const edit = (patch: Partial<Endpoint>) => setEdits((e) => ({ ...e, ...patch }))
   const setRef = (patch: Partial<Refs>) => setRefs((r) => ({ ...r, ...patch }))
 
-  // A kubeconfig is for one cluster, so another choice forgets it.
+  // A login and an address are for one cluster, so another choice forgets them.
   function choose(c: InventoryCluster | null) {
     setPicked(c)
     setAnother(false)
     setKubeconfig(EMPTY_KUBECONFIG)
+    setToken('')
+    setRefs(NO_REFS)
+    setEdits({})
   }
 
   // The mutation takes no variables: TanStack Query keeps them in its cache,
@@ -217,9 +226,12 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
     if (!blocked && !mutation.isPending) mutation.mutate()
   }
 
+  // A form that changes while the user types in it would lose the text.
+  if (inventories.isPending) return <p role="status">Loading the inventories.</p>
+
   return (
     <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
-      {names.length > 0 && (
+      {options.length > 0 && (
         <Field
           label="From"
           hint={
@@ -237,7 +249,7 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
                 choose(null)
               }}
             >
-              {names.map((n) => (
+              {options.map((n) => (
                 <option key={n} value={n}>
                   {n}
                 </option>
@@ -259,7 +271,13 @@ function Form({ instances, onClose }: { instances: string[]; onClose: () => void
           }}
         />
       )}
-      {fromInventory && usesSa && (
+      {fromInventory && usesSa && !!text(refs.kubeconfig) && (
+        <p className="text-sm">
+          runtime-manager uses the kubeconfig ref in Advanced, not the kubeconfig from{' '}
+          <span className="font-mono">{chosen}</span>.
+        </p>
+      )}
+      {fromInventory && usesSa && !text(refs.kubeconfig) && (
         <div className="flex flex-col items-start gap-1.5">
           <p className="text-sm">
             runtime-manager gets the kubeconfig from <span className="font-mono">{chosen}</span>. It

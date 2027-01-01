@@ -88,6 +88,7 @@ export function InventoryDialog({ name = '', onClose }: { name?: string; onClose
 
   // No variables: TanStack Query keeps them in its cache, and there can be a token.
   const mutation = useMutation({
+    gcTime: 0,
     mutationFn: async () => {
       if (edit) {
         await api.PATCH('/v1/inventories/{i}', {

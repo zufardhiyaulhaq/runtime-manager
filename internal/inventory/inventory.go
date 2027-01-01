@@ -22,7 +22,7 @@ import (
 )
 
 // ErrUnknown means no inventory has the name.
-var ErrUnknown = errors.New("no such inventory")
+var ErrUnknown = clusterlogin.ErrUnknownInventory
 
 // errChanged means that an inventory of the API changed, or was deleted, while a
 // re-read used it.
@@ -250,12 +250,12 @@ func (s *Service) Lookup(ctx context.Context, inv, name string) (adapter.Invento
 }
 
 // Kubeconfig reads the admin kubeconfig that inventory inv has for cluster name. It
-// is nil, nil when the inventory has none, and when no inventory has that name: the
-// server config may have lost it. An error names the inventory.
+// is nil, nil when the inventory has none, and ErrUnknown when no inventory has that
+// name: the server config may have lost it. An error names the inventory.
 func (s *Service) Kubeconfig(ctx context.Context, inv, name string) ([]byte, error) {
 	i, _, err := s.lookup(ctx, inv)
 	if errors.Is(err, ErrUnknown) {
-		return nil, nil
+		return nil, err
 	}
 	if err != nil {
 		return nil, fmt.Errorf("inventory %s: %w", inv, err)

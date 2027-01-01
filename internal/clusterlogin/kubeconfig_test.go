@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -45,7 +46,8 @@ func TestKubeconfigOrder(t *testing.T) {
 		"then the ref":               {ref: "db://k/c1", inventory: "cmdb", inv: fakeInventories{kc: "from-inv"}, want: "from-ref"},
 		"then the inventory":         {inventory: "cmdb", inv: fakeInventories{kc: "from-inv"}, want: "from-inv", asked: 1},
 		"a ref that fails stops":     {ref: "db://k/none", inventory: "cmdb", inv: fakeInventories{kc: "from-inv"}, status: 422, text: "db://k/none"},
-		"an inventory that is down":  {inventory: "cmdb", inv: fakeInventories{err: errors.New("inventory cmdb: it is down")}, asked: 1, status: 502, text: "it is down; send access.kubeconfig"},
+		"an inventory that is down":  {inventory: "cmdb", inv: fakeInventories{err: errors.New("inventory cmdb: it is down")}, asked: 1, status: 502, text: "admin kubeconfig: inventory cmdb: it is down"},
+		"an inventory that is gone":  {inventory: "cmdb", inv: fakeInventories{err: fmt.Errorf("inventory \"cmdb\": %w", clusterlogin.ErrUnknownInventory)}, asked: 1, status: 422, text: "no such inventory"},
 		"an inventory with none":     {inventory: "cmdb", asked: 1},
 		"builtin asks no inventory":  {inventory: "builtin", inv: fakeInventories{kc: "from-inv"}},
 		"no inventory in an old row": {inv: fakeInventories{kc: "from-inv"}},
@@ -61,7 +63,7 @@ func TestKubeconfigOrder(t *testing.T) {
 			switch {
 			case c.status == 0 && (err != nil || string(got) != c.want):
 				t.Errorf("got %q, err %v, want %q", got, err, c.want)
-			case c.status != 0 && (!errors.As(err, &le) || le.Status != c.status || !strings.Contains(le.Msg, c.text) || got != nil):
+			case c.status != 0 && (strings.Contains(err.Error(), "send ") || !errors.As(err, &le) || le.Status != c.status || !strings.Contains(le.Msg, c.text) || got != nil):
 				t.Errorf("got %q, err %v, want %d with %q", got, err, c.status, c.text)
 			}
 			if len(c.inv.asked) != c.asked || (c.asked == 1 && c.inv.asked[0] != "cmdb/c1") {

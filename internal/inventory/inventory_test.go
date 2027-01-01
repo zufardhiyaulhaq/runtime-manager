@@ -573,10 +573,13 @@ func TestKubeconfig(t *testing.T) {
 		"plain": plain{}, "has": withKubeconfigs{kc: []byte("kc")}, "down": withKubeconfigs{err: down},
 		"none": withKubeconfigs{err: fmt.Errorf("404: %w", adapter.ErrNotFound)},
 	}}
-	for name, want := range map[string]string{"plain": "", "has": "kc", "none": "", "unknown": ""} {
+	for name, want := range map[string]string{"plain": "", "has": "kc", "none": ""} {
 		if kc, err := svc.Kubeconfig(bg, name, "c1"); string(kc) != want || err != nil {
 			t.Errorf("%s: %q, %v, want %q", name, kc, err, want)
 		}
+	}
+	if kc, err := svc.Kubeconfig(bg, "unknown", "c1"); kc != nil || !errors.Is(err, inventory.ErrUnknown) {
+		t.Errorf("unknown: %q, %v", kc, err)
 	}
 	if kc, err := svc.Kubeconfig(bg, "down", "c1"); kc != nil || !errors.Is(err, down) || err.Error() != "inventory down: it is down" {
 		t.Errorf("down: %q, %v", kc, err)

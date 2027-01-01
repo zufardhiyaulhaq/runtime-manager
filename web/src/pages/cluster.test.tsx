@@ -1093,7 +1093,9 @@ describe('A cluster of an inventory', () => {
     await user.click(await screen.findByRole('button', { name: 'Offboard' }))
     const dialog = await screen.findByRole('dialog', { name: 'Offboard cluster' })
     expect(dialog).toHaveTextContent(/asks cmdb for a kubeconfig/)
-    expect(dialog).toHaveTextContent(/When cmdb has none, the ServiceAccount stays/)
+    expect(dialog).toHaveTextContent(
+      /When cmdb has none or does not answer, the ServiceAccount stays/,
+    )
     expect(dialog).not.toHaveTextContent(/onboarded with a pasted kubeconfig/)
     expect(within(dialog).getByRole('link', { name: 'How to remove them' })).toBeInTheDocument()
   })

@@ -1,3 +1,4 @@
+import { focusManager } from '@tanstack/react-query'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
@@ -645,6 +646,72 @@ describe('Onboard from an inventory', () => {
     await t.onboard()
     await screen.findByText('detail page')
     expect(t.bodies[0]!.access).toBeUndefined()
+  })
+
+  it('forgets a ref and a token of Advanced for another cluster', async () => {
+    const t = await start({ members: [member('c-a'), member('c-b')] })
+    await t.pick('c-a')
+    await t.user.click(t.dialog.getByRole('button', { name: 'Advanced' }))
+    await t.user.type(t.dialog.getByLabelText('Kubeconfig ref'), 'k8s-secret://ns/c-a/kubeconfig')
+    expect(t.dialog.queryByText(/runtime-manager gets the kubeconfig from/)).not.toBeInTheDocument()
+    expect(t.dialog.getByText(/uses the kubeconfig ref in Advanced/)).toBeInTheDocument()
+    await t.user.selectOptions(t.dialog.getByLabelText('Login'), 'Token')
+    await t.user.type(t.dialog.getByLabelText('Token'), 'TOKEN-OF-A')
+    await t.user.type(t.dialog.getByLabelText('Token ref'), 'k8s-secret://ns/c-a/token')
+    await t.pick('c-b')
+    expect(t.dialog.getByLabelText('Token')).toHaveValue('')
+    expect(t.dialog.getByLabelText('Token ref')).toHaveValue('')
+    await t.user.selectOptions(t.dialog.getByLabelText('Login'), 'ServiceAccount (recommended)')
+    expect(t.dialog.getByLabelText('Kubeconfig ref')).toHaveValue('')
+    await t.onboard()
+    await screen.findByText('detail page')
+    expect(JSON.stringify(t.bodies)).not.toMatch(/c-a|TOKEN-OF-A/)
+    expect(t.bodies[0]).toMatchObject({ name: 'c-b', inventory: 'main' })
+  })
+
+  it('keeps the inventory of the picked cluster when a new one comes first', async () => {
+    const row = { name: 'main', type: 'http', errors: {}, error: '', revision: '' }
+    show(['admin'], { members: [member('c-a')] })
+    const bodies: Body[] = []
+    let items = [row]
+    server.use(
+      http.get('/v1/inventories', () => HttpResponse.json({ items })),
+      http.post('/v1/clusters', async ({ request }) => {
+        bodies.push((await request.json()) as Body)
+        return HttpResponse.json({ name: 'k', state: 'READY', auto_installs: [] }, { status: 201 })
+      }),
+    )
+    const user = userEvent.setup()
+    const dialog = within(await openForm(user))
+    await user.click(await dialog.findByRole('radio', { name: /^c-a$/ }))
+    items = [{ ...row, name: 'aaa' }, row]
+    focusManager.setFocused(false)
+    focusManager.setFocused(true)
+    await dialog.findByRole('option', { name: 'aaa' })
+    focusManager.setFocused(undefined)
+    expect(dialog.getByLabelText('From')).toHaveDisplayValue('main')
+    await user.click(dialog.getByRole('button', { name: 'Onboard' }))
+    await screen.findByText('detail page')
+    expect(bodies[0]).toMatchObject({ name: 'c-a', inventory: 'main' })
+  })
+
+  it('shows no form before it knows the inventories', async () => {
+    let go = () => {}
+    const wait = new Promise<void>((r) => (go = r))
+    show(['admin'])
+    server.use(
+      http.get('/v1/inventories', async () => {
+        await wait
+        return HttpResponse.json({
+          items: [{ name: 'main', type: 'http', errors: {}, error: '', revision: '' }],
+        })
+      }),
+    )
+    const user = userEvent.setup()
+    const dialog = within(await openForm(user))
+    expect(dialog.queryByLabelText('Kubeconfig')).not.toBeInTheDocument()
+    go()
+    expect(await dialog.findByLabelText('From')).toHaveDisplayValue('main')
   })
 
   it('shows the box when the inventory has no kubeconfig of the cluster', async () => {
