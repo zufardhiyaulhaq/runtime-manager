@@ -1,6 +1,6 @@
 # One adapter for clusters, and add it in the UI
 
-Status: draft 2027-01-01, for approval. Target release: 0.7.0 (breaking for users of `access_providers`).
+Status: approved 2027-01-01. Target release: 0.7.0 (breaking). The owner does not want compatibility code: nobody uses these parts yet.
 
 ## 1. Problem
 
@@ -11,21 +11,23 @@ To onboard a cluster that ArgoCD does not know, runtime-manager needs 2 things: 
 | `ClusterInventory` | The address, the CA and the labels |
 | `ClusterAccessProvider` | The admin kubeconfig |
 
-This has 3 problems:
+This has 4 problems:
 
 1. **Each adapter knows half of a cluster.** The system that has the list of clusters usually knows how to reach them too. Today its owner builds 2 services, with 2 contracts and 2 config entries.
 2. **Both need the server config and a restart.** The UI cannot add them.
-3. **The Onboard form cannot use them well.** It cannot choose an access provider. It can choose an inventory, but the user must type the cluster name, because no API call lists the clusters of an inventory.
+3. **A cluster has 2 fields that labels do already.** `env` and `provider` are typed next to the labels, but a selector reads only the labels. So a cluster with the environment `prod` and no label `env` does not match `env=prod`, and nothing says so. Both fields are also in the protocol.
+4. **The Onboard form cannot use the adapters well.** It cannot choose an access provider. It can choose an inventory, but the user must type the cluster name, because no API call lists the clusters of an inventory.
 
 ## 2. Goal and non-goals
 
-**Goal:** an admin adds an inventory in the UI, picks a cluster from its list, chooses an ArgoCD instance and presses **Onboard**. Nothing is pasted when the inventory has the kubeconfig.
+**Goal:** an admin adds an inventory in the UI, picks a cluster from its list, chooses an ArgoCD instance and presses **Onboard**. Nothing is pasted when the inventory has the kubeconfig. A cluster has labels, and no other field for such facts.
 
 **Non-goals:**
 - Onboarding by itself. An inventory never starts an onboarding, also not for a new cluster in its list.
 - Onboarding many clusters in one step.
 - Approval gates and event sinks in the UI. They stay in the server config.
 - Inventories of a private build (`WithClusterInventory`) in the UI. They stay in the config.
+- A required label, or a fixed list of label keys.
 - Another way to keep a kubeconfig. It is held in memory for one action, as today.
 
 ## 3. Approaches
@@ -40,16 +42,16 @@ The owner asked for one adapter that has the clusters and their kubeconfigs, and
 
 ## 4. The protocol
 
-`api/adapters/inventory.yaml` becomes version 1.1.0. `api/adapters/access.yaml` is removed.
+`api/adapters/inventory.yaml` becomes version 2.0.0: it loses `env` and `provider` and gets the third call. `api/adapters/access.yaml` is removed.
 
 | Call | Answer |
 |---|---|
-| `GET /clusters` | As today, and each cluster can have `has_kubeconfig` |
-| `GET /clusters/{name}` | As today, and the cluster can have `has_kubeconfig` |
+| `GET /clusters` | Each cluster has `name`, `labels`, `endpoint` and `has_kubeconfig` |
+| `GET /clusters/{name}` | The same for one cluster |
 | `GET /clusters/{name}/kubeconfig` (new, optional) | `{"kubeconfig": "<base64>"}` |
 
 - **`has_kubeconfig`** is a boolean. Not there means `false`. It only tells the form what to show. The answer of the third call decides.
-- **`404` on the third call** means that there is no kubeconfig for this cluster. So an inventory of today works with no change: it has no such path, and the user pastes a kubeconfig.
+- **`404` on the third call** means that there is no kubeconfig for this cluster. So a service that has no kubeconfigs does not build this path, and the user pastes one.
 - The limits are the ones of the other calls: 10 seconds, 8 MiB, no redirect, a bearer token when one is set.
 - The rules of what a kubeconfig may hold do not change: inline data only, no `exec`, no file names, and a `server` with `https://`.
 - The service should answer the third call with `Cache-Control: no-store`, and should log who asked.
@@ -131,17 +133,20 @@ All calls are for admins, except `GET /v1/inventories`, which every role reads.
 | `POST /v1/inventories` | Creates one |
 | `GET`, `PATCH`, `DELETE /v1/inventories/{i}` | One inventory. `PATCH` and `DELETE` need `If-Match` |
 | `POST /v1/inventories:test` | Reads the list and saves nothing |
-| `GET /v1/inventories/{i}/clusters` | The clusters of the inventory, read now. Each has `name`, `labels`, `env`, `provider`, `server`, `has_kubeconfig`, `state` (empty when runtime-manager does not have it) and `error` |
+| `GET /v1/inventories/{i}/clusters` | The clusters of the inventory, read now. Each has `name`, `labels`, `server`, `has_kubeconfig`, `state` (empty when runtime-manager does not have it) and `error` |
 
 - No call of the API returns a kubeconfig.
 - `interval_seconds` is 60 to 86400. The default is 3600.
 - The rules for the name, the URL, the token and the `409` of a config entry are the ones of a catalog source. A new URL removes the stored token, unless the same call sends one.
-- `POST /v1/clusters` does not change, except that `access.provider` is removed. With an inventory and no kubeconfig, the server asks the inventory.
-- `access_provider` leaves the answer of a cluster.
+- `POST /v1/clusters` loses `env`, `provider` and `access.provider`. With an inventory and no kubeconfig, the server asks the inventory.
+- `env`, `provider` and `access_provider` leave the answer of a cluster, and `env` and `provider` leave the adopt call. An adopt takes the labels of the ArgoCD record, with the labels of the request on top.
+- The API and the config are strict already, so a request or a config with a removed field is refused as an unknown field.
 
 ## 8. Data and server
 
-Migration `0013` adds one table, `inventories`: `name`, `url`, `interval_seconds`, `token_ref`, `rv` and 2 times. It has its own sequence and a trigger that tells the leader, like `catalog_sources`. Tokens go to the encrypted `credentials` table. The column `clusters.access_provider` stays for now and is not used, so that a rollback works.
+Migration `0013` adds one table, `inventories`: `name`, `url`, `interval_seconds`, `token_ref`, `rv` and 2 times. It has its own sequence and a trigger that tells the leader, like `catalog_sources`. Tokens go to the encrypted `credentials` table.
+
+The same migration removes the columns `env`, `provider` and `access_provider` of `clusters`. Before that, it copies `env` and `provider` into the labels of each cluster, when they are set and the label is not there yet. Cluster events carry `labels` in place of `env`.
 
 The server follows the rules that the catalog sources have already:
 
@@ -153,6 +158,12 @@ The server follows the rules that the catalog sources have already:
 **Delete an inventory.** Its clusters stay, keep their labels and become `builtin`. Each one gets an audit row. From then on, runtime-manager cannot get their kubeconfigs, so an offboard leaves the ServiceAccount there. The dialog says this and shows how many clusters use the inventory.
 
 **Move an inventory from the config to the UI:** remove it from the config, restart, then add it with the same name. Its clusters follow it again.
+
+### 8.1 Labels in the other places
+
+- An approval rule loses `env:`. Use `cluster_selector: {env: prod}`.
+- `.Cluster.Env` and `.Cluster.Provider` leave the value templates. Use `.Cluster.Labels.env`.
+- The cluster list loses its columns for them, and the onboard and adopt forms lose the 2 inputs. The filter searches labels already.
 
 ## 9. Security
 
@@ -166,17 +177,14 @@ An inventory with kubeconfigs is a strong position: it holds the admin login of 
 
 ## 10. Upgrade and rollback
 
-**Who must act:** only an install that has `access_providers` in its config, sends `access.provider`, or has Go code with `WithAccessProvider`.
+Back up the database first. The migration removes 3 columns, so 0.6.0 does not run on the new schema. The way back is the backup.
 
-- The server does not start with `access_providers` in the config. The error says what to do: serve the kubeconfig from your inventory. So nobody loses an adapter without seeing it.
-- `access.provider` in a request answers `400` with the same advice.
-- Clusters that were onboarded with an access provider keep working, because ArgoCD has its own token. To let runtime-manager log in to them again, put them in an inventory and send their `POST /v1/clusters` with it.
-
-**Rollback to 0.6.0:** `helm rollback` is enough. The inventories of the UI then stop, and their clusters keep their labels. An install that used `access_providers` puts it back in the config.
+Remove `access_providers` from the config, and replace `env:` in approval rules, before the upgrade. Replace `.Cluster.Env` and `.Cluster.Provider` in stored values. A value that still has them fails to render: the addon keeps its old values, and `last_error` says why.
 
 ## 11. Tests
 
-- **Contract:** the new call and field, an inventory of version 1.0.0 that has no third call, a `404`, an answer that is not base64, and a kubeconfig that runs a command.
+- **Contract:** the new call and field, a service with no third call, a `404`, an answer that is not base64, and a kubeconfig that runs a command.
+- **Labels:** the migration copies both fields and keeps a label that is there, and events carry the labels.
 - **Order of sources:** each row of section 5, and that a failed one stops the action.
 - **Store, API and leader:** the tests that the catalog sources have, for the new table.
 - **Secrets:** the marker token of section 9.
@@ -191,7 +199,6 @@ The owner did not decide these. Each can change:
 
 - The adapter keeps the name "inventory".
 - `has_kubeconfig` is only a hint, and `404` is the real answer.
-- A server with `access_providers` in its config does not start, in place of a warning.
 - Clusters of a deleted inventory become `builtin`.
-- Removing `env` and `provider` from a cluster is not in this design, so the protocol still has both. A later release that removes them changes the protocol again.
+- The migration keeps the values of `env` and `provider` as labels.
 - Import and adopt of a running addon moves behind this work.
