@@ -1,6 +1,6 @@
 # Remove approval, and add event webhooks in the UI
 
-Status: draft 2027-01-01. Target release: 0.9.0 (breaking).
+Status: approved 2027-01-01. Target release: 0.9.0 (breaking).
 
 ## 1. Problem
 
