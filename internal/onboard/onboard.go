@@ -251,6 +251,14 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request,
 		if err != nil {
 			return err
 		}
+		// Before the cluster row, as a delete of the inventory does.
+		if req.Inventory != Builtin {
+			if err := s.Inventory.Hold(tx, req.Inventory); errors.Is(err, inventory.ErrUnknown) {
+				return fail(http.StatusConflict, "inventory %s was deleted during this call", req.Inventory)
+			} else if err != nil {
+				return err
+			}
+		}
 		cur, err := tx.GetClusterForUpdate(req.Name)
 		switch {
 		case errors.Is(err, store.ErrNotFound):

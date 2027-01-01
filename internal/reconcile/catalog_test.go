@@ -198,7 +198,7 @@ func TestFirstSyncOfTermIsFull(t *testing.T) {
 func leadCatalog(t *testing.T, cs *fakeCatalogSync, listEvery time.Duration) func(payload string) {
 	t.Helper()
 	e := newEnv(t, config.Reconcile{Interval: time.Hour})
-	e.deps.Catalog, e.deps.CatalogMinGap, e.deps.CatalogListEvery = cs, time.Millisecond, listEvery
+	e.deps.Catalog, e.deps.CatalogMinGap, e.deps.ListEvery = cs, time.Millisecond, listEvery
 	m := reconcile.New(e.deps)
 	ctx, cancel := context.WithCancel(bg)
 	done := make(chan struct{})

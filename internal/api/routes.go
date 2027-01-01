@@ -82,6 +82,13 @@ var routes = []route{
 	{"GET", "/v1/audit", "listAudit", read},
 	{"GET", "/v1/orphans", "listOrphans", read},
 	{"GET", "/v1/inventories", "listInventories", read},
+	{"POST", "/v1/inventories", "createInventory", admin},
+	{"POST", "/v1/inventories:test", "testInventory", admin},
+	{"GET", "/v1/inventories/{i}", "getInventory", admin},
+	{"PATCH", "/v1/inventories/{i}", "updateInventory", admin},
+	{"DELETE", "/v1/inventories/{i}", "deleteInventory", admin},
+	// It calls the service, and its answer shows clusters that are not here.
+	{"GET", "/v1/inventories/{i}/clusters", "listInventoryClusters", admin},
 	{"GET", "/v1/catalog-sources", "listCatalogSources", read},
 	{"POST", "/v1/catalog-sources", "createCatalogSource", admin},
 	{"POST", "/v1/catalog-sources:test", "testCatalogSource", admin},

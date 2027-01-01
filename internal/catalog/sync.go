@@ -116,12 +116,8 @@ func (s *Syncer) Has(ctx context.Context, name string) (bool, error) {
 	return err == nil, err
 }
 
-// Loop is how the leader syncs a source: how often, and a key that changes with
-// each change of the source.
-type Loop struct {
-	Every time.Duration
-	Key   string
-}
+// Loop is how the leader syncs a source.
+type Loop = store.SyncLoop
 
 // Loops returns every source that syncs, by name. A hidden source does not.
 func (s *Syncer) Loops(ctx context.Context) (map[string]Loop, error) {

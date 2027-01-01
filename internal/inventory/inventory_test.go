@@ -569,7 +569,7 @@ func (w withKubeconfigs) Kubeconfig(context.Context, string) ([]byte, error) { r
 
 func TestKubeconfig(t *testing.T) {
 	down := errors.New("it is down")
-	svc := &inventory.Service{Inventories: map[string]adapter.ClusterInventory{
+	svc := &inventory.Service{Store: storetest.New(t), Inventories: map[string]adapter.ClusterInventory{
 		"plain": plain{}, "has": withKubeconfigs{kc: []byte("kc")}, "down": withKubeconfigs{err: down},
 		"none": withKubeconfigs{err: fmt.Errorf("404: %w", adapter.ErrNotFound)},
 	}}

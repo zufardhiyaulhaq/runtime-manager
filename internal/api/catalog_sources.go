@@ -2,8 +2,6 @@ package api
 
 import (
 	"cmp"
-	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,12 +11,8 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
-// The limits of interval_seconds.
-const (
-	minSourceInterval     = 60
-	maxSourceInterval     = 86400
-	defaultSourceInterval = 300
-)
+// defaultSourceInterval is the interval_seconds of a catalog source.
+const defaultSourceInterval = 300
 
 // listCatalogSources lists the catalog sources of the config and of the API, with
 // the result of the last sync of each.
@@ -119,16 +113,19 @@ func checkSource(w http.ResponseWriter, c *store.CatalogSource, token string) bo
 		WriteProblem(w, http.StatusUnprocessableEntity, "", err.Error())
 		return false
 	}
-	if c.IntervalSeconds < minSourceInterval || c.IntervalSeconds > maxSourceInterval {
-		WriteProblem(w, http.StatusUnprocessableEntity, "", fmt.Sprintf("interval_seconds must be %d to %d", minSourceInterval, maxSourceInterval))
+	if !validInterval(w, c.IntervalSeconds) {
 		return false
 	}
 	c.URL, c.Branch, c.Path = spec.URL, spec.Branch, spec.Path
 	return true
 }
 
-func inConfigProblem(w http.ResponseWriter, name string) {
-	WriteProblem(w, http.StatusConflict, "", "source "+name+" is set in the server config; change it there")
+// sourceTokens is how a catalog source has its token.
+var sourceTokens = tokenRows[store.CatalogSource]{
+	what: "catalog source", prefix: "db://catalog-source/",
+	name: func(c store.CatalogSource) string { return c.Name },
+	ref:  func(c *store.CatalogSource) *string { return &c.TokenRef },
+	get:  (*store.Store).GetCatalogSource,
 }
 
 func (s *Server) createCatalogSource(w http.ResponseWriter, r *http.Request) {
@@ -149,7 +146,7 @@ func (s *Server) createCatalogSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.d.Catalog.InConfig(in.Name) {
-		inConfigProblem(w, in.Name)
+		inConfigProblem(w, "source", in.Name)
 		return
 	}
 	c := store.CatalogSource{Name: in.Name, Type: in.Type, URL: in.URL, Branch: in.Branch, Path: in.Path, IntervalSeconds: defaultSourceInterval}
@@ -159,7 +156,7 @@ func (s *Server) createCatalogSource(w http.ResponseWriter, r *http.Request) {
 	if !checkSource(w, &c, in.Token) {
 		return
 	}
-	row, err := s.saveSource(r.Context(), c, in.Token, func(tx *store.Tx, c store.CatalogSource) (store.CatalogSource, error) {
+	row, err := saveTokenRow(r.Context(), s, sourceTokens, c, in.Token, func(tx *store.Tx, c store.CatalogSource) (store.CatalogSource, error) {
 		c, err := tx.CreateCatalogSource(c)
 		if err != nil {
 			return c, err
@@ -180,7 +177,7 @@ func (s *Server) createCatalogSource(w http.ResponseWriter, r *http.Request) {
 func (s *Server) updateCatalogSource(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("s")
 	if s.d.Catalog.InConfig(name) {
-		inConfigProblem(w, name)
+		inConfigProblem(w, "source", name)
 		return
 	}
 	rv, ok := requireIfMatch(w, r)
@@ -223,7 +220,7 @@ func (s *Server) updateCatalogSource(w http.ResponseWriter, r *http.Request) {
 	if in.Token != nil || c.URL != cur.URL {
 		c.TokenRef = ""
 	}
-	row, err := s.saveSource(r.Context(), c, token, func(tx *store.Tx, c store.CatalogSource) (store.CatalogSource, error) {
+	row, err := saveTokenRow(r.Context(), s, sourceTokens, c, token, func(tx *store.Tx, c store.CatalogSource) (store.CatalogSource, error) {
 		c, err := tx.UpdateCatalogSource(c, rv)
 		if err != nil {
 			return c, err
@@ -236,60 +233,9 @@ func (s *Server) updateCatalogSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if row.TokenRef != cur.TokenRef {
-		s.deleteSourceToken(r.Context(), name, cur.TokenRef)
+		deleteRowToken(r.Context(), s, sourceTokens, name, cur.TokenRef)
 	}
 	s.writeSource(w, r, http.StatusOK, row)
-}
-
-// saveSource stores token, when there is one, under a new ref, and then writes the
-// row with write. When the row is not written, the new token is deleted.
-func (s *Server) saveSource(ctx context.Context, c store.CatalogSource, token string, write func(*store.Tx, store.CatalogSource) (store.CatalogSource, error)) (store.CatalogSource, error) {
-	ref := ""
-	if token != "" {
-		ref = "db://catalog-source/" + c.Name + "/token/" + rand.Text()
-		if err := s.d.Creds.Put(ctx, ref, []byte(token)); err != nil {
-			s.deleteSourceToken(ctx, c.Name, ref) // it may be stored all the same
-			return c, fmt.Errorf("store the token: %w", err)
-		}
-		c.TokenRef = ref
-	}
-	var row store.CatalogSource
-	written := false // the transaction got to its commit
-	err := s.d.Store.InTx(ctx, func(tx *store.Tx) (err error) {
-		if row, err = write(tx, c); err != nil {
-			return err
-		}
-		written = true
-		return nil
-	})
-	if err == nil || ref == "" {
-		return row, err
-	}
-	if written {
-		// The commit failed, but the database may have done it. Only a row that
-		// is there without this ref proves that nothing needs the token.
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenCleanup)
-		defer cancel()
-		if now, rerr := s.d.Store.GetCatalogSource(rctx, c.Name); rerr != nil || now.TokenRef == ref {
-			s.log.Warn("a token of a catalog source may be left in the credential store", "source", c.Name, "ref", ref, "err", err)
-			return row, err
-		}
-	}
-	s.deleteSourceToken(ctx, c.Name, ref)
-	return row, err
-}
-
-// deleteSourceToken deletes a stored token that no row uses any more. A failure is
-// only logged: the token is encrypted, and nothing reads it.
-func (s *Server) deleteSourceToken(ctx context.Context, source, ref string) {
-	if ref == "" {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenCleanup)
-	defer cancel()
-	if err := s.d.Creds.Delete(ctx, ref); err != nil {
-		s.log.Warn("could not delete the token of a catalog source", "source", source, "ref", ref, "err", err)
-	}
 }
 
 // deleteCatalogSource deletes a source of the API, also a hidden one. Its addons
@@ -298,7 +244,7 @@ func (s *Server) deleteCatalogSource(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("s")
 	cur, err := s.d.Store.GetCatalogSource(r.Context(), name)
 	if errors.Is(err, store.ErrNotFound) && s.d.Catalog.InConfig(name) {
-		inConfigProblem(w, name)
+		inConfigProblem(w, "source", name)
 		return
 	}
 	if err != nil {
@@ -327,7 +273,7 @@ func (s *Server) deleteCatalogSource(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, r, err)
 		return
 	}
-	s.deleteSourceToken(r.Context(), name, cur.TokenRef)
+	deleteRowToken(r.Context(), s, sourceTokens, name, cur.TokenRef)
 	w.WriteHeader(http.StatusNoContent)
 }
 

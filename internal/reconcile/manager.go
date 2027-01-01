@@ -7,6 +7,7 @@ package reconcile
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,20 +52,21 @@ type Deps struct {
 	// one Pass every EventsInterval (0 means 5 s), one after another.
 	Events         EventDeliverer
 	EventsInterval time.Duration
-	// Inventory, when set, re-reads each inventory of InventoryIntervals
-	// on the leader: once at the start, then every interval of its own.
-	Inventory          InventoryResyncer
-	InventoryIntervals map[string]time.Duration
+	// Inventory, when set, re-reads each inventory of its Loops on the leader:
+	// once at the start, then on its interval. The leader reads the Loops again
+	// on each 'inventories' notification and every ListEvery.
+	Inventory InventoryResyncer
 	// Catalog, when set, syncs each catalog source of its Loops on the
 	// leader: once at the start, then on its interval and on each
 	// 'catalog-sync:<name>' notification. One source syncs at most once
 	// per CatalogMinGap (0 means 10 s); triggers in between merge into one
 	// sync at the end of the gap. The leader reads the Loops again on each
-	// 'catalog-sources' notification and every CatalogListEvery (0 means 1
-	// minute), in case a notification was lost.
-	Catalog          CatalogSyncer
-	CatalogMinGap    time.Duration
-	CatalogListEvery time.Duration
+	// 'catalog-sources' notification and every ListEvery.
+	Catalog       CatalogSyncer
+	CatalogMinGap time.Duration
+	// ListEvery is how often the leader reads the Loops of Inventory and Catalog
+	// (0 means 1 minute), in case a notification was lost.
+	ListEvery time.Duration
 	// Sessions, when set, is the store of login sessions. The leader counts
 	// the live ones (seen within SessionIdle) into the sessions_active
 	// gauge every SessionsCountInterval (0 means 1 minute), and deletes the
@@ -84,9 +86,12 @@ type SessionStore interface {
 	PurgeLogin(ctx context.Context, idle time.Duration) (sessions, logins int64, err error)
 }
 
-// InventoryResyncer re-reads one inventory and applies what changed.
+// InventoryResyncer re-reads the inventories.
 type InventoryResyncer interface {
+	// Resync re-reads one inventory and applies what changed.
 	Resync(ctx context.Context, name string) error
+	// Loops returns the inventories that must be re-read now, by name.
+	Loops(ctx context.Context) (map[string]store.SyncLoop, error)
 }
 
 // AutoInstaller finishes the automatic installs that no onboard call finished.
@@ -169,8 +174,8 @@ func New(d Deps) *Manager {
 	if d.CatalogMinGap <= 0 {
 		d.CatalogMinGap = 10 * time.Second
 	}
-	if d.CatalogListEvery <= 0 {
-		d.CatalogListEvery = time.Minute
+	if d.ListEvery <= 0 {
+		d.ListEvery = time.Minute
 	}
 	if d.Sessions != nil && d.SessionIdle <= 0 {
 		d.SessionIdle = 2 * time.Hour
@@ -254,7 +259,13 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }()
 
-	loops := newCatalogLoops(m)
+	var loops []*syncLoops
+	if m.d.Inventory != nil {
+		loops = append(loops, m.inventoryLoops())
+	}
+	if m.d.Catalog != nil {
+		loops = append(loops, m.catalogLoops())
+	}
 
 	notes := make(chan string, 64)
 	lost := make(chan error, 1)
@@ -269,7 +280,7 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 				}
 				return
 			}
-			if loops.notified(n.Payload) {
+			if slices.ContainsFunc(loops, func(l *syncLoops) bool { return l.notified(n.Payload) }) {
 				continue // it is not for the workers
 			}
 			select {
@@ -291,21 +302,15 @@ func (m *Manager) lead(ctx context.Context, conn *pgx.Conn) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); m.deliverEvents(lctx) }()
 	}
-	if m.d.Inventory != nil {
-		for name, every := range m.d.InventoryIntervals {
-			wg.Add(1)
-			go func() { defer wg.Done(); m.resyncInventory(lctx, name, every) }()
-		}
+	for _, l := range loops {
+		wg.Add(1)
+		go func() { defer wg.Done(); l.run(lctx) }()
 	}
 	if m.d.Sessions != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); m.countSessions(lctx) }()
 		wg.Add(1)
 		go func() { defer wg.Done(); m.purgeLogin(lctx) }()
-	}
-	if m.d.Catalog != nil {
-		wg.Add(1)
-		go func() { defer wg.Done(); loops.run(lctx) }()
 	}
 
 	workers := map[string]*worker{}
@@ -446,7 +451,7 @@ func (m *Manager) deliverEvents(ctx context.Context) {
 // interval, until ctx ends. A failed re-read is in the inventory's sync
 // status; the next tick tries again. A slow re-read makes the ticker drop
 // ticks, so 2 re-reads of one inventory never run at the same time.
-func (m *Manager) resyncInventory(ctx context.Context, name string, every time.Duration) {
+func (m *Manager) resyncInventory(ctx context.Context, name string, every time.Duration, _ <-chan struct{}) {
 	if every <= 0 {
 		every = time.Hour
 	}

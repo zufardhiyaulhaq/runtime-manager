@@ -105,6 +105,12 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"cancelOperation":       s.cancelOperation,
 		"approvalCallback":      s.approvalCallback,
 		"listInventories":       s.listInventories,
+		"createInventory":       s.createInventory,
+		"testInventory":         s.testInventory,
+		"getInventory":          s.getInventory,
+		"updateInventory":       s.updateInventory,
+		"deleteInventory":       s.deleteInventory,
+		"listInventoryClusters": s.listInventoryClusters,
 		"listCatalogSources":    s.listCatalogSources,
 		"createCatalogSource":   s.createCatalogSource,
 		"testCatalogSource":     s.testCatalogSource,
@@ -253,18 +259,4 @@ func (s *Server) listOrphans(w http.ResponseWriter, r *http.Request) {
 // audit writes an audit row for the caller in tx.
 func audit(tx *store.Tx, r *http.Request, action, kind, key string, before, after any) error {
 	return tx.Audit(store.AuditEntry{Actor: PrincipalFrom(r.Context()).Subject, Action: action, ObjectKind: kind, ObjectKey: key, Before: before, After: after})
-}
-
-// listInventories lists the configured inventories and the result of the
-// last re-read of each.
-func (s *Server) listInventories(w http.ResponseWriter, r *http.Request) {
-	items := []inventory.Status{}
-	if s.d.Inventory != nil {
-		var err error
-		if items, err = s.d.Inventory.Statuses(r.Context()); err != nil {
-			s.storeErr(w, r, err)
-			return
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

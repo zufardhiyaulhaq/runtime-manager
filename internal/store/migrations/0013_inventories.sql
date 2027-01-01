@@ -31,3 +31,28 @@ $$;
 
 -- access_provider: an inventory gives the kubeconfigs now.
 ALTER TABLE clusters DROP COLUMN env, DROP COLUMN provider, DROP COLUMN access_provider;
+
+-- Inventories that an admin adds through the API. The ones of the server config are
+-- not here. token_ref points into credentials; '' means no token. rv comes from a
+-- sequence, as in catalog_sources, so it never comes back.
+CREATE SEQUENCE inventories_rv;
+CREATE TABLE inventories (
+    name             text PRIMARY KEY,
+    url              text NOT NULL,
+    interval_seconds integer NOT NULL DEFAULT 3600,
+    token_ref        text NOT NULL DEFAULT '',
+    rv               bigint NOT NULL DEFAULT nextval('inventories_rv'),
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    updated_at       timestamptz NOT NULL DEFAULT now()
+);
+
+-- Tell the leader to compare its re-read loops with the table.
+CREATE FUNCTION notify_inventories() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_notify('runtime_manager', 'inventories');
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER inventories_notify AFTER INSERT OR UPDATE OR DELETE ON inventories
+    FOR EACH ROW EXECUTE FUNCTION notify_inventories();

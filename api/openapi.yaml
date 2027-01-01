@@ -799,13 +799,88 @@ paths:
       operationId: listInventories
       tags: [inventories]
       description: >-
-        The configured inventories and the result of the last re-read of each. The leader re-reads each inventory
-        once when it starts to lead and then every inventories[].interval (default 1h). A failed re-read sets
+        The inventories of the server config (managed_in config) and of the API (managed_in api), with the result
+        of the last re-read of each. When both have the same name, the one of the config is used and the other is
+        hidden. The leader re-reads each inventory once when it starts to lead or when the inventory changes, and
+        then on its interval (default 1h). A failed re-read sets
         error and keeps last_success_at; a good one clears error. errors names the clusters whose entry failed the
         checks (each such cluster is left as it is). revision is always empty for an inventory. The protocol of
         the http inventory is in x-inventory-http-protocol.
       responses:
         "200": {$ref: '#/components/responses/InventoryList'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createInventory
+      tags: [inventories]
+      description: >-
+        Adds an http inventory. The leader reads it at once, with no restart. The token is stored encrypted and
+        never returned. 409 when the name is taken, also by an inventory of the server config. 422 for a name that
+        is reserved (builtin, inline, api).
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/InventoryCreate'}}}}
+      responses:
+        "201": {$ref: '#/components/responses/Inventory'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/inventories:test:
+    post:
+      operationId: testInventory
+      tags: [inventories]
+      description: >-
+        Reads the clusters of an inventory and answers with what it holds. It saves nothing, and asks for no
+        kubeconfig. Send the name when you edit an inventory: gone then lists its clusters that are not in what was
+        read. With no token (or null), the stored token of that inventory is used, but only for the url it was
+        stored for. 422 when the inventory cannot be read. One test runs at a time on a replica: a second one is
+        429.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/InventoryTest'}}}}
+      responses:
+        "200":
+          description: What the inventory holds
+          content: {application/json: {schema: {$ref: '#/components/schemas/InventoryTestResult'}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/inventories/{i}:
+    parameters: [{name: i, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: getInventory
+      tags: [inventories]
+      description: One inventory. The one of the API when the server config has the same name. No ETag for an inventory of the config.
+      responses:
+        "200": {$ref: '#/components/responses/Inventory'}
+        default: {$ref: '#/components/responses/Problem'}
+    patch:
+      operationId: updateInventory
+      tags: [inventories]
+      description: >-
+        Changes url, interval_seconds or token. name cannot change. A new url removes the stored token, unless the
+        body has a token; a '/' at the end is no change. An empty token removes the stored one, and no token (or
+        null) changes nothing. The leader then reads the inventory again. 409 for an inventory of the server
+        config. 412 when the inventory changed since If-Match.
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/InventoryUpdate'}}}}
+      responses:
+        "200": {$ref: '#/components/responses/Inventory'}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: deleteInventory
+      tags: [inventories]
+      description: >-
+        Deletes an inventory of the API and its token. Its clusters stay, keep their labels and become builtin.
+        From then on nothing gives their kubeconfigs, so an offboard leaves the ServiceAccount on the cluster. 409
+        for an inventory of the server config.
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      responses:
+        "204": {description: Deleted}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/inventories/{i}/clusters:
+    parameters: [{name: i, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: listInventoryClusters
+      tags: [inventories]
+      description: >-
+        The clusters that the inventory has now, by name. Each call reads the inventory; no kubeconfig is read. 502
+        when the inventory cannot be read.
+      responses:
+        "200":
+          description: The clusters of the inventory
+          content: {application/json: {schema: {$ref: '#/components/schemas/InventoryClusterList'}}}
         default: {$ref: '#/components/responses/Problem'}
   /v1/catalog-sources:
     get:
@@ -1149,6 +1224,10 @@ components:
     AuditList:
       description: Audit rows, newest first
       content: {application/json: {schema: {$ref: '#/components/schemas/AuditList'}}}
+    Inventory:
+      description: Inventory
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/InventoryStatus'}}}
     InventoryList:
       description: Inventories
       content: {application/json: {schema: {$ref: '#/components/schemas/InventoryList'}}}
@@ -1548,12 +1627,67 @@ components:
         name: {type: string, description: The Application name}
         first_seen: {type: string, format: date-time}
         last_seen: {type: string, format: date-time}
+    InventoryCreate:
+      type: object
+      required: [name, url]
+      properties:
+        name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}
+        url: {type: string, description: 'An http or https url; the service answers GET (url)/clusters.'}
+        interval_seconds: {type: integer, minimum: 60, maximum: 86400, default: 3600}
+        token: {type: string, writeOnly: true}
+    InventoryUpdate:
+      type: object
+      properties:
+        url: {type: string}
+        interval_seconds: {type: integer, minimum: 60, maximum: 86400}
+        token: {type: [string, "null"], writeOnly: true}
+    InventoryTest:
+      type: object
+      required: [url]
+      properties:
+        name: {type: string, description: The inventory that you edit; leave it out for a new one}
+        url: {type: string}
+        token: {type: [string, "null"], writeOnly: true}
+    InventoryTestResult:
+      type: object
+      required: [clusters, with_kubeconfig, errors, gone]
+      properties:
+        clusters: {type: integer, description: How many clusters the inventory has}
+        with_kubeconfig: {type: integer, description: How many of them have a kubeconfig in the inventory}
+        errors:
+          type: array
+          description: The entries that cannot be onboarded, and why
+          items:
+            type: object
+            required: [name, error]
+            properties: {name: {type: string}, error: {type: string}}
+        gone: {type: array, items: {type: string}, description: 'Clusters of this inventory that are not in what was read. After a re-read they are marked missing; nothing is deleted.'}
+    InventoryCluster:
+      type: object
+      required: [name, labels, server, has_kubeconfig, state, error]
+      properties:
+        name: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
+        server: {type: string, description: Empty when the entry has no valid address}
+        has_kubeconfig: {type: boolean, description: 'true: the inventory gives its admin kubeconfig, so an onboarding needs none'}
+        state: {type: string, description: The state of the cluster of this name in runtime-manager; empty when there is none}
+        error: {type: string, description: Why the entry cannot be onboarded; empty when it can}
+    InventoryClusterList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/InventoryCluster'}}
     InventoryStatus:
       type: object
-      required: [name, type, revision, error, errors, last_attempt_at, last_success_at]
+      required: [name, type, managed_in, url, interval_seconds, has_token, hidden, revision, error, errors, last_attempt_at, last_success_at]
       properties:
         name: {type: string}
         type: {type: string, description: 'http, or the type of an inventory a private build added'}
+        managed_in: {type: string, enum: [config, api], description: 'config: it is in the server config and cannot change here'}
+        url: {type: string}
+        interval_seconds: {type: integer}
+        has_token: {type: boolean}
+        hidden: {type: boolean, description: 'true: it is not used, because the server config has an inventory with the same name'}
         revision: {type: string, description: Always empty for an inventory}
         error: {type: string, description: 'Why the last re-read failed; empty after a good one'}
         errors: {type: object, additionalProperties: {type: string}, description: 'Per cluster: why its entry was not applied'}

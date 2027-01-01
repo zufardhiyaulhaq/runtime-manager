@@ -14,6 +14,13 @@ const (
 	SyncCatalog   = "catalog"
 )
 
+// SyncLoop is how the leader syncs an inventory or a catalog source: how often, and
+// a key that changes with each change of it.
+type SyncLoop struct {
+	Every time.Duration
+	Key   string
+}
+
 // SyncStatus is the result of the last sync of one inventory or catalog
 // source. Errors maps an addon to why it was skipped (catalog only). Error
 // and Errors never carry tokens or response bodies.

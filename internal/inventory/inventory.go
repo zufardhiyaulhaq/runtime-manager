@@ -9,7 +9,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
@@ -21,21 +24,49 @@ import (
 // ErrUnknown means no inventory has the name.
 var ErrUnknown = errors.New("no such inventory")
 
-// Service checks and applies what the configured inventories report.
+// errChanged means that an inventory of the API changed, or was deleted, while a
+// re-read used it.
+var errChanged = errors.New("the inventory changed during the re-read")
+
+// Service checks and applies what the inventories report. An inventory is in the
+// server config, or in the database (an admin added it through the API). The config
+// wins when both have the name.
 type Service struct {
 	Store *store.Store
-	// Inventories are the configured inventories by name.
+	// Inventories are the inventories of the config by name.
 	Inventories map[string]adapter.ClusterInventory
-	// Types gives the configured type of each inventory, for
+	// Types and Infos describe the inventories of the config, for
 	// GET /v1/inventories.
 	Types map[string]string
+	Infos map[string]Info
+	// Creds has the tokens of the inventories in the database.
+	Creds adapter.CredentialStore
+	// Log is slog.Default when nil.
+	Log *slog.Logger
+	// testing is locked while Test runs.
+	testing sync.Mutex
 	// Now is time.Now when nil.
 	Now func() time.Time
+}
+
+// Info is what GET /v1/inventories shows of an inventory in the config.
+type Info struct {
+	URL      string
+	Interval time.Duration
+	HasToken bool
 }
 
 // Status is one row of GET /v1/inventories.
 type Status struct {
 	Type string `json:"type"`
+	// ManagedIn is config or api.
+	ManagedIn       string `json:"managed_in"`
+	URL             string `json:"url"`
+	IntervalSeconds int    `json:"interval_seconds"`
+	HasToken        bool   `json:"has_token"`
+	// Hidden is an inventory of the API that does nothing, because the config has
+	// one with its name.
+	Hidden bool `json:"hidden"`
 	store.SyncStatus
 }
 
@@ -56,12 +87,112 @@ func (s *Service) now() time.Time {
 	return s.Now()
 }
 
-func (s *Service) inventory(name string) (adapter.ClusterInventory, error) {
-	inv, ok := s.Inventories[name]
-	if !ok {
-		return nil, fmt.Errorf("inventory %q: %w", name, ErrUnknown)
+func (s *Service) log() *slog.Logger {
+	if s.Log == nil {
+		return slog.Default()
 	}
-	return inv, nil
+	return s.Log
+}
+
+// InConfig reports whether the config has an inventory of this name.
+func (s *Service) InConfig(name string) bool {
+	_, ok := s.Inventories[name]
+	return ok
+}
+
+// guard runs first in each transaction that writes what an inventory said.
+type guard func(*store.Tx) error
+
+// lookup finds an inventory and its guard. The guard of one in the database fails
+// with errChanged when its row is not the one that was read; one of the config cannot
+// change. An inventory in the database that cannot be built gives a guard and an
+// error. Every other error gives no guard.
+func (s *Service) lookup(ctx context.Context, name string) (adapter.ClusterInventory, guard, error) {
+	if inv, ok := s.Inventories[name]; ok {
+		return inv, func(*store.Tx) error { return nil }, nil
+	}
+	unknown := fmt.Errorf("inventory %q: %w", name, ErrUnknown)
+	if !validate.DNSLabel(name) {
+		return nil, nil, unknown // the database refuses some of these with an error
+	}
+	row, err := s.Store.GetInventory(ctx, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil, unknown
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	g := func(tx *store.Tx) error {
+		if err := tx.HoldInventory(row); errors.Is(err, store.ErrConflict) {
+			return errChanged
+		} else if err != nil {
+			return err
+		}
+		return nil
+	}
+	spec := Spec{Name: row.Name, URL: row.URL}
+	if row.TokenRef != "" {
+		v, err := s.Creds.Get(ctx, row.TokenRef)
+		if err != nil {
+			s.log().Warn("inventory: cannot read the stored token", "inventory", name, "err", err)
+			return nil, g, errors.New("cannot read the stored token") // viewers see it, so no ref
+		}
+		spec.Token = string(v)
+	}
+	if err := spec.Check(); err != nil {
+		return nil, g, err
+	}
+	inv, err := spec.Build()
+	if err != nil {
+		return nil, g, err
+	}
+	return inv, g, nil
+}
+
+// Hold checks that inventory name is still there and keeps it until tx ends, so a
+// cluster that is written in tx never belongs to an inventory that is gone. An edit
+// of the inventory in between is fine: the next re-read applies it. No inventory is
+// ErrUnknown.
+func (s *Service) Hold(tx *store.Tx, name string) error {
+	if s.InConfig(name) {
+		return nil
+	}
+	err := tx.ShareInventory(name)
+	if errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("inventory %q: %w", name, ErrUnknown)
+	}
+	return err
+}
+
+// Loops returns every inventory that is re-read, by name. A hidden one is not.
+func (s *Service) Loops(ctx context.Context) (map[string]store.SyncLoop, error) {
+	rows, err := s.Store.ListInventories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]store.SyncLoop, len(s.Inventories)+len(rows))
+	for _, r := range rows {
+		out[r.Name] = store.SyncLoop{Every: time.Duration(r.IntervalSeconds) * time.Second, Key: strconv.FormatInt(r.RV, 10)}
+	}
+	for n := range s.Inventories {
+		out[n] = store.SyncLoop{Every: s.Infos[n].Interval, Key: "config"}
+	}
+	return out, nil
+}
+
+// WarnHidden logs each inventory of the API that the config hides. It runs once at
+// the start of the server.
+func (s *Service) WarnHidden(ctx context.Context) {
+	rows, err := s.Store.ListInventories(ctx)
+	if err != nil {
+		s.log().Warn("inventory: cannot read the inventories", "err", err)
+		return
+	}
+	for _, r := range rows {
+		if s.InConfig(r.Name) {
+			s.log().Warn("inventory: an inventory of the API is not used, because the server config has one with the same name; delete one of them", "inventory", r.Name)
+		}
+	}
 }
 
 // check runs on every cluster an inventory returns. The labels get the same
@@ -94,8 +225,11 @@ func checkListed(cl store.Cluster, c adapter.InventoryCluster) error {
 // Any other error means the inventory is down or gave a bad answer, and it
 // names the inventory.
 func (s *Service) Lookup(ctx context.Context, inv, name string) (adapter.InventoryCluster, error) {
-	i, err := s.inventory(inv)
+	i, g, err := s.lookup(ctx, inv)
 	if err != nil {
+		if g != nil {
+			err = fmt.Errorf("inventory %s: %w", inv, err)
+		}
 		return adapter.InventoryCluster{}, err
 	}
 	c, err := i.Get(ctx, name)
@@ -117,12 +251,12 @@ func (s *Service) Lookup(ctx context.Context, inv, name string) (adapter.Invento
 // is nil, nil when the inventory has none, and when no inventory has that name: the
 // server config may have lost it. An error names the inventory.
 func (s *Service) Kubeconfig(ctx context.Context, inv, name string) ([]byte, error) {
-	i, err := s.inventory(inv)
+	i, _, err := s.lookup(ctx, inv)
 	if errors.Is(err, ErrUnknown) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("inventory %s: %w", inv, err)
 	}
 	src, ok := i.(adapter.KubeconfigSource)
 	if !ok {
@@ -170,13 +304,27 @@ func CheckNames(list []adapter.InventoryCluster) error {
 // twice, changes no cluster: only the sync status records the error.
 // Clusters of other inventories and clusters that are OFFBOARDING or
 // OFFBOARDED are never touched.
+//
+// When an inventory of the API changes or goes away during its re-read, the re-read
+// writes nothing more and returns nil: the leader starts again with the new one.
 func (s *Service) Resync(ctx context.Context, name string) error {
-	inv, err := s.inventory(name)
-	if err != nil {
+	err := s.resync(ctx, name)
+	if errors.Is(err, errChanged) {
+		return nil
+	}
+	return err
+}
+
+func (s *Service) resync(ctx context.Context, name string) error {
+	inv, g, err := s.lookup(ctx, name)
+	if err != nil && g == nil {
 		return err
 	}
 	now := s.now()
-	list, err := inv.List(ctx)
+	var list []adapter.InventoryCluster
+	if err == nil {
+		list, err = inv.List(ctx)
+	}
 	if err == nil {
 		err = CheckNames(list)
 	}
@@ -187,7 +335,7 @@ func (s *Service) Resync(ctx context.Context, name string) error {
 			return err
 		}
 		failed := fmt.Errorf("inventory %s: %w", name, err)
-		if serr := s.Store.PutSyncStatus(ctx, store.SyncStatus{Kind: store.SyncInventory, Name: name, Error: err.Error(), LastAttemptAt: &now}); serr != nil {
+		if serr := s.finish(ctx, g, store.SyncStatus{Name: name, Error: err.Error(), LastAttemptAt: &now}); serr != nil {
 			return errors.Join(failed, serr)
 		}
 		return failed
@@ -207,7 +355,7 @@ func (s *Service) Resync(ctx context.Context, name string) error {
 		}
 		c, ok := byName[cl.Name]
 		if !ok {
-			if err := s.markMissing(ctx, name, cl.Name); err != nil {
+			if err := s.markMissing(ctx, g, name, cl.Name); err != nil {
 				return err
 			}
 			continue
@@ -216,11 +364,22 @@ func (s *Service) Resync(ctx context.Context, name string) error {
 			bad[cl.Name] = err.Error()
 			continue
 		}
-		if err := s.apply(ctx, name, c); err != nil {
+		if err := s.apply(ctx, g, name, c); err != nil {
 			return err
 		}
 	}
-	return s.Store.PutSyncStatus(ctx, store.SyncStatus{Kind: store.SyncInventory, Name: name, Errors: bad, LastAttemptAt: &now, LastSuccessAt: &now})
+	return s.finish(ctx, g, store.SyncStatus{Name: name, Errors: bad, LastAttemptAt: &now, LastSuccessAt: &now})
+}
+
+// finish writes the status of a re-read. The guard runs first in its transaction.
+func (s *Service) finish(ctx context.Context, g guard, st store.SyncStatus) error {
+	st.Kind = store.SyncInventory
+	return s.Store.InTx(ctx, func(tx *store.Tx) error {
+		if err := g(tx); err != nil {
+			return err
+		}
+		return tx.PutSyncStatus(st)
+	})
 }
 
 // live reports whether a re-read of inventory inv may change cluster c.
@@ -230,9 +389,12 @@ func live(c store.Cluster, inv string) bool {
 
 // locked runs fn on cluster name in a transaction, with its row locked and
 // only while inventory inv may still change it: a cluster that started to
-// offboard since it was listed is left alone.
-func (s *Service) locked(ctx context.Context, inv, name string, fn func(tx *store.Tx, cur store.Cluster) error) error {
+// offboard since it was listed is left alone. The guard runs first.
+func (s *Service) locked(ctx context.Context, g guard, inv, name string, fn func(tx *store.Tx, cur store.Cluster) error) error {
 	return s.Store.InTx(ctx, func(tx *store.Tx) error {
+		if err := g(tx); err != nil {
+			return err
+		}
 		cur, err := tx.GetClusterForUpdate(name)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
@@ -246,15 +408,15 @@ func (s *Service) locked(ctx context.Context, inv, name string, fn func(tx *stor
 
 // markMissing sets inventory_missing on a cluster the list does not have.
 // Its note stays: it is about the endpoint, which did not change.
-func (s *Service) markMissing(ctx context.Context, inv, name string) error {
-	return s.locked(ctx, inv, name, func(tx *store.Tx, cur store.Cluster) error {
+func (s *Service) markMissing(ctx context.Context, g guard, inv, name string) error {
+	return s.locked(ctx, g, inv, name, func(tx *store.Tx, cur store.Cluster) error {
 		return tx.SetInventoryFlags(name, true, cur.InventoryNote)
 	})
 }
 
 // apply writes what inventory inv reports for one of its clusters.
-func (s *Service) apply(ctx context.Context, inv string, c adapter.InventoryCluster) error {
-	return s.locked(ctx, inv, c.Name, func(tx *store.Tx, cur store.Cluster) error {
+func (s *Service) apply(ctx context.Context, g guard, inv string, c adapter.InventoryCluster) error {
+	return s.locked(ctx, g, inv, c.Name, func(tx *store.Tx, cur store.Cluster) error {
 		note := ""
 		if !SameEndpoint(cur.Endpoint, c.Endpoint) {
 			note = EndpointNote(c.Name, clusterlogin.TrimServer(c.Endpoint.Server))
@@ -281,32 +443,59 @@ func SameEndpoint(used, reported adapter.Endpoint) bool {
 		used.CAData == reported.CAData && used.ServerName == reported.ServerName && used.ProxyURL == reported.ProxyURL
 }
 
-// Statuses lists every configured inventory by name with the result of its
-// last re-read. An inventory not read yet has no times and no error.
+// Statuses lists every inventory by name with the result of its last re-read. An
+// inventory not read yet has no times and no error. When the config and the API have
+// the same name, both are there: the one of the config first, then the hidden one
+// with no result.
 func (s *Service) Statuses(ctx context.Context) ([]Status, error) {
-	rows, err := s.Store.ListSyncStatus(ctx, store.SyncInventory)
+	results, err := s.Store.ListSyncStatus(ctx, store.SyncInventory)
 	if err != nil {
 		return nil, err
 	}
-	byName := make(map[string]store.SyncStatus, len(rows))
-	for _, r := range rows {
+	rows, err := s.Store.ListInventories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byName := make(map[string]store.SyncStatus, len(results))
+	for _, r := range results {
 		byName[r.Name] = r
 	}
-	names := make([]string, 0, len(s.Inventories))
+	out := make([]Status, 0, len(s.Inventories)+len(rows))
 	for n := range s.Inventories {
-		names = append(names, n)
+		i := s.Infos[n]
+		out = append(out, Status{Type: s.Types[n], ManagedIn: "config", URL: shownURL(i.URL), IntervalSeconds: int(i.Interval / time.Second),
+			HasToken: i.HasToken, SyncStatus: result(byName, n)})
 	}
-	sort.Strings(names)
-	out := make([]Status, 0, len(names))
-	for _, n := range names {
-		st, ok := byName[n]
-		if !ok {
-			st = store.SyncStatus{Kind: store.SyncInventory, Name: n}
-		}
-		if st.Errors == nil {
-			st.Errors = map[string]string{}
-		}
-		out = append(out, Status{Type: s.Types[n], SyncStatus: st})
+	for _, r := range rows {
+		out = append(out, s.StatusOf(r, byName))
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return !out[i].Hidden && out[j].Hidden
+	})
 	return out, nil
+}
+
+// StatusOf is the row of an inventory of the API. results are the results of the
+// re-reads by name; nil means none.
+func (s *Service) StatusOf(r store.Inventory, results map[string]store.SyncStatus) Status {
+	hidden := s.InConfig(r.Name)
+	if hidden {
+		results = nil // they belong to the inventory of the config
+	}
+	return Status{Type: "http", ManagedIn: "api", URL: r.URL, IntervalSeconds: r.IntervalSeconds,
+		HasToken: r.TokenRef != "", Hidden: hidden, SyncStatus: result(results, r.Name)}
+}
+
+func result(byName map[string]store.SyncStatus, name string) store.SyncStatus {
+	st, ok := byName[name]
+	if !ok {
+		st = store.SyncStatus{Kind: store.SyncInventory, Name: name}
+	}
+	if st.Errors == nil {
+		st.Errors = map[string]string{}
+	}
+	return st
 }

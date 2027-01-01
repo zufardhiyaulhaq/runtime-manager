@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -570,6 +571,7 @@ func TestLeaderRunsEventPasses(t *testing.T) {
 type fakeResync struct {
 	mu    sync.Mutex
 	calls map[string]int
+	loops map[string]store.SyncLoop
 }
 
 func (f *fakeResync) Resync(_ context.Context, name string) error {
@@ -577,6 +579,12 @@ func (f *fakeResync) Resync(_ context.Context, name string) error {
 	defer f.mu.Unlock()
 	f.calls[name]++
 	return errors.New("inventory down")
+}
+
+func (f *fakeResync) Loops(context.Context) (map[string]store.SyncLoop, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.loops), nil
 }
 
 func (f *fakeResync) count(name string) int {
@@ -587,9 +595,8 @@ func (f *fakeResync) count(name string) int {
 
 func TestLeaderResyncsInventories(t *testing.T) {
 	e := newEnv(t, config.Reconcile{Interval: time.Hour})
-	rs := &fakeResync{calls: map[string]int{}}
+	rs := &fakeResync{calls: map[string]int{}, loops: map[string]store.SyncLoop{"fast": {Every: 10 * time.Millisecond}, "slow": {Every: time.Hour}}}
 	e.deps.Inventory = rs
-	e.deps.InventoryIntervals = map[string]time.Duration{"fast": 10 * time.Millisecond, "slow": time.Hour}
 	m := reconcile.New(e.deps)
 	ctx, cancel := context.WithCancel(bg)
 	done := make(chan struct{})
@@ -602,6 +609,19 @@ func TestLeaderResyncsInventories(t *testing.T) {
 	if n := rs.count("slow"); n != 1 {
 		t.Errorf("slow re-reads = %d, want 1", n)
 	}
+	// An inventory that is new, changed or gone needs no restart.
+	set := func(loops map[string]store.SyncLoop) {
+		rs.mu.Lock()
+		rs.loops = loops
+		rs.mu.Unlock()
+		if _, err := e.store.Pool().Exec(bg, `SELECT pg_notify('runtime_manager', $1)`, store.InventoriesPayload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fast := store.SyncLoop{Every: 10 * time.Millisecond}
+	set(map[string]store.SyncLoop{"fast": fast, "slow": {Every: time.Hour, Key: "2"}, "new": {Every: time.Hour}})
+	waitFor(t, 5*time.Second, "a re-read of the changed inventory", func() bool { return rs.count("slow") == 2 })
+	waitFor(t, 5*time.Second, "a re-read of the new inventory", func() bool { return rs.count("new") == 1 })
 	cancel()
 	<-done
 	after := rs.count("fast")
