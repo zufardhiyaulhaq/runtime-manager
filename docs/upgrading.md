@@ -42,7 +42,7 @@ After a migration, `helm rollback` alone is not enough, unless the entry of the 
 
 5. Check that the pods run the older image and are Ready.
 
-## Unreleased
+## 0.7.0
 
 This version breaks the API, the config and the adapters, and it has a migration that removes columns. **Back up the database first.** `helm rollback` alone does not work: 0.6.0 cannot use the new schema. See [Roll back](#roll-back).
 
