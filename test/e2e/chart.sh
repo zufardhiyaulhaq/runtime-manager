@@ -173,6 +173,15 @@ k create namespace "$NS" >/dev/null
 
 sed "s|POSTGRES_IMAGE|$POSTGRES_IMAGE|" chart/postgres.yaml | k -n "$NS" apply -f - >/dev/null
 k -n "$NS" rollout status deployment postgres --timeout=300s
+# A ready pod is not enough: its Service refuses connections until kube-proxy has
+# the new rules. The server then stops at the first migration, and the test finds
+# a restart. So wait until PostgreSQL answers at the address of DATABASE_URL.
+pg_up=""
+for _ in $(seq 60); do
+  if k -n "$NS" exec deployment/postgres -- pg_isready -q -h "postgres.$NS.svc" -U postgres -d runtime_manager; then pg_up=1; break; fi
+  sleep 1
+done
+[ -n "$pg_up" ] || { echo "PostgreSQL did not answer at postgres.$NS.svc" >&2; exit 1; }
 
 # The Secret of the chart README: the database URL, a new DB key and a new
 # admin token. Written to a file only the owner can read, not to the command
