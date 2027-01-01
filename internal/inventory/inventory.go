@@ -137,7 +137,7 @@ func (s *Service) lookup(ctx context.Context, name string) (adapter.ClusterInven
 		v, err := s.Creds.Get(ctx, row.TokenRef)
 		if err != nil {
 			s.log().Warn("inventory: cannot read the stored token", "inventory", name, "err", err)
-			return nil, g, errors.New("cannot read the stored token") // viewers see it, so no ref
+			return nil, g, errors.New("cannot read the stored token") // the UI shows it, so no ref
 		}
 		spec.Token = string(v)
 	}

@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// The URLs that runtime-manager stores are shown to every viewer and stay in
+// The URLs that runtime-manager stores are shown in the UI and stay in
 // the audit log, so none may hold a password. The errors here never hold the
 // value.
 
@@ -43,7 +43,7 @@ func checkURL(s, form string, schemes ...string) error {
 		return errors.New(form)
 	}
 	if u.User != nil {
-		return errors.New("must not hold a user or a password: every viewer can read it")
+		return errors.New("must not hold a user or a password: the UI shows it")
 	}
 	// url.Parse drops an empty fragment, so look at the text.
 	if strings.ContainsAny(s, "?#") {

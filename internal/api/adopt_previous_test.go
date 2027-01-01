@@ -18,7 +18,7 @@ const sharedMsg = "Deployment/legacy is part of applications argocd/c1-legacy an
 
 func adoptWith(h *harness, name, ifMatch string, body any) resp {
 	h.t.Helper()
-	return h.as("ops-token", "POST", "/v1/clusters/c1/instances/"+name+":adopt", body, "If-Match", ifMatch)
+	return h.as("admin-token", "POST", "/v1/clusters/c1/instances/"+name+":adopt", body, "If-Match", ifMatch)
 }
 
 // startAdoptPrev imports legacy and adopts it with previous_applications.

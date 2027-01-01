@@ -112,7 +112,7 @@ func TestChangedURLGetsNoOldToken(t *testing.T) {
 	h.moveArgoCD("a1", next.URL)
 	h.wantToken("a1", false)
 
-	wantError(t, h.as("viewer-token", "GET", "/v1/argocd-instances/a1/unmanaged-clusters", nil), 422, noTokenMsg)
+	wantError(t, h.as("admin-token", "GET", "/v1/argocd-instances/a1/unmanaged-clusters", nil), 422, noTokenMsg)
 	time.Sleep(300 * time.Millisecond) // some ticks of the reconciler
 	if got := next.seen(); len(got) != 0 {
 		t.Errorf("the new address got requests with %q", got)

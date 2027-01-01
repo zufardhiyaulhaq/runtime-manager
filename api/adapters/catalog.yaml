@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: runtime-manager catalog source
-  version: 1.0.0
+  version: 2.0.0
   description: |
     The service that you build to be a catalog source of type `http`. It gives
     runtime-manager your addons, their versions and their overlays.
@@ -163,7 +163,6 @@ paths:
                         type: argocd-helm
                         target_namespace: ingress
                         depends_on: [cert-manager]
-                        allow_freeform_values: false
                         install_selector: env in (staging, prod)
                         uninstall_policy: orphan
                         versions:
@@ -241,7 +240,6 @@ components:
         type: {type: [string, 'null'], default: argocd-helm}
         target_namespace: {type: string}
         depends_on: {type: [array, 'null'], items: {type: string}}
-        allow_freeform_values: {type: [boolean, 'null']}
         install_selector: {type: [string, 'null']}
         uninstall_policy: {type: [string, 'null'], enum: [cascade, orphan, '', null]}
         versions:

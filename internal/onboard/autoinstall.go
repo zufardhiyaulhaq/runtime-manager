@@ -13,7 +13,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/values"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
 
 // AutoInstall is the result of one install_selector install.
@@ -60,12 +59,12 @@ var errInstallsEnded = errors.New("the cluster was removed, or another run finis
 // call installs the addons whose install_selector matches the cluster labels (spec §9
 // step 5). When it could not finish them, the next call for the READY cluster does, or
 // the leader (see FinishAutoInstalls).
-func (s *Service) Onboard(ctx context.Context, p adapter.Principal, req Request) (Result, bool, error) {
+func (s *Service) Onboard(ctx context.Context, actor string, req Request) (Result, bool, error) {
 	res := Result{AutoInstalls: []AutoInstall{}}
-	c, created, err := s.onboard(ctx, p, req, func(c store.Cluster) store.Cluster {
+	c, created, err := s.onboard(ctx, actor, req, func(c store.Cluster) store.Cluster {
 		// The cluster is READY: the installs run on even if the caller went away, so
 		// the result is not cut short halfway.
-		c, res.AutoInstalls = s.autoInstall(context.WithoutCancel(ctx), p, c)
+		c, res.AutoInstalls = s.autoInstall(context.WithoutCancel(ctx), actor, c)
 		return c
 	})
 	res.Cluster = c
@@ -101,7 +100,7 @@ func (s *Service) finishAutoInstalls(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	s.autoInstall(ctx, adapter.Principal{Subject: AutoInstallActor}, cl)
+	s.autoInstall(ctx, AutoInstallActor, cl)
 	return nil
 }
 
@@ -121,11 +120,11 @@ func (s *Service) log() *slog.Logger {
 // The caller holds the cluster lock, so 2 runs do not work at the same time. A run that
 // lost the lock adds nothing to a cluster that does not wait any more, or that got the
 // name later: each write checks AutoInstallSince of cl.
-func (s *Service) autoInstall(ctx context.Context, p adapter.Principal, cl store.Cluster) (store.Cluster, []AutoInstall) {
+func (s *Service) autoInstall(ctx context.Context, actor string, cl store.Cluster) (store.Cluster, []AutoInstall) {
 	if s.Instances == nil || cl.State != store.ClusterReady || cl.AutoInstallSince == nil {
 		return cl, []AutoInstall{}
 	}
-	run := &installRun{Service: s, p: p, cl: cl, since: *cl.AutoInstallSince, out: []AutoInstall{}}
+	run := &installRun{Service: s, actor: actor, cl: cl, since: *cl.AutoInstallSince, out: []AutoInstall{}}
 	ictx, cancel := context.WithTimeout(ctx, DetachTimeout)
 	defer cancel()
 	err := run.try(ictx)
@@ -144,7 +143,7 @@ func (s *Service) autoInstall(ctx context.Context, p adapter.Principal, cl store
 // installRun is one run of the automatic installs of a cluster.
 type installRun struct {
 	*Service
-	p     adapter.Principal
+	actor string
 	cl    store.Cluster
 	since time.Time // AutoInstallSince of cl
 	late  bool      // since is more than autoInstallLimit ago
@@ -201,7 +200,7 @@ func (r *installRun) store(ctx context.Context) error {
 			return err
 		}
 		for _, f := range added {
-			if err := tx.Audit(store.AuditEntry{Actor: r.p.Subject, Action: "auto-install-failed", ObjectKind: "cluster", ObjectKey: cl.Name, After: f}); err != nil {
+			if err := tx.Audit(store.AuditEntry{Actor: r.actor, Action: "auto-install-failed", ObjectKind: "cluster", ObjectKey: cl.Name, After: f}); err != nil {
 				return err
 			}
 		}
@@ -289,7 +288,7 @@ func (r *installRun) install(ctx context.Context, name string) error {
 		}
 		return err
 	}
-	_, op, _, err := r.Instances.Put(ctx, r.p, r.cl.Name, name, instances.PutRequest{Addon: name}, nil, instances.PutOptions{NoGate: true, Check: check})
+	_, op, _, err := r.Instances.Put(ctx, r.actor, r.cl.Name, name, instances.PutRequest{Addon: name}, nil, instances.PutOptions{NoGate: true, Check: check})
 	if err != nil {
 		// Somebody else can have made an instance since the list in try.
 		if now, lerr := r.Store.ClusterInstances(ctx, r.cl.Name); lerr == nil {

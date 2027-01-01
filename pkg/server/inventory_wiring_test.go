@@ -101,7 +101,7 @@ func TestServerWiresInventories(t *testing.T) {
 			t.Errorf("Authorization = %q", a)
 		}
 	}
-	if strings.Contains(strings.Join(inv.auth, ""), "admin-token") {
+	if strings.Contains(strings.Join(inv.auth, ""), adminToken) {
 		t.Error("the API token went to the inventory")
 	}
 }

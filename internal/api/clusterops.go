@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
@@ -45,7 +46,7 @@ func (s *Server) putArgoCDAuth(w http.ResponseWriter, r *http.Request) {
 	if !decodeOptional(w, r, &req) {
 		return
 	}
-	c, err := s.d.ClusterOps.SetAuth(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), rv, req)
+	c, err := s.d.ClusterOps.SetAuth(r.Context(), login.Actor, r.PathValue("c"), rv, req)
 	if err != nil {
 		s.opsErr(w, r, err)
 		return
@@ -72,7 +73,7 @@ func (s *Server) rotateClusterToken(w http.ResponseWriter, r *http.Request) {
 		s.opsErr(w, r, err)
 		return
 	}
-	c, err := s.d.ClusterOps.Rotate(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), rv, in)
+	c, err := s.d.ClusterOps.Rotate(r.Context(), login.Actor, r.PathValue("c"), rv, in)
 	if err != nil {
 		s.opsErr(w, r, err)
 		return
@@ -90,7 +91,7 @@ func (s *Server) patchArgoCDEndpoint(w http.ResponseWriter, r *http.Request) {
 	if !decodeOptional(w, r, &req) {
 		return
 	}
-	c, op, err := s.d.ClusterOps.MoveEndpoint(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), rv, req)
+	c, op, err := s.d.ClusterOps.MoveEndpoint(r.Context(), login.Actor, r.PathValue("c"), rv, req)
 	if err != nil {
 		s.opsErr(w, r, err)
 		return
@@ -111,7 +112,7 @@ func (s *Server) offboardCluster(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	op, err := s.d.ClusterOps.Offboard(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), rv, r.URL.Query().Get("mode"))
+	op, err := s.d.ClusterOps.Offboard(r.Context(), login.Actor, r.PathValue("c"), rv, r.URL.Query().Get("mode"))
 	if err != nil {
 		s.opsErr(w, r, err)
 		return

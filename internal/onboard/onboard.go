@@ -182,7 +182,7 @@ func sameSpec(a, b store.Cluster) bool {
 // onReady runs when the cluster is READY, also when it was before. It runs after the
 // commit, because Put takes a share lock on the cluster row, and while the call still
 // has the cluster lock. onboard returns the row that onReady returns.
-func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request, onReady func(store.Cluster) store.Cluster) (store.Cluster, bool, error) {
+func (s *Service) onboard(ctx context.Context, actor string, req Request, onReady func(store.Cluster) store.Cluster) (store.Cluster, bool, error) {
 	if req.Inventory == "" {
 		req.Inventory = Builtin
 	}
@@ -287,7 +287,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request,
 				return err
 			}
 			done = true
-			return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "set-inventory", ObjectKind: "cluster", ObjectKey: req.Name, Before: cur, After: row})
+			return tx.Audit(store.AuditEntry{Actor: actor, Action: "set-inventory", ObjectKind: "cluster", ObjectKey: req.Name, Before: cur, After: row})
 		case cur.State == store.ClusterReady:
 			return fail(http.StatusConflict, "cluster %s is %s with another spec; onboarding does not change an onboarded cluster", req.Name, cur.State)
 		}
@@ -303,7 +303,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request,
 		if err != nil {
 			return err
 		}
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "onboard-start", ObjectKind: "cluster", ObjectKey: req.Name, After: row})
+		return tx.Audit(store.AuditEntry{Actor: actor, Action: "onboard-start", ObjectKind: "cluster", ObjectKey: req.Name, After: row})
 	})
 	if err != nil {
 		return row, false, err
@@ -404,7 +404,7 @@ func (s *Service) onboard(ctx context.Context, p adapter.Principal, req Request,
 		if ready, err = tx.StartAutoInstalls(req.Name); err != nil {
 			return err
 		}
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "onboard", ObjectKind: "cluster", ObjectKey: req.Name, After: ready})
+		return tx.Audit(store.AuditEntry{Actor: actor, Action: "onboard", ObjectKind: "cluster", ObjectKey: req.Name, After: ready})
 	})
 	if err != nil {
 		return row, false, err

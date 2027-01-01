@@ -11,6 +11,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/namespaces"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/validate"
@@ -217,7 +218,7 @@ func (s *Server) deleteNamespace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	op, err := s.d.Namespaces.Delete(r.Context(), PrincipalFrom(r.Context()), r.PathValue("c"), r.PathValue("ns"), rv)
+	op, err := s.d.Namespaces.Delete(r.Context(), login.Actor, r.PathValue("c"), r.PathValue("ns"), rv)
 	var ne *namespaces.Error
 	switch {
 	case errors.As(err, &ne):

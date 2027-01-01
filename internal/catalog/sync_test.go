@@ -21,7 +21,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
 	cathttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/catalog/http"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/driver/argocdhelm"
 )
@@ -299,7 +298,7 @@ func TestVersionGoneKeepsRunningInstance(t *testing.T) {
 	if n := e.count(`SELECT count(*) FROM operations`); n != ops {
 		t.Errorf("operations = %d, want %d", n, ops)
 	}
-	svc := &instances.Service{Store: e.st, Drivers: map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}, Authorizer: roles.New([]string{"admins"}, nil, nil)}
+	svc := &instances.Service{Store: e.st, Drivers: map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}}
 	cl, err := e.st.GetCluster(bg, "c1")
 	if err != nil {
 		t.Fatal(err)
@@ -307,8 +306,7 @@ func TestVersionGoneKeepsRunningInstance(t *testing.T) {
 	if _, _, _, err := svc.Desired(bg, cl, after, "argocd"); err != nil {
 		t.Errorf("Desired: %v; the running instance must still render", err)
 	}
-	admin := adapter.Principal{Subject: "test", Groups: []string{"admins"}}
-	_, _, _, err = svc.Put(bg, admin, "c1", "web2", instances.PutRequest{Addon: "web", Version: "1.0.0"}, nil, instances.PutOptions{})
+	_, _, _, err = svc.Put(bg, "test", "c1", "web2", instances.PutRequest{Addon: "web", Version: "1.0.0"}, nil, instances.PutOptions{})
 	if err == nil || !strings.Contains(err.Error(), "missing") {
 		t.Errorf("install of a missing version: %v, want refused", err)
 	}

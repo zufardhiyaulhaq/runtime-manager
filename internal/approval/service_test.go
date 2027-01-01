@@ -18,7 +18,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	apphttp "github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/approval/http"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
 )
 
 var secret = []byte("callback-test-secret")
@@ -114,7 +113,6 @@ func newEnv(t *testing.T) *env {
 			"g": signedGate{e.gate, apphttp.New(apphttp.Options{Name: "g", URL: "http://gate.invalid", Secret: secret})},
 		},
 		Appliers: map[string]approval.Applier{"install": e.startApplier, "offboard": e.startApplier},
-		Authz:    roles.New([]string{"admins"}, []string{"ops"}, []string{"view"}),
 		Log:      slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Now:      time.Now,
 	}
@@ -467,9 +465,8 @@ func TestCallbackNotFound(t *testing.T) {
 func TestCancelWaiting(t *testing.T) {
 	e := newEnv(t)
 	op := e.waiting("install")
-	bob := adapter.Principal{Subject: "bob", Groups: []string{"ops"}}
 
-	got, err := e.svc.Cancel(context.Background(), bob, op.ID)
+	got, err := e.svc.Cancel(context.Background(), "bob", op.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,9 +492,8 @@ func TestCancelWaiting(t *testing.T) {
 func TestCancelRunning409(t *testing.T) {
 	e := newEnv(t)
 	op := e.seed("install", "g", "ref-1", store.OpRunning)
-	admin := adapter.Principal{Subject: "root", Groups: []string{"admins"}}
 
-	got409, err := e.svc.Cancel(context.Background(), admin, op.ID)
+	got409, err := e.svc.Cancel(context.Background(), "admin", op.ID)
 	if !errors.Is(err, approval.ErrNotWaiting) {
 		t.Fatalf("err = %v, want ErrNotWaiting", err)
 	}
@@ -514,50 +510,17 @@ func TestCancelRunning409(t *testing.T) {
 
 func TestCancelNotFound(t *testing.T) {
 	e := newEnv(t)
-	admin := adapter.Principal{Subject: "root", Groups: []string{"admins"}}
-	if _, err := e.svc.Cancel(context.Background(), admin, "not-a-uuid"); !errors.Is(err, approval.ErrNotFound) {
+	if _, err := e.svc.Cancel(context.Background(), "admin", "not-a-uuid"); !errors.Is(err, approval.ErrNotFound) {
 		t.Errorf("err = %v, want ErrNotFound", err)
 	}
 }
 
-func TestCancelNeedsAdminForOffboard(t *testing.T) {
+func TestCancelEveryKind(t *testing.T) {
 	e := newEnv(t)
-	ops := adapter.Principal{Subject: "op", Groups: []string{"ops"}}
-	viewer := adapter.Principal{Subject: "v", Groups: []string{"view"}}
-	admin := adapter.Principal{Subject: "root", Groups: []string{"admins"}}
-
-	off := e.waiting("offboard")
-	got403, err := e.svc.Cancel(context.Background(), ops, off.ID)
-	if !errors.Is(err, approval.ErrForbidden) {
-		t.Fatalf("operator cancel of offboard: err = %v, want ErrForbidden", err)
-	}
-	if !reflect.DeepEqual(got403, store.Operation{}) {
-		t.Errorf("returned op = %+v, want the zero Operation on an error", got403)
-	}
-	if got := e.get(off.ID); got.State != store.OpWaitingApproval {
-		t.Errorf("state = %s, want WAITING_APPROVAL", got.State)
-	}
-	if _, err := e.svc.Cancel(context.Background(), admin, off.ID); err != nil {
-		t.Errorf("admin cancel of offboard: %v", err)
-	}
-
-	for _, c := range []struct {
-		kind     string
-		operator bool
-	}{
-		{"install", true}, {"update", true}, {"uninstall", true}, {"adopt", true}, {"namespace-delete", true},
-		{"offboard", false}, {"update-endpoint", false}, {"something-new", false},
-	} {
-		op := e.waiting(c.kind)
-		if _, err := e.svc.Cancel(context.Background(), viewer, op.ID); !errors.Is(err, approval.ErrForbidden) {
-			t.Errorf("%s: viewer err = %v, want ErrForbidden", c.kind, err)
-		}
-		_, err := e.svc.Cancel(context.Background(), ops, op.ID)
-		if c.operator && err != nil {
-			t.Errorf("%s: operator err = %v, want nil", c.kind, err)
-		}
-		if !c.operator && !errors.Is(err, approval.ErrForbidden) {
-			t.Errorf("%s: operator err = %v, want ErrForbidden", c.kind, err)
+	for _, kind := range []string{"install", "update", "uninstall", "adopt", "namespace-delete", "offboard", "update-endpoint"} {
+		op := e.waiting(kind)
+		if got, err := e.svc.Cancel(context.Background(), "admin", op.ID); err != nil || got.State != store.OpCancelled {
+			t.Errorf("%s: %s, err = %v", kind, got.State, err)
 		}
 	}
 }

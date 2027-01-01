@@ -184,7 +184,7 @@ var listFields = map[string]string{"versions": "version", "overlays": "overlay"}
 // other key comes from the author of the catalog, and an error does not show
 // it.
 var schemaNames = []string{"revision", "addons",
-	"name", "category", "type", "target_namespace", "depends_on", "allow_freeform_values", "install_selector", "uninstall_policy", "versions", "overlays",
+	"name", "category", "type", "target_namespace", "depends_on", "install_selector", "uninstall_policy", "versions", "overlays",
 	"version", "artifact", "default_values", "values_schema", "k8s_min", "k8s_max", "argocd", "requires_secrets", "status",
 	"selector", "priority", "values"}
 

@@ -12,7 +12,7 @@ import (
 func uninstalling(h *harness) string {
 	h.t.Helper()
 	ra := put(h, "a", map[string]any{"addon": "a"})
-	r := h.as("ops-token", "DELETE", "/v1/clusters/c1/instances/a", nil, "If-Match", etag(ra))
+	r := h.as("admin-token", "DELETE", "/v1/clusters/c1/instances/a", nil, "If-Match", etag(ra))
 	if r.Code != 202 {
 		h.t.Fatalf("delete: %d %s", r.Code, r.Body)
 	}
@@ -56,7 +56,7 @@ func TestDeleteRetriesFailedUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := h.do("GET", "/v1/clusters/c1/instances/a", nil)
-	r := h.as("ops-token", "DELETE", "/v1/clusters/c1/instances/a", nil, "If-Match", etag(g))
+	r := h.as("admin-token", "DELETE", "/v1/clusters/c1/instances/a", nil, "If-Match", etag(g))
 	if r.Code != 202 || r.json(t)["kind"] != "uninstall" || r.json(t)["id"] == id || r.json(t)["target_generation"] != float64(2) {
 		t.Fatalf("code %d %s", r.Code, r.Body)
 	}

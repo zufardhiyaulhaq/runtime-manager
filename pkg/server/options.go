@@ -7,7 +7,6 @@ package server
 import (
 	"log/slog"
 	"net"
-	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 )
@@ -18,8 +17,6 @@ type Option func(*options)
 type options struct {
 	creds       []adapter.CredentialStore
 	strategies  []adapter.ClusterAuthStrategy
-	authn       []adapter.Authenticator
-	authz       adapter.Authorizer
 	drivers     []adapter.Driver
 	gates       []adapter.ApprovalGate
 	sinks       []adapter.EventSink
@@ -28,9 +25,6 @@ type options struct {
 	apiL, opsL  net.Listener
 	logger      *slog.Logger
 	version     string
-	// oidcRetry is the wait between failed discovery attempts; 0 is the
-	// provider's default. Only tests set it.
-	oidcRetry time.Duration
 	// timeouts are the connection limits of both listeners; nil is
 	// defaultTimeouts. Only tests set it.
 	timeouts *timeouts
@@ -45,18 +39,6 @@ func WithCredentialStore(s adapter.CredentialStore) Option {
 // WithAuthStrategy adds a ClusterAuthStrategy (by Name).
 func WithAuthStrategy(s adapter.ClusterAuthStrategy) Option {
 	return func(o *options) { o.strategies = append(o.strategies, s) }
-}
-
-// WithAuthenticator adds an Authenticator. Added ones run first, in the order
-// given, before the built-in ones: oidc bearer tokens (when auth.oidc is
-// set), static tokens, then the session cookie (when auth.oidc is set).
-func WithAuthenticator(a adapter.Authenticator) Option {
-	return func(o *options) { o.authn = append(o.authn, a) }
-}
-
-// WithAuthorizer replaces the built-in role mapping.
-func WithAuthorizer(a adapter.Authorizer) Option {
-	return func(o *options) { o.authz = a }
 }
 
 // WithDriver adds a Driver (by Type).

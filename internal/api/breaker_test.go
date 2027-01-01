@@ -30,7 +30,7 @@ func TestResetDeleteBreaker(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := h.do("GET", "/v1/clusters/c1/instances/a", nil)
-	r := h.as("ops-token", "DELETE", "/v1/clusters/c1/instances/a", nil, "If-Match", etag(g))
+	r := h.as("admin-token", "DELETE", "/v1/clusters/c1/instances/a", nil, "If-Match", etag(g))
 	if r.Code != 202 {
 		t.Fatalf("delete: %d %s", r.Code, r.Body)
 	}
@@ -40,9 +40,6 @@ func TestResetDeleteBreaker(t *testing.T) {
 		t.Fatal("c1-a deleted while the breaker is tripped")
 	}
 
-	if r := h.as("ops-token", "POST", "/v1/argocd-instances/a1:reset-delete-breaker", nil); r.Code != 403 {
-		t.Errorf("operator reset: %d %s", r.Code, r.Body)
-	}
 	if r := h.do("POST", "/v1/argocd-instances/nope:reset-delete-breaker", nil); r.Code != 404 {
 		t.Errorf("unknown instance: %d %s", r.Code, r.Body)
 	}

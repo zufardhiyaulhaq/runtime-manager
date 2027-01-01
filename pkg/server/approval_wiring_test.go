@@ -104,8 +104,8 @@ func TestServerWiresApproval(t *testing.T) {
 	}
 	offboard := func() string {
 		t.Helper()
-		_, _, h := r.do(t, "admin-token", "GET", "/v1/clusters/c1")
-		code, op, _ := r.do(t, "admin-token", "DELETE", "/v1/clusters/c1", "If-Match", h.Get("ETag"))
+		_, _, h := r.do(t, adminToken, "GET", "/v1/clusters/c1")
+		code, op, _ := r.do(t, adminToken, "DELETE", "/v1/clusters/c1", "If-Match", h.Get("ETag"))
 		if code != 202 || op["state"] != "WAITING_APPROVAL" {
 			t.Fatalf("gated offboard = %d %v", code, op)
 		}
@@ -124,7 +124,7 @@ func TestServerWiresApproval(t *testing.T) {
 		t.Errorf("unsigned callback = %d %v %v", code, body, h)
 	}
 	// Cancel uses the authorizer.
-	if code, op, _ := r.do(t, "admin-token", "POST", "/v1/operations/"+id+":cancel"); code != 200 || op["state"] != "CANCELLED" {
+	if code, op, _ := r.do(t, adminToken, "POST", "/v1/operations/"+id+":cancel"); code != 200 || op["state"] != "CANCELLED" {
 		t.Fatalf("cancel = %d %v", code, op)
 	}
 
@@ -133,7 +133,7 @@ func TestServerWiresApproval(t *testing.T) {
 	board.set("rejected")
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		_, op, _ := r.do(t, "admin-token", "GET", "/v1/operations/"+id)
+		_, op, _ := r.do(t, adminToken, "GET", "/v1/operations/"+id)
 		if op["state"] == "FAILED" {
 			if msg, _ := op["message"].(string); !strings.Contains(msg, "rejected by board") {
 				t.Errorf("message = %q", msg)
@@ -150,6 +150,7 @@ func TestServerWiresApproval(t *testing.T) {
 func TestServerUnknownGateInRule(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://unused.invalid/db")
 	t.Setenv("RUNTIME_MANAGER_DB_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	t.Setenv("RM_ADMIN_TOKEN", adminToken)
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
 	_ = os.WriteFile(cfg, []byte("approval:\n  rules:\n  - {kinds: [offboard], gate: no-such-gate}\n"), 0o600)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

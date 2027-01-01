@@ -12,7 +12,7 @@ import (
 
 func putNS(h *harness, name string, body map[string]any, hdr ...string) resp {
 	h.t.Helper()
-	return h.as("ops-token", "PUT", "/v1/clusters/c1/namespaces/"+name, body, hdr...)
+	return h.as("admin-token", "PUT", "/v1/clusters/c1/namespaces/"+name, body, hdr...)
 }
 
 func TestNamespacePutCreateUpdate(t *testing.T) {
@@ -46,14 +46,11 @@ func TestNamespacePutCreateUpdate(t *testing.T) {
 	if r := putNS(h, "team-a", map[string]any{}, "If-Match", etag(r)); r.Code != 200 {
 		t.Errorf("clear labels: %d %s", r.Code, r.Body)
 	}
-	if r := h.as("ops-token", "PUT", "/v1/clusters/c1/namespaces/team-new", map[string]any{}, "If-Match", `"1"`); r.Code != 412 {
+	if r := h.as("admin-token", "PUT", "/v1/clusters/c1/namespaces/team-new", map[string]any{}, "If-Match", `"1"`); r.Code != 412 {
 		t.Errorf("create with If-Match: %d %s", r.Code, r.Body)
 	}
-	if r := h.as("viewer-token", "PUT", "/v1/clusters/c1/namespaces/team-v", map[string]any{}); r.Code != 403 {
-		t.Errorf("viewer write: %d", r.Code)
-	}
-	if r := h.as("viewer-token", "GET", "/v1/clusters/c1/namespaces", nil); r.Code != 200 || len(r.json(t)["items"].([]any)) != 1 {
-		t.Errorf("viewer list: %d %s", r.Code, r.Body)
+	if r := h.as("admin-token", "GET", "/v1/clusters/c1/namespaces", nil); r.Code != 200 || len(r.json(t)["items"].([]any)) != 1 {
+		t.Errorf("list: %d %s", r.Code, r.Body)
 	}
 	if n := h.do("GET", "/v1/audit?object=namespace/c1/team-a", nil); len(n.json(t)["items"].([]any)) != 3 {
 		t.Errorf("audit rows: %s", n.Body)
@@ -74,10 +71,10 @@ func TestNamespaceDeleteKeepsRow(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
 	r := putNS(h, "team-a", map[string]any{})
-	if d := h.as("ops-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil); d.Code != 428 {
+	if d := h.as("admin-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil); d.Code != 428 {
 		t.Errorf("delete without If-Match: %d", d.Code)
 	}
-	d := h.as("ops-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil, "If-Match", etag(r))
+	d := h.as("admin-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil, "If-Match", etag(r))
 	if d.Code != 204 {
 		t.Fatalf("delete: %d %s", d.Code, d.Body)
 	}
@@ -123,7 +120,7 @@ func TestNamespacePutProtectedNames(t *testing.T) {
 	if r := putNS(h, "argocd", map[string]any{}); r.Code != 201 {
 		t.Errorf("argocd is not this cluster's ArgoCD namespace: %d %s", r.Code, r.Body)
 	}
-	if r := h.as("ops-token", "PUT", "/v1/clusters/zz/namespaces/default", map[string]any{}); r.Code != 404 || !strings.Contains(r.Body.String(), "cluster zz does not exist") {
+	if r := h.as("admin-token", "PUT", "/v1/clusters/zz/namespaces/default", map[string]any{}); r.Code != 404 || !strings.Contains(r.Body.String(), "cluster zz does not exist") {
 		t.Errorf("protected name on a missing cluster: %d %s", r.Code, r.Body)
 	}
 }
@@ -154,10 +151,10 @@ func TestNamespaceWriteNeedsReadyCluster(t *testing.T) {
 	if p := putNS(h, "team-b", map[string]any{}); p.Code != 409 {
 		t.Errorf("put on OFFBOARDING: %d %s", p.Code, p.Body)
 	}
-	if d := h.as("ops-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil, "If-Match", etag(r)); d.Code != 409 {
+	if d := h.as("admin-token", "DELETE", "/v1/clusters/c1/namespaces/team-a", nil, "If-Match", etag(r)); d.Code != 409 {
 		t.Errorf("delete on OFFBOARDING: %d %s", d.Code, d.Body)
 	}
-	if p := h.as("ops-token", "PUT", "/v1/clusters/zz/namespaces/team-b", map[string]any{}); p.Code != 404 {
+	if p := h.as("admin-token", "PUT", "/v1/clusters/zz/namespaces/team-b", map[string]any{}); p.Code != 404 {
 		t.Errorf("put on a missing cluster: %d %s", p.Code, p.Body)
 	}
 }
@@ -192,7 +189,7 @@ func TestNamespacesApplication(t *testing.T) {
 	if first["annotations"].(map[string]any)["note"] != "n" {
 		t.Errorf("entry = %v", first)
 	}
-	if d := h.as("ops-token", "DELETE", "/v1/clusters/c1/namespaces/team-b", nil, "If-Match", etag(h.do("GET", "/v1/clusters/c1/namespaces/team-b", nil))); d.Code != 204 {
+	if d := h.as("admin-token", "DELETE", "/v1/clusters/c1/namespaces/team-b", nil, "If-Match", etag(h.do("GET", "/v1/clusters/c1/namespaces/team-b", nil))); d.Code != 204 {
 		t.Fatalf("delete: %d %s", d.Code, d.Body)
 	}
 	eventually(h.t, 5*time.Second, "team-b gone from values", func() bool { n := names(); return len(n) == 1 && n[0] == "team-a" })
@@ -210,7 +207,7 @@ func TestReservedInstanceName422(t *testing.T) {
 	if r.Code != 422 || !strings.Contains(r.Body.String(), "instance name namespaces is reserved") {
 		t.Errorf("reserved: %d %s", r.Code, r.Body)
 	}
-	if r := h.as("ops-token", "POST", "/v1/clusters/c1/instances/namespaces:preview", map[string]any{"addon": "a"}); r.Code != 422 {
+	if r := h.as("admin-token", "POST", "/v1/clusters/c1/instances/namespaces:preview", map[string]any{"addon": "a"}); r.Code != 422 {
 		t.Errorf("preview reserved: %d %s", r.Code, r.Body)
 	}
 }

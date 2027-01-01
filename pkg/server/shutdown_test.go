@@ -48,7 +48,7 @@ func TestShutdownLetsARunningCallEnd(t *testing.T) {
 	go func() {
 		b, _ := json.Marshal(map[string]any{"material": map[string]any{"token": "t-2"}})
 		req, _ := http.NewRequest("PUT", r.url+"/v1/clusters/c1/argocd-auth", strings.NewReader(string(b)))
-		req.Header.Set("Authorization", "Bearer admin-token")
+		req.Header.Set("Authorization", "Bearer "+adminToken)
 		req.Header.Set("If-Match", etag)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {

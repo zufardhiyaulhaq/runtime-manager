@@ -21,7 +21,6 @@ var (
 	ErrNotWaiting   = errors.New("the operation is not waiting for approval")
 	ErrBadSignature = errors.New("the approval callback is not valid")
 	ErrNotFound     = errors.New("operation not found")
-	ErrForbidden    = errors.New("forbidden")
 	// ErrBusy: a callback found no free decision slot in time. The gate may
 	// send it again; the poller retries by itself.
 	ErrBusy = errors.New("too many approval decisions are running; try again later")
@@ -76,7 +75,6 @@ type Service struct {
 	Policy       *Policy
 	Gates        map[string]adapter.ApprovalGate
 	Appliers     map[string]Applier // by Operation kind
-	Authz        adapter.Authorizer // for Cancel (D6)
 	CallbackBase string
 	Log          *slog.Logger
 	Now          func() time.Time
@@ -412,19 +410,9 @@ func (s *Service) Callback(ctx context.Context, id string, h http.Header, body [
 	return err
 }
 
-// cancelAction is the role a cancel needs: the role of the original write.
-func cancelAction(kind string) adapter.Action {
-	switch kind {
-	case KindInstall, KindUpdate, KindUninstall, KindAdopt, KindNamespaceDelete:
-		return adapter.ActionWriteInstance
-	}
-	return adapter.ActionAdmin
-}
-
 // Cancel ends a waiting Operation CANCELLED. Order: the Operation must exist
-// (ErrNotFound), the principal needs the role of the original write
-// (ErrForbidden), and it must still be waiting (ErrNotWaiting).
-func (s *Service) Cancel(ctx context.Context, p adapter.Principal, id string) (store.Operation, error) {
+// (ErrNotFound) and still be waiting (ErrNotWaiting).
+func (s *Service) Cancel(ctx context.Context, actor, id string) (store.Operation, error) {
 	var out store.Operation
 	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
 		op, err := tx.GetOperationForUpdate(id)
@@ -434,10 +422,7 @@ func (s *Service) Cancel(ctx context.Context, p adapter.Principal, id string) (s
 		if err != nil {
 			return err
 		}
-		if s.Authz == nil || !s.Authz.Allow(p, cancelAction(op.Kind)) {
-			return ErrForbidden
-		}
-		msg := "cancelled by " + p.Subject
+		msg := "cancelled by " + actor
 		ok, err := tx.FinishWaitingOperation(op.ID, store.OpCancelled, msg)
 		if err != nil {
 			return err
@@ -448,7 +433,7 @@ func (s *Service) Cancel(ctx context.Context, p adapter.Principal, id string) (s
 		if out, err = tx.GetOperationForUpdate(op.ID); err != nil {
 			return err
 		}
-		return tx.Audit(decisionAudit(p.Subject, "cancel", out, ""))
+		return tx.Audit(decisionAudit(actor, "cancel", out, ""))
 	})
 	if err != nil {
 		return store.Operation{}, err

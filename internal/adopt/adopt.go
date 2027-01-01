@@ -43,7 +43,7 @@ type Plan struct {
 // also on a dry run. Any other dry run makes the same checks as the real call,
 // returns a Plan and writes nothing. A call that failed after the row was
 // written leaves the cluster ONBOARDING, and the same call finishes it.
-func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, req Request, dryRun bool) (cl store.Cluster, plan *Plan, created bool, err error) {
+func (s *Service) Adopt(ctx context.Context, actor, name string, req Request, dryRun bool) (cl store.Cluster, plan *Plan, created bool, err error) {
 	if !validate.DNSLabel(name) {
 		return cl, nil, false, fail(http.StatusUnprocessableEntity, "cluster name %q must be a DNS label (a-z, 0-9, -; at most 63)", name)
 	}
@@ -113,7 +113,7 @@ func (s *Service) Adopt(ctx context.Context, p adapter.Principal, name string, r
 		plan, err := newPlan(ctx, ac, rec, want, exists)
 		return cl, plan, false, err
 	}
-	cl, err = s.write(ctx, p, ac, cur, want, rec.ServerVersion)
+	cl, err = s.write(ctx, actor, ac, cur, want, rec.ServerVersion)
 	return cl, nil, err == nil, err
 }
 
@@ -210,7 +210,7 @@ func newPlan(ctx context.Context, ac *argocd.Client, rec Record, want store.Clus
 
 // write stores the ONBOARDING row, makes the project and sets READY. cur is
 // the row the checks ran on (zero when there was none).
-func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Client, cur, want store.Cluster, version string) (store.Cluster, error) {
+func (s *Service) write(ctx context.Context, actor string, ac *argocd.Client, cur, want store.Cluster, version string) (store.Cluster, error) {
 	var out store.Cluster
 	err := s.Store.InTx(ctx, func(tx *store.Tx) error {
 		// First: after this the instance cannot change its namespace, so ac
@@ -246,7 +246,7 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 		if out, err = tx.UpsertCluster(want); err != nil {
 			return err
 		}
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "adopt-start", ObjectKind: "cluster", ObjectKey: want.Name, After: out})
+		return tx.Audit(store.AuditEntry{Actor: actor, Action: "adopt-start", ObjectKind: "cluster", ObjectKey: want.Name, After: out})
 	})
 	if err != nil {
 		return out, err
@@ -294,7 +294,7 @@ func (s *Service) write(ctx context.Context, p adapter.Principal, ac *argocd.Cli
 		if out, err = tx.SetClusterState(want.Name, store.ClusterReady); err != nil {
 			return err
 		}
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "adopt", ObjectKind: "cluster", ObjectKey: want.Name, After: out})
+		return tx.Audit(store.AuditEntry{Actor: actor, Action: "adopt", ObjectKind: "cluster", ObjectKey: want.Name, After: out})
 	})
 	return out, err
 }

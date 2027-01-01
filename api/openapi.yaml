@@ -722,10 +722,9 @@ paths:
       operationId: cancelOperation
       tags: [operations]
       description: >-
-        Ends a WAITING_APPROVAL Operation CANCELLED, so the change it holds is never applied. The caller needs
-        the role of the original write: operator for install, update, uninstall, adopt and namespace-delete,
-        admin for offboard and update-endpoint (else 403). An Operation that is not waiting is 409; to undo a
-        running change, PUT the older version. Answers the cancelled Operation.
+        Ends a WAITING_APPROVAL Operation CANCELLED, so the change it holds is never applied. An
+        Operation that is not waiting is 409; to undo a running change, PUT the older version. Answers the
+        cancelled Operation.
       responses:
         "200": {$ref: '#/components/responses/Operation'}
         default: {$ref: '#/components/responses/Problem'}
@@ -993,10 +992,8 @@ paths:
       operationId: getMe
       tags: [me]
       description: >-
-        Who the caller is. It needs a login but no role, so a user with no role gets 200 here and 403 on every
-        other route. roles lists viewer, operator and admin, in that order, for each role the Authorizer allows
-        (read, write-instance, admin); it is [] when there is none. csrf_token is the value to send in the
-        X-CSRF-Token header with a session cookie, and null for a bearer token.
+        Whether the caller is logged in: 401 when it is not. csrf_token is the value to send in the X-CSRF-Token
+        header with a session cookie, and null for a bearer token.
       responses:
         "200":
           description: The caller
@@ -1004,74 +1001,16 @@ paths:
             Cache-Control: {description: Always no-store, schema: {type: string}}
           content: {application/json: {schema: {$ref: '#/components/schemas/Me'}}}
         default: {$ref: '#/components/responses/Problem'}
-  /auth/login:
-    get:
-      operationId: authLogin
-      tags: [auth]
-      security: []
-      description: >-
-        Starts a browser login with the configured identity provider (authorization code with PKCE S256). It sets
-        a login cookie for this login, rm_login_<8 hex characters of the SHA-256 of the state> (with the __Host-
-        prefix when external_url is https), for 10 minutes and redirects to the provider. Each login has its own
-        cookie, so several tabs can log in at once. About 10 000 logins are kept pending; a new one ends the
-        oldest. 404 when auth.oidc is not configured; 503 while the provider is not ready.
-      parameters:
-        - name: return_to
-          in: query
-          description: >-
-            Where the browser goes after the login. Only a path that starts with one / and has no \ and no
-            control character is used; anything else becomes /.
-          schema: {type: string}
-      responses:
-        "302":
-          description: To the identity provider
-          headers:
-            Location: {required: true, description: The provider's authorization URL, schema: {type: string}}
-            Set-Cookie: {description: The login cookie (HttpOnly, SameSite=Lax), schema: {type: string}}
-            Cache-Control: {description: Always no-store, schema: {type: string}}
-        "404": {$ref: '#/components/responses/Problem'}
-        "503": {$ref: '#/components/responses/Problem'}
-        default: {$ref: '#/components/responses/Problem'}
-  /auth/callback:
-    get:
-      operationId: authCallback
-      tags: [auth]
-      security: []
-      description: >-
-        The provider sends the browser here. The state must equal the login cookie; the login state is then used
-        once. On success it creates a session, sets the session cookie rm_session (__Host-rm_session when
-        external_url is https) for session_max_age, clears the login cookie and redirects to return_to. 400 for a
-        missing or wrong state or code, a used or expired login, a refused code exchange, a wrong nonce, or an error
-        from the provider (the detail names only its error code, never its description). 401 when the ID token
-        or its claims are not accepted. 503 while the provider is not ready.
-      parameters:
-        - {name: code, in: query, schema: {type: string}}
-        - {name: state, in: query, schema: {type: string}}
-        - {name: error, in: query, description: The provider's error code, schema: {type: string}}
-      responses:
-        "302":
-          description: To return_to
-          headers:
-            Location: {required: true, description: The return_to of the login, schema: {type: string}}
-            Set-Cookie: {description: The session cookie, and the cleared login cookie, schema: {type: string}}
-            Cache-Control: {description: Always no-store, schema: {type: string}}
-        "400": {$ref: '#/components/responses/Problem'}
-        "401": {$ref: '#/components/responses/Problem'}
-        "404": {$ref: '#/components/responses/Problem'}
-        "503": {$ref: '#/components/responses/Problem'}
-        default: {$ref: '#/components/responses/Problem'}
   /auth/token-login:
     post:
       operationId: authTokenLogin
       tags: [auth]
       security: []
       description: >-
-        Starts a browser session with a static token of the config, so a person can use the UI with no identity
-        provider. It sets the session cookie rm_session (__Host-rm_session when external_url is https), for
-        session_max_age of auth.oidc, or 12 hours without it. The session has the subject and the groups that the
-        token has in the config now, and it ends when the token is changed or removed there. 400 for a body that is
-        not JSON, 401 for a wrong token, 403 when the Origin header is not external_url (or, without external_url,
-        not the host of the request), 404 when auth.static_tokens is empty, 415 for another Content-Type.
+        Starts a browser session with the admin token. It sets the session cookie rm_session (__Host-rm_session
+        when external_url is https). The session ends after 12 hours, after 2 hours with no request, and when the
+        admin token changes. 400 for a body that is not JSON, 401 for a wrong token, 403 when the Origin header is
+        not external_url (or, without external_url, not the host of the request), 415 for another Content-Type.
       requestBody:
         required: true
         content:
@@ -1088,28 +1027,26 @@ paths:
             Cache-Control: {description: Always no-store, schema: {type: string}}
         "401": {$ref: '#/components/responses/Problem'}
         "403": {$ref: '#/components/responses/Problem'}
-        "404": {$ref: '#/components/responses/Problem'}
         default: {$ref: '#/components/responses/Problem'}
   /auth/logout:
     post:
       operationId: authLogout
       tags: [auth]
       description: >-
-        Ends the session of the session cookie, if the request has one, and clears the cookie. It ends nothing at
-        the identity provider. With the session cookie it needs the X-CSRF-Token header (see cookieAuth).
+        Ends the session of the session cookie, if the request has one, and clears the cookie. With the session
+        cookie it needs the X-CSRF-Token header (see cookieAuth).
       responses:
         "204":
           description: Logged out
           headers:
             Set-Cookie: {description: The cleared session cookie, schema: {type: string}}
-        "404": {$ref: '#/components/responses/Problem'}
         default: {$ref: '#/components/responses/Problem'}
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
-      description: A static token from the config, or a JWT from the configured identity provider.
+      description: The admin token (env var RM_ADMIN_TOKEN of the server).
     cookieAuth:
       type: apiKey
       in: cookie
@@ -1243,12 +1180,9 @@ components:
   schemas:
     Me:
       type: object
-      required: [subject, groups, roles, csrf_token]
+      required: [csrf_token]
       additionalProperties: false
       properties:
-        subject: {type: string, description: 'For example "token:ci" or "user:alice@example.com"'}
-        groups: {type: array, items: {type: string}}
-        roles: {type: array, items: {type: string, enum: [viewer, operator, admin]}}
         csrf_token: {type: [string, "null"]}
     Summary:
       type: object
@@ -1311,7 +1245,6 @@ components:
             type: {type: string, default: argocd-helm}
             target_namespace: {type: string}
             depends_on: {type: [array, "null"], items: {type: string}}
-            allow_freeform_values: {type: boolean}
             install_selector: {type: string}
             uninstall_policy: {type: string, enum: [cascade, orphan]}
             source: {type: string, readOnly: true}

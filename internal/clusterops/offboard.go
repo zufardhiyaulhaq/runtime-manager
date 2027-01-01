@@ -78,7 +78,7 @@ func Removal(cl store.Cluster) string {
 //
 // When an approval rule matches a READY cluster, nothing changes: the
 // Operation is WAITING_APPROVAL and ApplyOffboard starts it once approved.
-func (s *Service) Offboard(ctx context.Context, p adapter.Principal, cluster string, ifMatch int64, mode string) (store.Operation, error) {
+func (s *Service) Offboard(ctx context.Context, actor, cluster string, ifMatch int64, mode string) (store.Operation, error) {
 	var op store.Operation
 	if mode == "" {
 		mode = ModeOrphan
@@ -110,7 +110,7 @@ func (s *Service) Offboard(ctx context.Context, p adapter.Principal, cluster str
 		if adopted {
 			summary += "; its ArgoCD cluster record and login stay"
 		}
-		op, err := s.requestGated(dctx, p, approval.KindOffboard, gate, cl, params, params.Request)
+		op, err := s.requestGated(dctx, actor, approval.KindOffboard, gate, cl, params, params.Request)
 		if err != nil {
 			return op, err
 		}
@@ -143,7 +143,7 @@ func (s *Service) Offboard(ctx context.Context, p adapter.Principal, cluster str
 				return nil
 			}
 		}
-		op, err = startOffboard(tx, p.Subject, cur, store.Operation{Kind: approval.KindOffboard, Cluster: cluster, Actor: p.Subject, Params: params})
+		op, err = startOffboard(tx, actor, cur, store.Operation{Kind: approval.KindOffboard, Cluster: cluster, Actor: actor, Params: params})
 		if err == nil && cur.MadeNoRecord() {
 			op, err = s.removeOnboarding(tx, cur, op)
 		}

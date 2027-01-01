@@ -40,15 +40,12 @@ func TestCancelEndpoint(t *testing.T) {
 	if r := h.as("", "POST", path, nil); r.Code != 401 {
 		t.Fatalf("cancel with no login: %d %s", r.Code, r.Body)
 	}
-	if r := h.as("viewer-token", "POST", path, nil); r.Code != 403 {
-		t.Fatalf("viewer cancel: %d %s", r.Code, r.Body)
-	}
 	if got := h.op(op.ID); got.State != store.OpWaitingApproval {
-		t.Fatalf("state after viewer cancel = %s", got.State)
+		t.Fatalf("state after a cancel with no login = %s", got.State)
 	}
-	r := h.as("ops-token", "POST", path, nil)
+	r := h.as("admin-token", "POST", path, nil)
 	if r.Code != 200 {
-		t.Fatalf("operator cancel: %d %s", r.Code, r.Body)
+		t.Fatalf("cancel: %d %s", r.Code, r.Body)
 	}
 	if b := r.json(t); b["id"] != op.ID || b["state"] != store.OpCancelled {
 		t.Errorf("cancel body = %v", b)
@@ -56,10 +53,10 @@ func TestCancelEndpoint(t *testing.T) {
 	if got := h.op(op.ID); got.State != store.OpCancelled {
 		t.Errorf("state = %s, want CANCELLED", got.State)
 	}
-	if r := h.as("ops-token", "POST", path, nil); r.Code != 409 {
+	if r := h.as("admin-token", "POST", path, nil); r.Code != 409 {
 		t.Errorf("second cancel: %d %s", r.Code, r.Body)
 	}
-	if r := h.as("ops-token", "POST", "/v1/operations/"+unknownOpID+":cancel", nil); r.Code != 404 {
+	if r := h.as("admin-token", "POST", "/v1/operations/"+unknownOpID+":cancel", nil); r.Code != 404 {
 		t.Errorf("cancel unknown: %d %s", r.Code, r.Body)
 	}
 }
@@ -213,7 +210,7 @@ func TestMalformedOperationID404(t *testing.T) {
 		if r := h.callback(id, decisionBody("ref-1", "approved"), true, time.Now()); r.Code != 404 {
 			t.Errorf("callback %q: %d %s", id, r.Code, r.Body)
 		}
-		if r := h.as("ops-token", "POST", "/v1/operations/"+id+":cancel", nil); r.Code != 404 {
+		if r := h.as("admin-token", "POST", "/v1/operations/"+id+":cancel", nil); r.Code != 404 {
 			t.Errorf("cancel %q: %d %s", id, r.Code, r.Body)
 		}
 		if r := h.do("GET", "/v1/operations/"+id, nil); r.Code != 404 {

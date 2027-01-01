@@ -98,7 +98,7 @@ var metaRe = regexp.MustCompile(`<meta name="rm-config" content="([^"]*)">`)
 
 func TestConfigMetaEscapes(t *testing.T) {
 	evil := `"><script>x</script>`
-	h := newHandler(Config{Login: true, Version: evil}, testFS())
+	h := newHandler(Config{Version: evil}, testFS())
 	_, body := get(t, h, "GET", "/")
 	if strings.Contains(body, "<script>") || strings.Contains(body, "__RM_CONFIG__") {
 		t.Fatalf("meta not escaped: %s", body)
@@ -108,17 +108,14 @@ func TestConfigMetaEscapes(t *testing.T) {
 		t.Fatalf("no meta tag in %s", body)
 	}
 	var cfg struct {
-		Login   bool   `json:"login"`
 		Version string `json:"version"`
 	}
-	if err := json.Unmarshal([]byte(html.UnescapeString(m[1])), &cfg); err != nil || !cfg.Login || cfg.Version != evil {
+	if err := json.Unmarshal([]byte(html.UnescapeString(m[1])), &cfg); err != nil || cfg.Version != evil {
 		t.Errorf("config = %q (%v)", html.UnescapeString(m[1]), err)
 	}
 
 	for want, cfg := range map[string]Config{
-		`{"login":true,"token_login":false,"version":"v1.2.3"}`:  {Login: true, Version: "v1.2.3"},
-		`{"login":false,"token_login":true,"version":"v1.2.3"}`:  {TokenLogin: true, Version: "v1.2.3"},
-		`{"login":false,"token_login":false,"version":"v1.2.3"}`: {Version: "v1.2.3"},
+		`{"version":"v1.2.3"}`: {Version: "v1.2.3"},
 	} {
 		_, body := get(t, newHandler(cfg, testFS()), "GET", "/x")
 		m := metaRe.FindStringSubmatch(body)

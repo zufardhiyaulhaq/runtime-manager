@@ -30,7 +30,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/providedtoken"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authz/roles"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/credential/db"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/driver/argocdhelm"
 	api "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
@@ -38,7 +37,7 @@ import (
 
 var bg = context.Background()
 
-var admin = adapter.Principal{Subject: "test", Groups: []string{"admins"}}
+const admin = "test"
 
 type env struct {
 	creds adapter.CredentialStore
@@ -71,7 +70,7 @@ func newEnvIn(t *testing.T, st *store.Store, cfg config.Reconcile) *env {
 	storetest.Exec(t, st, `INSERT INTO argocd_instances (name, url, token_ref) VALUES ('a1', $1, $2)`, argo.URL(), registry.TokenRef("a1"))
 	storetest.Exec(t, st, `INSERT INTO clusters (name, argocd_instance, auth_strategy, state, labels) VALUES ('c1', 'a1', 'serviceaccount-token', 'READY', '{"env":"prod"}')`)
 	drivers := map[string]adapter.Driver{"argocd-helm": argocdhelm.New()}
-	svc := &instances.Service{Store: st, Drivers: drivers, Authorizer: roles.New([]string{"admins"}, nil, nil), NamespaceChart: testChart}
+	svc := &instances.Service{Store: st, Drivers: drivers, NamespaceChart: testChart}
 	if cfg.Interval == 0 {
 		cfg.Interval = 100 * time.Millisecond
 	}

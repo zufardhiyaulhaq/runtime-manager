@@ -148,7 +148,7 @@ func TestAdoptCluster(t *testing.T) {
 	if ev := h.events("c1"); !reflect.DeepEqual(ev, []string{"cluster.adopted"}) {
 		t.Errorf("events = %v", ev)
 	}
-	if n := h.count(`SELECT count(*) FROM audit_log WHERE action = 'adopt' AND object_kind = 'cluster' AND object_key = 'c1' AND actor = 'token:admin'`); n != 1 {
+	if n := h.count(`SELECT count(*) FROM audit_log WHERE action = 'adopt' AND object_kind = 'cluster' AND object_key = 'c1' AND actor = 'admin'`); n != 1 {
 		t.Errorf("adopt audit rows = %d, want 1", n)
 	}
 	var auth, access string
@@ -364,20 +364,6 @@ func TestAdoptClusterInactiveInstance409(t *testing.T) {
 	h.do("PATCH", "/v1/argocd-instances/a1", map[string]any{"status": "draining"}, "If-Match", etag(h.do("GET", "/v1/argocd-instances/a1", nil)))
 	for _, q := range []string{"", "?dry_run=true"} {
 		wantError(t, h.do("POST", "/v1/clusters/c1:adopt"+q, map[string]any{"argocd_instance": "a1"}), 409, "draining")
-	}
-	h.nothingStored("c1")
-}
-
-func TestAdoptClusterNeedsAdmin(t *testing.T) {
-	h := newHarness(t)
-	h.seedArgoCD("a1")
-	h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod"}))
-	for token, code := range map[string]int{"": 401, "viewer-token": 403, "ops-token": 403} {
-		for _, q := range []string{"", "?dry_run=true"} {
-			if r := h.as(token, "POST", "/v1/clusters/c1:adopt"+q, map[string]any{"argocd_instance": "a1"}); r.Code != code {
-				t.Errorf("%q%s: %d, want %d", token, q, r.Code, code)
-			}
-		}
 	}
 	h.nothingStored("c1")
 }

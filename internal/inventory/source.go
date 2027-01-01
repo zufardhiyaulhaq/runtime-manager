@@ -20,7 +20,7 @@ func (s Spec) Build() (*invhttp.Inventory, error) {
 
 // Check applies the rules for an inventory that comes from the API, and removes a
 // "/" at the end of the URL. It does not check the name. It is stricter than the
-// config, because every viewer can read the URL. The error is for the user, and
+// config, because the UI shows the URL. The error is for the user, and
 // never holds the token or the URL.
 func (s *Spec) Check() error {
 	if s.URL == "" {
@@ -55,7 +55,7 @@ func noPrefix(err error) string {
 	return err.Error()
 }
 
-// shownURL is a URL of the config without a login or a query. Every viewer can read
+// shownURL is a URL of the config without a login or a query. The UI shows
 // it.
 func shownURL(raw string) string {
 	u, err := url.Parse(raw)

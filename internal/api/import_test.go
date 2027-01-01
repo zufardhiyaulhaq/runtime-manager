@@ -110,7 +110,7 @@ func TestImportOverImportedNeedsIfMatch(t *testing.T) {
 func uninstalled(h *harness, name string) {
 	h.t.Helper()
 	r := put(h, name, map[string]any{"addon": "a"})
-	if d := h.as("ops-token", "DELETE", "/v1/clusters/c1/instances/"+name, nil, "If-Match", etag(r)); d.Code != 202 {
+	if d := h.as("admin-token", "DELETE", "/v1/clusters/c1/instances/"+name, nil, "If-Match", etag(r)); d.Code != 202 {
 		h.t.Fatalf("delete: %d %s", d.Code, d.Body)
 	}
 	ctx := context.Background()
@@ -161,7 +161,7 @@ func TestImportOverLiveManaged409(t *testing.T) {
 		t.Fatalf("enabled: %d %s", r2.Code, r2.Body)
 	}
 	// Disabled, but the uninstall has not finished yet.
-	d := h.as("ops-token", "DELETE", "/v1/clusters/c1/instances/live", nil, "If-Match", etag(r))
+	d := h.as("admin-token", "DELETE", "/v1/clusters/c1/instances/live", nil, "If-Match", etag(r))
 	if d.Code != 202 {
 		t.Fatalf("delete: %d %s", d.Code, d.Body)
 	}
@@ -228,17 +228,6 @@ func TestImportClusterRules(t *testing.T) {
 	}
 }
 
-func TestImportNeedsAdmin(t *testing.T) {
-	h := newHarness(t)
-	h.ready()
-	if r := importInst(h, "ops-token", "legacy", importBody()); r.Code != 403 {
-		t.Fatalf("operator: %d %s", r.Code, r.Body)
-	}
-	if r := h.do("GET", "/v1/clusters/c1/instances/legacy", nil); r.Code != 404 {
-		t.Errorf("row written: %d", r.Code)
-	}
-}
-
 func TestPutOnImported409(t *testing.T) {
 	h := newHarness(t)
 	h.ready()
@@ -246,7 +235,7 @@ func TestPutOnImported409(t *testing.T) {
 	if r2 := put(h, "legacy", map[string]any{"addon": "a"}, "If-Match", etag(r)); r2.Code != 409 || !strings.Contains(r2.Body.String(), "IMPORTED; adopt first") {
 		t.Fatalf("put: %d %s", r2.Code, r2.Body)
 	}
-	if d := h.as("ops-token", "DELETE", "/v1/clusters/c1/instances/legacy", nil, "If-Match", etag(r)); d.Code != 409 || !strings.Contains(d.Body.String(), "IMPORTED; adopt first") {
+	if d := h.as("admin-token", "DELETE", "/v1/clusters/c1/instances/legacy", nil, "If-Match", etag(r)); d.Code != 409 || !strings.Contains(d.Body.String(), "IMPORTED; adopt first") {
 		t.Fatalf("delete: %d %s", d.Code, d.Body)
 	}
 }
@@ -265,7 +254,7 @@ func TestPutKeepsReleaseName(t *testing.T) {
 	if r.Code != 200 || r.json(t)["instance"].(map[string]any)["release_name"] != "legacy" {
 		t.Fatalf("put: %d %s", r.Code, r.Body)
 	}
-	pv := h.as("ops-token", "POST", "/v1/clusters/c1/instances/a:preview", map[string]any{"addon": "a"})
+	pv := h.as("admin-token", "POST", "/v1/clusters/c1/instances/a:preview", map[string]any{"addon": "a"})
 	helm := pv.json(t)["application"].(map[string]any)["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)
 	if helm["releaseName"] != "legacy" {
 		t.Errorf("preview releaseName = %v", helm["releaseName"])

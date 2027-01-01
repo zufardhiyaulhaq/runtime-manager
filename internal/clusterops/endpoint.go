@@ -106,7 +106,7 @@ func checkServer(tx *store.Tx, cl store.Cluster, server string) error {
 // cluster row does not change, and the Operation is WAITING_APPROVAL. The
 // change runs later from its params, so it must log in from refs only: the
 // request may carry no material and no kubeconfig.
-func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster string, ifMatch int64, req EndpointRequest) (store.Cluster, store.Operation, error) {
+func (s *Service) MoveEndpoint(ctx context.Context, actor, cluster string, ifMatch int64, req EndpointRequest) (store.Cluster, store.Operation, error) {
 	var op store.Operation
 	cl, unlock, err := s.target(ctx, cluster, ifMatch)
 	if err != nil {
@@ -148,7 +148,7 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 			return cl, op, fail(http.StatusUnprocessableEntity, "a gated endpoint change needs a login built from refs")
 		}
 		change := endpointChange{From: cl.Endpoint, To: next}
-		op, err := s.requestGated(ctx, p, approval.KindUpdateEndpoint, gate, cl, endpointRequest{Request: change, RV: cl.RV}, change)
+		op, err := s.requestGated(ctx, actor, approval.KindUpdateEndpoint, gate, cl, endpointRequest{Request: change, RV: cl.RV}, change)
 		if err != nil {
 			return cl, op, err
 		}
@@ -168,15 +168,15 @@ func (s *Service) MoveEndpoint(ctx context.Context, p adapter.Principal, cluster
 		if err != nil {
 			return err
 		}
-		if op, err = tx.CreateOperation(store.Operation{Kind: approval.KindUpdateEndpoint, Cluster: cl.Name, Actor: p.Subject, Params: params}); err != nil {
+		if op, err = tx.CreateOperation(store.Operation{Kind: approval.KindUpdateEndpoint, Cluster: cl.Name, Actor: actor, Params: params}); err != nil {
 			return err
 		}
-		return tx.Audit(store.AuditEntry{Actor: p.Subject, Action: "update-endpoint", ObjectKind: "cluster", ObjectKey: cl.Name, After: json.RawMessage(params)})
+		return tx.Audit(store.AuditEntry{Actor: actor, Action: "update-endpoint", ObjectKind: "cluster", ObjectKey: cl.Name, After: json.RawMessage(params)})
 	})
 	if err != nil {
 		return cl, op, err
 	}
-	out, op, err := s.runEndpoint(ctx, p.Subject, ac, cl, next, in, op)
+	out, op, err := s.runEndpoint(ctx, actor, ac, cl, next, in, op)
 	var np *notPushed
 	if errors.As(err, &np) {
 		// The caller can send it again, so this Operation ends.

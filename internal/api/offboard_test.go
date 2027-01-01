@@ -553,9 +553,6 @@ func TestOffboardBadMode400(t *testing.T) {
 	if r := h.do("DELETE", "/v1/clusters/c1", nil); r.Code != http.StatusPreconditionRequired {
 		t.Errorf("no If-Match: %d %s", r.Code, r.Body)
 	}
-	if r := h.as("ops-token", "DELETE", "/v1/clusters/c1", nil, "If-Match", etag(cur)); r.Code != http.StatusForbidden {
-		t.Errorf("operator: %d %s", r.Code, r.Body)
-	}
 	if c := h.cluster("c1"); c.State != store.ClusterReady {
 		t.Errorf("state = %s", c.State)
 	}

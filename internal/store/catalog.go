@@ -14,18 +14,17 @@ import (
 
 // Addon is a catalog component.
 type Addon struct {
-	Name                string    `db:"name" json:"name"`
-	Category            string    `db:"category" json:"category"`
-	Type                string    `db:"type" json:"type"`
-	TargetNamespace     string    `db:"target_namespace" json:"target_namespace"`
-	DependsOn           []string  `db:"depends_on" json:"depends_on"`
-	AllowFreeformValues bool      `db:"allow_freeform_values" json:"allow_freeform_values"`
-	InstallSelector     string    `db:"install_selector" json:"install_selector"`
-	UninstallPolicy     string    `db:"uninstall_policy" json:"uninstall_policy"`
-	Source              string    `db:"source" json:"source"`
-	RV                  int64     `db:"rv" json:"-"`
-	CreatedAt           time.Time `db:"created_at" json:"created_at"`
-	UpdatedAt           time.Time `db:"updated_at" json:"updated_at"`
+	Name            string    `db:"name" json:"name"`
+	Category        string    `db:"category" json:"category"`
+	Type            string    `db:"type" json:"type"`
+	TargetNamespace string    `db:"target_namespace" json:"target_namespace"`
+	DependsOn       []string  `db:"depends_on" json:"depends_on"`
+	InstallSelector string    `db:"install_selector" json:"install_selector"`
+	UninstallPolicy string    `db:"uninstall_policy" json:"uninstall_policy"`
+	Source          string    `db:"source" json:"source"`
+	RV              int64     `db:"rv" json:"-"`
+	CreatedAt       time.Time `db:"created_at" json:"created_at"`
+	UpdatedAt       time.Time `db:"updated_at" json:"updated_at"`
 }
 
 // Artifact is where a version's chart lives.
@@ -80,7 +79,7 @@ type Overlay struct {
 }
 
 const (
-	addonCols   = `name, category, type, target_namespace, depends_on, allow_freeform_values, install_selector, uninstall_policy, source, rv, created_at, updated_at`
+	addonCols   = `name, category, type, target_namespace, depends_on, install_selector, uninstall_policy, source, rv, created_at, updated_at`
 	versionCols = `addon, version, artifact, default_values, values_schema, k8s_min, k8s_max, argocd, requires_secrets, status, rv, created_at, updated_at`
 	overlayCols = `addon, name, selector, priority, "values", source, rv, created_at, updated_at`
 )
@@ -192,19 +191,19 @@ func (t *Tx) LockAddon(name string, exclusive bool) (Addon, error) {
 // CreateAddon inserts an addon.
 func (t *Tx) CreateAddon(a Addon) (Addon, error) {
 	a.defaults()
-	rows, err := t.tx.Query(t.ctx, `INSERT INTO addons (name, category, type, target_namespace, depends_on, allow_freeform_values, install_selector, uninstall_policy, source)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+addonCols,
-		a.Name, a.Category, a.Type, a.TargetNamespace, a.DependsOn, a.AllowFreeformValues, a.InstallSelector, a.UninstallPolicy, a.Source)
+	rows, err := t.tx.Query(t.ctx, `INSERT INTO addons (name, category, type, target_namespace, depends_on, install_selector, uninstall_policy, source)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING `+addonCols,
+		a.Name, a.Category, a.Type, a.TargetNamespace, a.DependsOn, a.InstallSelector, a.UninstallPolicy, a.Source)
 	return one[Addon](rows, err)
 }
 
 // UpdateAddon replaces an addon's fields when its rv equals ifMatch.
 func (t *Tx) UpdateAddon(a Addon, ifMatch int64) (Addon, error) {
 	a.defaults()
-	rows, err := t.tx.Query(t.ctx, `UPDATE addons SET category = $2, type = $3, target_namespace = $4, depends_on = $5, allow_freeform_values = $6,
-		install_selector = $7, uninstall_policy = $8, source = $9, rv = rv + 1, updated_at = now()
-		WHERE name = $1 AND rv = $10 RETURNING `+addonCols,
-		a.Name, a.Category, a.Type, a.TargetNamespace, a.DependsOn, a.AllowFreeformValues, a.InstallSelector, a.UninstallPolicy, a.Source, ifMatch)
+	rows, err := t.tx.Query(t.ctx, `UPDATE addons SET category = $2, type = $3, target_namespace = $4, depends_on = $5,
+		install_selector = $6, uninstall_policy = $7, source = $8, rv = rv + 1, updated_at = now()
+		WHERE name = $1 AND rv = $9 RETURNING `+addonCols,
+		a.Name, a.Category, a.Type, a.TargetNamespace, a.DependsOn, a.InstallSelector, a.UninstallPolicy, a.Source, ifMatch)
 	out, err := one[Addon](rows, err)
 	return out, t.updated(err, `SELECT EXISTS (SELECT 1 FROM addons WHERE name = $1)`, a.Name)
 }
@@ -473,7 +472,7 @@ func sameJSON(a, b any) bool {
 }
 
 func addonBody(a Addon) any {
-	return []any{a.Category, a.Type, a.TargetNamespace, a.DependsOn, a.AllowFreeformValues, a.InstallSelector, a.UninstallPolicy, a.Source}
+	return []any{a.Category, a.Type, a.TargetNamespace, a.DependsOn, a.InstallSelector, a.UninstallPolicy, a.Source}
 }
 
 func versionBody(v AddonVersion) any {

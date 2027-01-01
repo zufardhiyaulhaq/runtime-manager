@@ -289,8 +289,8 @@ func TestOnboardMovesClusterToInventory(t *testing.T) {
 	if err != nil || len(rows) == 0 {
 		t.Fatalf("audit rows = %d, %v", len(rows), err)
 	}
-	if rows[0].Action != "set-inventory" || rows[0].Actor != "token:admin" {
-		t.Fatalf("newest audit row = %s by %s, want set-inventory by token:admin", rows[0].Action, rows[0].Actor)
+	if rows[0].Action != "set-inventory" || rows[0].Actor != "admin" {
+		t.Fatalf("newest audit row = %s by %s, want set-inventory by admin", rows[0].Action, rows[0].Actor)
 	}
 	// And back: builtin with the same fields as now.
 	b := onboardBody("c1", "a1")
@@ -302,7 +302,7 @@ func TestOnboardMovesClusterToInventory(t *testing.T) {
 
 func TestListInventories(t *testing.T) {
 	h := newHarness(t)
-	r := h.as("viewer-token", "GET", "/v1/inventories", nil)
+	r := h.as("admin-token", "GET", "/v1/inventories", nil)
 	if r.Code != 200 {
 		t.Fatalf("list: %d %s", r.Code, r.Body)
 	}

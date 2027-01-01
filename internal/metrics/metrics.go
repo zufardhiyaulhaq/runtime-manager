@@ -27,9 +27,6 @@ type M struct {
 	// SessionsActive is the number of live login sessions. Only the leader
 	// sets it, every minute.
 	SessionsActive prometheus.Gauge
-	// OIDCReady is 1 once discovery of the identity provider works on this
-	// replica, else 0.
-	OIDCReady prometheus.Gauge
 }
 
 // New registers the collectors on reg.
@@ -66,15 +63,12 @@ func New(reg prometheus.Registerer) *M {
 		SessionsActive: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "runtime_manager_sessions_active", Help: "Live login sessions. Only the leader reports a value.",
 		}),
-		OIDCReady: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "runtime_manager_oidc_ready", Help: "1 once discovery of the identity provider works on this replica.",
-		}),
 	}
 	// Both results show from the start, at 0.
 	m.LoginsTotal.WithLabelValues("ok")
 	m.LoginsTotal.WithLabelValues("failed")
 	reg.MustRegister(m.ReconcileDuration, m.Operations, m.ArgoCDErrors, m.DeleteBreakerTripped, m.ApplicationDeletes, m.OrphanApplications,
-		m.EventDeliveriesPending, m.EventDeliveriesDead, m.LoginsTotal, m.SessionsActive, m.OIDCReady)
+		m.EventDeliveriesPending, m.EventDeliveriesDead, m.LoginsTotal, m.SessionsActive)
 	return m
 }
 

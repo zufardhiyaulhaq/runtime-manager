@@ -188,43 +188,9 @@ type DriverInput struct {
 // Driver turns an instance into an ArgoCD Application. Selected by addons.type.
 type Driver interface {
 	Type() string
-	// Application builds the Application. Its error is shown to viewers and can be
+	// Application builds the Application. Its error is shown in the UI and can be
 	// stored, so it must hold nothing of in.Values.
 	Application(in DriverInput) (argocd.Application, error)
-}
-
-// Principal is an authenticated caller.
-type Principal struct {
-	Subject string
-	Groups  []string
-	// CSRFToken is set by an Authenticator whose credential a browser sends
-	// by itself (a cookie). Then a POST, PUT, PATCH or DELETE must carry it
-	// in the X-CSRF-Token header. Empty means no check (a bearer token).
-	CSRFToken string
-}
-
-// Authenticator recognises a caller. ok=false means "not mine": the next
-// Authenticator in the chain is tried. An error ends the chain with a 401,
-// and the server logs the error at warn level, so an error must never hold
-// the request's credential (a token, a cookie value or a part of one).
-type Authenticator interface {
-	Name() string
-	Authenticate(r *http.Request) (p Principal, ok bool, err error)
-}
-
-// Action is what a caller wants to do.
-type Action string
-
-const (
-	ActionRead          Action = "read"
-	ActionWriteInstance Action = "write-instance"
-	ActionAdmin         Action = "admin"
-	ActionFreeform      Action = "freeform"
-)
-
-// Authorizer decides whether a principal may do an action.
-type Authorizer interface {
-	Allow(p Principal, a Action) bool
 }
 
 // ApprovalRequest is what a gate gets when a change needs approval. ApprovalRef

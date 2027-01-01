@@ -98,23 +98,6 @@ func inventoryRefs(t *testing.T, h *harness) []string {
 	return out
 }
 
-func TestInventoryRoles(t *testing.T) {
-	h := newHarness(t)
-	for _, token := range []string{"viewer-token", "ops-token", ""} {
-		want := 403
-		if token == "" {
-			want = 401
-		}
-		for _, c := range [][2]string{{"POST", inventories}, {"GET", inventories + "/cmdb"}, {"PATCH", inventories + "/cmdb"}, {"DELETE", inventories + "/cmdb"},
-			{"POST", inventories + ":test"}, {"GET", inventories + "/inv1/clusters"}} {
-			if r := h.as(token, c[0], c[1], newInventory(nil), "If-Match", `"1"`); r.Code != want {
-				t.Errorf("%q %s %s = %d, want %d", token, c[0], c[1], r.Code, want)
-			}
-		}
-	}
-	h.wantCode(t, h.as("viewer-token", "GET", inventories, nil), 200, `"managed_in":"config"`)
-}
-
 func TestInventoryCreate(t *testing.T) {
 	h := newHarness(t)
 	storetest.Exec(t, h.store, `INSERT INTO sync_status (kind, name, error) VALUES ('inventory', 'cmdb', 'an old error'), ('catalog', 'cmdb', 'of a catalog source')`)
