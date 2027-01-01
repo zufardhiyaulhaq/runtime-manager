@@ -42,7 +42,7 @@ After a migration, `helm rollback` alone is not enough, unless the entry of the 
 
 5. Check that the pods run the older image and are Ready.
 
-## Unreleased
+## 0.8.0
 
 **One admin login, no roles (breaking).** The roles, the groups, the static tokens and SSO are gone. One admin token can do everything, and without it nothing is readable. See [Login](setup/login.md).
 
