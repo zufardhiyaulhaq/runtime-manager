@@ -15,6 +15,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { can } from '@/lib/roles'
 import { DeleteSourceDialog, SourceDialog } from './catalog-source-dialog'
 import { DeleteInventoryDialog, InventoryDialog } from './inventory-dialog'
+import { plural } from './source-parts'
 
 type Inventory = components['schemas']['InventoryStatus']
 type Source = components['schemas']['CatalogSourceStatus']
@@ -258,7 +259,7 @@ export default function Sources() {
           )
         }
         extra={[
-          { id: 'clusters', header: 'Clusters', cell: (i) => i.clusters },
+          { id: 'use', header: 'Used by', cell: (i) => plural(i.clusters, 'cluster') },
           ...(isAdmin
             ? [
                 {

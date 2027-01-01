@@ -272,6 +272,13 @@ describe('Delete inventory', () => {
     ])
   })
 
+  it('speaks of one cluster', () => {
+    del({ clusters: 1 })
+    expect(
+      screen.getByText(/1 cluster uses it. It stays as it is and keeps its/),
+    ).toBeInTheDocument()
+  })
+
   it('is short when no cluster uses it', () => {
     del({ clusters: 0 })
     expect(screen.getByText(/No cluster uses it./)).toBeInTheDocument()

@@ -258,10 +258,14 @@ export function DeleteInventoryDialog({
       onClose()
     },
   })
+  const stay =
+    clusters === 1
+      ? '1 cluster uses it. It stays as it is and keeps its labels'
+      : `${clusters} clusters use it. They stay as they are and keep their labels`
   const use =
     clusters === 0
       ? 'No cluster uses it.'
-      : `${plural(clusters, 'cluster')} ${clusters === 1 ? 'uses' : 'use'} it. They stay as they are and keep their labels, but nothing updates these any more. runtime-manager also cannot get a kubeconfig from it any more: an offboard then leaves its ServiceAccount on the cluster.`
+      : `${stay}, but nothing updates these any more. runtime-manager also cannot get a kubeconfig from it any more: an offboard then leaves its ServiceAccount on the cluster.`
   return (
     <ConfirmDialog
       open

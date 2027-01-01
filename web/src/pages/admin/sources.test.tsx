@@ -283,6 +283,7 @@ describe('Inventories', () => {
     const r = await row(/cmdb/)
     expect(r.getByText('https://cmdb.example.com/rm')).toBeInTheDocument()
     expect(r.getByText('UI')).toBeInTheDocument()
+    expect(r.getByText('2 clusters')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /inventory|cmdb/ })).not.toBeInTheDocument()
   })
 
