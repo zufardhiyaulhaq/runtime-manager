@@ -115,6 +115,9 @@ p, role:runtime-manager, projects, delete, addons-*, allow
 p, role:runtime-manager, applications, *, addons-*/*, allow
 g, runtime-manager, role:runtime-manager'
 k -n argocd patch configmap argocd-rbac-cm --type merge -p "$(jq -n --arg p "$POLICY" '{data:{"policy.csv":$p}}')"
+# The first argocd-server makes the admin password. Restart it only when it is ready:
+# two that start together can each make one, and then the saved one does not work.
+k -n argocd rollout status deployment argocd-server --timeout=300s
 k -n argocd rollout restart deployment argocd-server >/dev/null
 
 # Chart server: charts/system-namespaces as a Helm repository. The Namespace
@@ -204,8 +207,8 @@ for _ in $(seq 60); do curl -fs "http://localhost:$ARGO_PORT/api/version" >/dev/
 curl -fs "http://localhost:$ARGO_PORT/api/version" >/dev/null || { echo "ArgoCD is not reachable on port $ARGO_PORT; see $WORK/port-forward.log" >&2; exit 1; }
 
 PASS=$(k -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)
-ADMIN=$(curl -fs -H 'Content-Type: application/json' "http://localhost:$ARGO_PORT/api/v1/session" -d "$(jq -n --arg p "$PASS" '{username:"admin",password:$p}')" | jq -r .token)
-TOKEN=$(curl -fs -H 'Content-Type: application/json' -H "Authorization: Bearer $ADMIN" -X POST "http://localhost:$ARGO_PORT/api/v1/account/runtime-manager/token" -d '{}' | jq -r .token)
+ADMIN=$(curl -fsS -H 'Content-Type: application/json' "http://localhost:$ARGO_PORT/api/v1/session" -d "$(jq -n --arg p "$PASS" '{username:"admin",password:$p}')" | jq -r .token)
+TOKEN=$(curl -fsS -H 'Content-Type: application/json' -H "Authorization: Bearer $ADMIN" -X POST "http://localhost:$ARGO_PORT/api/v1/account/runtime-manager/token" -d '{}' | jq -r .token)
 
 # What an earlier run left on kept kind clusters. The runtime-manager that
 # chart.sh installed still runs and manages rm-target-1, so it would work
