@@ -17,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
@@ -56,9 +55,6 @@ type Service struct {
 	RowTimeout time.Duration
 	// OperationTimeout is reconcile.operation_timeout, for messages (optional).
 	OperationTimeout time.Duration
-	// Approval decides which offboards and endpoint changes wait for
-	// approval. nil: none waits.
-	Approval *approval.Service
 }
 
 // AuthRequest is PUT /v1/clusters/{c}/argocd-auth. Config replaces the

@@ -373,7 +373,7 @@ func TestUninstallNextToAPacedOffboard(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, op, err := e.svc.Delete(bg, admin, "c2", "other", i.RV)
+				op, err := e.svc.Delete(bg, admin, "c2", "other", i.RV)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -5,9 +5,6 @@ package adapterspec
 
 import _ "embed"
 
-//go:embed approval.yaml
-var approval []byte
-
 //go:embed catalog.yaml
 var catalog []byte
 
@@ -19,7 +16,6 @@ var inventory []byte
 
 // Files holds each contract file by its name.
 var Files = map[string][]byte{
-	"approval":  approval,
 	"catalog":   catalog,
 	"events":    events,
 	"inventory": inventory,

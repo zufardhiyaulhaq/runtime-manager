@@ -40,7 +40,6 @@ func TestSummaryCounts(t *testing.T) {
 	}
 	op("RUNNING", "")
 	op("RUNNING", "")
-	op("WAITING_APPROVAL", "")
 	op("FAILED", "1 hour")
 	op("FAILED", "30 hours") // too old
 	op("SUCCEEDED", "1 hour")
@@ -64,7 +63,7 @@ func TestSummaryCounts(t *testing.T) {
 	if len(got.Clusters) != 3 || len(got.Instances) != 3 {
 		t.Errorf("maps = %v %v", got.Clusters, got.Instances)
 	}
-	if want := (store.OperationCounts{Running: 2, WaitingApproval: 1, Failed24h: 1}); got.Operations != want {
+	if want := (store.OperationCounts{Running: 2, Failed24h: 1}); got.Operations != want {
 		t.Errorf("operations = %+v, want %+v", got.Operations, want)
 	}
 }

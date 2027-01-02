@@ -178,68 +178,14 @@ func TestConfigRejectsZeroDuration(t *testing.T) {
 	}
 }
 
-func TestConfigApprovalDefaults(t *testing.T) {
+func TestConfigReconcileDefaults(t *testing.T) {
 	baseEnv(t)
 	c, err := Load(writeFile(t, "{}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Approval.PollInterval != 2*time.Minute || c.Reconcile.MaxCascadeDeletesPerMinute != 10 || c.Reconcile.OrphanScanInterval != time.Hour {
-		t.Errorf("defaults = %+v %+v", c.Approval, c.Reconcile)
-	}
-	if len(c.Approval.Gates) != 0 || len(c.Approval.Rules) != 0 || c.Approval.CallbackBaseURL != "" {
-		t.Errorf("approval = %+v", c.Approval)
-	}
-	if _, err := Load(writeFile(t, "approval:\n  poll_intervall: 1m\n")); err == nil {
-		t.Error("unknown key accepted")
-	}
-	if _, err := Load(writeFile(t, "approval:\n  gates:\n  - {name: g, type: http, url: u, secret_env: S, nope: 1}\n")); err == nil {
-		t.Error("unknown gate key accepted")
-	}
-}
-
-func TestConfigApprovalGates(t *testing.T) {
-	baseEnv(t)
-	t.Setenv("GATE_SECRET", "shh")
-	t.Setenv("GATE_TOKEN", "tok")
-	c, err := Load(writeFile(t, `
-approval:
-  poll_interval: 30s
-  callback_base_url: https://rm.example.com
-  gates:
-  - {name: board, type: http, url: https://approvals.example.com/api, secret_env: GATE_SECRET, token_env: GATE_TOKEN}
-  rules:
-  - {kinds: [install], cluster_selector: {env: prod, tier: critical}, gate: board}
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := c.Approval.Gates[0]
-	if string(g.Secret) != "shh" || g.Token != "tok" || c.Approval.PollInterval != 30*time.Second {
-		t.Errorf("gate = %+v", g)
-	}
-	r := c.Approval.Rules[0]
-	if r.Gate != "board" || r.ClusterSelector["tier"] != "critical" || r.ClusterSelector["env"] != "prod" {
-		t.Errorf("rule = %+v", r)
-	}
-}
-
-func TestConfigApprovalGateErrors(t *testing.T) {
-	baseEnv(t)
-	t.Setenv("GATE_SECRET", "shh")
-	for name, c := range map[string]struct{ yaml, want string }{
-		"unset secret env": {"{name: board, type: http, url: u, secret_env: NOT_SET_SECRET}", "NOT_SET_SECRET"},
-		"no secret_env":    {"{name: board, type: http, url: u}", "board"},
-		"unknown type":     {"{name: board, type: carrier-pigeon, url: u, secret_env: GATE_SECRET}", "carrier-pigeon"},
-		"unset token env":  {"{name: board, type: http, url: u, secret_env: GATE_SECRET, token_env: NOT_SET_TOKEN}", "NOT_SET_TOKEN"},
-	} {
-		_, err := Load(writeFile(t, "approval:\n  gates:\n  - "+c.yaml+"\n"))
-		if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "board") {
-			t.Errorf("%s: err = %v, want gate name and %q", name, err, c.want)
-		}
-		if err != nil && strings.Contains(err.Error(), "shh") {
-			t.Errorf("%s: error holds the secret", name)
-		}
+	if c.Reconcile.MaxCascadeDeletesPerMinute != 10 || c.Reconcile.OrphanScanInterval != time.Hour {
+		t.Errorf("defaults = %+v", c.Reconcile)
 	}
 }
 
@@ -304,6 +250,7 @@ func TestConfigEventSinkErrors(t *testing.T) {
 		"url without host":  {"- {name: hook, type: webhook, url: https://, secret_env: HOOK_SECRET}", "url"},
 		"no secret_env":     {"- {name: hook, type: webhook, url: https://h.example.com}", "secret_env"},
 		"unset secret env":  {"- {name: hook, type: webhook, url: https://h.example.com, secret_env: NOT_SET_SECRET}", "NOT_SET_SECRET"},
+		"an old type":       {"- {name: hook, type: webhook, types: [operation.cancelled], " + ok + "}", "operation.cancelled"},
 		"url on private":    {"- {name: hook, type: private-bus, url: https://h.example.com}", "webhook"},
 		"secret on private": {"- {name: hook, type: private-bus, secret_env: HOOK_SECRET}", "webhook"},
 	} {
@@ -377,11 +324,9 @@ func TestConfigInventoryErrors(t *testing.T) {
 // still work.
 func TestConfigRemovedSettings(t *testing.T) {
 	baseEnv(t)
-	t.Setenv("GATE_SECRET", "shh")
 	for name, c := range map[string]struct{ yaml, want string }{
 		"access providers": {"access_providers:\n- {name: a, type: http, url: https://h.example.com}\n", "access_providers"},
-		"env of a rule": {"approval:\n  gates:\n  - {name: board, type: http, url: https://h.example.com, secret_env: GATE_SECRET}\n" +
-			"  rules:\n  - {kinds: [install], env: [prod], gate: board}\n", "env"},
+		"approval":         {"approval:\n  poll_interval: 1m\n", "approval"},
 	} {
 		if _, err := Load(writeFile(t, c.yaml)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, c.want)

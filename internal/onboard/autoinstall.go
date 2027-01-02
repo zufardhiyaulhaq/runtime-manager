@@ -288,7 +288,7 @@ func (r *installRun) install(ctx context.Context, name string) error {
 		}
 		return err
 	}
-	_, op, _, err := r.Instances.Put(ctx, r.actor, r.cl.Name, name, instances.PutRequest{Addon: name}, nil, instances.PutOptions{NoGate: true, Check: check})
+	_, op, _, err := r.Instances.Put(ctx, r.actor, r.cl.Name, name, instances.PutRequest{Addon: name}, nil, instances.PutOptions{Check: check})
 	if err != nil {
 		// Somebody else can have made an instance since the list in try.
 		if now, lerr := r.Store.ClusterInstances(ctx, r.cl.Name); lerr == nil {

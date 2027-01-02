@@ -48,12 +48,17 @@ const (
 	maxErrLen = 1000
 )
 
-// Deliverer sends events to sinks. Filters names the sinks and the event
-// types each one wants; Sinks maps each of those names to its adapter.
+// Sinks gives every sink that gets events, by name. Each Pass asks once.
+type Sinks interface {
+	Sinks(ctx context.Context) (map[string]adapter.EventSink, error)
+}
+
+// Deliverer sends events to sinks. Filters names the sinks of the server
+// config and the event types each one wants; the store knows the other ones.
 // Metrics and Logger are optional.
 type Deliverer struct {
 	Store   *store.Store
-	Sinks   map[string]adapter.EventSink
+	Sinks   Sinks
 	Filters []store.SinkFilter
 	Now     func() time.Time
 	Metrics *metrics.M
@@ -69,6 +74,8 @@ type Deliverer struct {
 	mu        sync.Mutex
 	dropped   bool
 	lastPurge time.Time
+	// gauged are the sinks that have a pending gauge.
+	gauged map[string]bool
 }
 
 // RetryAfter is the wait after a failed send of a delivery that had
@@ -84,14 +91,19 @@ func RetryAfter(attempts int) time.Duration {
 // Pass fans out new events, sends the due deliveries (at most InFlight at a
 // time per sink, all sinks at the same time), marks each one, and once an
 // hour deletes old events. A failed send is not an error of the Pass; it is
-// kept on its delivery.
+// kept on its delivery. When the sinks cannot be read, the Pass ends before it
+// fans anything out, so no event misses a sink.
 func (d *Deliverer) Pass(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now()
+	sinks, err := d.Sinks.Sinks(ctx)
+	if err != nil {
+		return err
+	}
 	if !d.dropped {
 		// A sink removed from the config gets nothing more.
-		if err := d.Store.DropDeliveriesExcept(ctx, d.names()); err != nil {
+		if err := d.Store.DropUnknownDeliveries(ctx, d.names()); err != nil {
 			return err
 		}
 		d.dropped = true
@@ -105,7 +117,7 @@ func (d *Deliverer) Pass(ctx context.Context) error {
 	}
 	bySink := map[string][]store.Delivery{}
 	for _, dl := range due {
-		if _, ok := d.Sinks[dl.Sink]; ok {
+		if _, ok := sinks[dl.Sink]; ok {
 			bySink[dl.Sink] = append(bySink[dl.Sink], dl)
 		}
 	}
@@ -118,7 +130,7 @@ func (d *Deliverer) Pass(ctx context.Context) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := d.sendAll(ctx, name, list); err != nil {
+			if err := d.sendAll(ctx, sinks[name], list); err != nil {
 				emu.Lock()
 				errs = append(errs, err)
 				emu.Unlock()
@@ -134,7 +146,7 @@ func (d *Deliverer) Pass(ctx context.Context) error {
 			d.lastPurge = now
 		}
 	}
-	if err := d.setPending(ctx); err != nil {
+	if err := d.setPending(ctx, sinks); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
@@ -143,13 +155,12 @@ func (d *Deliverer) Pass(ctx context.Context) error {
 // sendAll sends one sink's deliveries, at most InFlight at a time, and
 // starts no new send once the sink's own SendBudget is used. It returns the
 // errors of marking rows.
-func (d *Deliverer) sendAll(ctx context.Context, name string, list []store.Delivery) error {
+func (d *Deliverer) sendAll(ctx context.Context, sink adapter.EventSink, list []store.Delivery) error {
 	budget := d.SendBudget
 	if budget <= 0 {
 		budget = sendBudget
 	}
 	stop := d.now().Add(budget)
-	sink := d.Sinks[name]
 	sem := make(chan struct{}, InFlight)
 	var (
 		wg   sync.WaitGroup
@@ -202,9 +213,9 @@ func (d *Deliverer) sendOne(ctx context.Context, sink adapter.EventSink, dl stor
 	return nil
 }
 
-// setPending sets the pending gauge of every configured sink, 0 for a sink
-// with nothing pending.
-func (d *Deliverer) setPending(ctx context.Context) error {
+// setPending sets the pending gauge of every sink, 0 for a sink with nothing
+// pending, and removes the one of a sink that is gone.
+func (d *Deliverer) setPending(ctx context.Context, sinks map[string]adapter.EventSink) error {
 	if d.Metrics == nil {
 		return nil
 	}
@@ -212,16 +223,23 @@ func (d *Deliverer) setPending(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for name := range d.Sinks {
+	for name := range d.gauged {
+		if _, ok := sinks[name]; !ok {
+			d.Metrics.EventDeliveriesPending.DeleteLabelValues(name)
+		}
+	}
+	d.gauged = make(map[string]bool, len(sinks))
+	for name := range sinks {
+		d.gauged[name] = true
 		d.Metrics.EventDeliveriesPending.WithLabelValues(name).Set(float64(counts[name]))
 	}
 	return nil
 }
 
 func (d *Deliverer) names() []string {
-	out := make([]string, 0, len(d.Sinks))
-	for name := range d.Sinks {
-		out = append(out, name)
+	out := make([]string, 0, len(d.Filters))
+	for _, f := range d.Filters {
+		out = append(out, f.Name)
 	}
 	return out
 }

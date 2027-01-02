@@ -211,24 +211,19 @@ func (s *Server) putNamespace(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteNamespace stops managing a namespace: desired becomes false and the
-// row stays. The namespace itself stays on the cluster. A gated delete
-// answers 202 with the Operation that waits for approval.
+// row stays. The namespace itself stays on the cluster.
 func (s *Server) deleteNamespace(w http.ResponseWriter, r *http.Request) {
 	rv, ok := requireIfMatch(w, r)
 	if !ok {
 		return
 	}
-	op, err := s.d.Namespaces.Delete(r.Context(), login.Actor, r.PathValue("c"), r.PathValue("ns"), rv)
+	err := s.d.Namespaces.Delete(r.Context(), login.Actor, r.PathValue("c"), r.PathValue("ns"), rv)
 	var ne *namespaces.Error
 	switch {
 	case errors.As(err, &ne):
 		WriteProblem(w, ne.Status, "", ne.Msg)
 	case err != nil:
 		s.storeErr(w, r, err)
-	case op != nil:
-		writeJSON(w, http.StatusAccepted, struct {
-			Operation *store.Operation `json:"operation"`
-		}{op})
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}

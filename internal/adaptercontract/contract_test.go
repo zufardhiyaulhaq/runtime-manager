@@ -20,7 +20,7 @@ import (
 var jsonHeader = http.Header{"Content-Type": {"application/json"}}
 
 func TestFilesValid(t *testing.T) {
-	for _, name := range []string{"inventory", "approval", "events", "catalog"} {
+	for _, name := range []string{"inventory", "events", "catalog"} {
 		if len(adapterspec.Files[name]) == 0 {
 			t.Errorf("no contract file %q", name)
 		}
@@ -34,7 +34,7 @@ func TestFilesValid(t *testing.T) {
 		if doc.OpenAPI != "3.1.0" {
 			t.Errorf("%s: openapi = %q, want 3.1.0", name, doc.OpenAPI)
 		}
-		want := map[string]string{"inventory": "2.0.0", "events": "2.0.0", "approval": "1.0.0", "catalog": "2.0.0"}[name]
+		want := map[string]string{"inventory": "2.0.0", "events": "3.0.0", "catalog": "2.0.0"}[name]
 		if doc.Info.Version != want {
 			t.Errorf("%s: info.version = %q, want %q", name, doc.Info.Version, want)
 		}
@@ -248,12 +248,13 @@ func TestCleanUnknownContract(t *testing.T) {
 }
 
 func TestValidateRequest(t *testing.T) {
-	const approval = `{"operation_id":"1","kind":"update","cluster":"c1","instance":"","actor":"","approval_ref":"","summary":"","callback_url":""}`
 	const evt = `{"id":"1","type":"breaker.reset","time":"2026-12-11T08:00:00Z","subject":{"kind":"k","key":"a"},"data":{}}`
 	event := func(typ string) http.Header {
 		return http.Header{"Content-Type": {"application/json"}, "X-Event-Id": {"1"}, "X-Event-Type": {typ},
 			"X-Event-Timestamp": {"1"}, "X-Event-Signature": {"sha256=" + strings.Repeat("0", 64)}}
 	}
+	textEvent := event("breaker.reset")
+	textEvent.Set("Content-Type", "text/s3cr3t")
 	for _, c := range []struct {
 		name, contract, method, path string
 		header                       http.Header
@@ -264,15 +265,13 @@ func TestValidateRequest(t *testing.T) {
 		{"path", "inventory", "GET", "/s3cr3t", nil, "", "path: not in the contract"},
 		{"method", "inventory", "DELETE", "/clusters", nil, "", "method: not in the contract"},
 		{"kubeconfig", "inventory", "GET", "/clusters/a%2Fb/kubeconfig", nil, "", ""},
-		{"ticket", "approval", "POST", "/", jsonHeader, approval, ""},
-		{"no body", "approval", "POST", "/", jsonHeader, "", "body: required"},
-		{"not JSON", "approval", "POST", "/", jsonHeader, "s3cr3t", "body: not valid JSON"},
-		{"content type", "approval", "POST", "/", http.Header{"Content-Type": {"text/s3cr3t"}}, approval, "header Content-Type: not in the contract"},
-		{"no operation", "approval", "POST", "/", jsonHeader, strings.Replace(approval, `"operation_id":"1",`, "", 1), "/operation_id: required"},
-		// A later minor version can add a kind. A server made from the file
+		{"event", "events", "POST", "/", event("breaker.reset"), evt, ""},
+		{"no body", "events", "POST", "/", event("breaker.reset"), "", "body: required"},
+		{"not JSON", "events", "POST", "/", event("breaker.reset"), "s3cr3t", "body: not valid JSON"},
+		{"content type", "events", "POST", "/", textEvent, evt, "header Content-Type: not in the contract"},
+		{"no subject", "events", "POST", "/", event("breaker.reset"), strings.Replace(evt, `"subject":{"kind":"k","key":"a"},`, "", 1), "/subject: required"},
+		// A later minor version can add a type. A server made from the file
 		// must not refuse it.
-		{"a kind of a later version", "approval", "POST", "/", jsonHeader, strings.Replace(approval, "update", "s3cr3t", 1), ""},
-		{"a kind that is not a string", "approval", "POST", "/", jsonHeader, strings.Replace(approval, `"update"`, "5", 1), "/kind: enum\n/kind: type"},
 		{"a type of a later version", "events", "POST", "/", event("cluster.s3cr3t"), strings.Replace(evt, "breaker.reset", "cluster.s3cr3t", 1), ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -336,7 +335,7 @@ func TestCleanOtherErrors(t *testing.T) {
 }
 
 func TestBearerTokenIsOptional(t *testing.T) {
-	for _, name := range []string{"inventory", "approval", "catalog"} {
+	for _, name := range []string{"inventory", "catalog"} {
 		doc, err := adaptercontract.Load(name)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)

@@ -12,7 +12,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
@@ -40,7 +39,7 @@ func (m *Manager) imported(ctx context.Context, c *argocd.Client, inst adapter.A
 	if err != nil {
 		return err
 	}
-	if op == nil || op.Kind != approval.KindAdopt || op.TargetGeneration != i.Generation {
+	if op == nil || op.Kind != store.KindAdopt || op.TargetGeneration != i.Generation {
 		return m.keepManual(ctx, c, inst, cl, i, w)
 	}
 	spanOperation(ctx, op)

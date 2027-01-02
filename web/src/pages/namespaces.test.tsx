@@ -358,27 +358,6 @@ describe('NamespacesTab', () => {
     await waitFor(() => expect(seen.lists).toBeGreaterThan(lists))
   })
 
-  it('links to the Operation when an approval holds the stop', async () => {
-    const seen = mock([row('team-a')])
-    onDelete(seen, () =>
-      HttpResponse.json(
-        { operation: { id: 'op1', kind: 'namespace-delete', state: 'WAITING_APPROVAL' } },
-        { status: 202 },
-      ),
-    )
-    show()
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: 'Stop managing team-a' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Stop managing team-a' })
-    const confirm = within(dialog).getByRole('button', { name: 'Stop managing' })
-    await waitFor(() => expect(confirm).toBeEnabled())
-    await user.click(confirm)
-
-    const link = await screen.findByRole('link', { name: /operation/i })
-    expect(link).toHaveAttribute('href', '/operations/op1')
-    expect(screen.getByText(/approval/i)).toBeInTheDocument()
-  })
-
   it('sorts not-managed rows last, greys them, and manages one again', async () => {
     const seen = mock([row('old', false, { team: 'o' }), row('zeta'), row('alpha')], '"9"')
     onPut(seen, () => HttpResponse.json({ cluster: 'c1', name: 'old' }))

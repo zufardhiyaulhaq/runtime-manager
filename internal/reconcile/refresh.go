@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
@@ -205,7 +204,7 @@ func (m *Manager) checkRecords(ctx context.Context, list func() ([]api.Cluster, 
 		// A move that runs has a second server for a moment. It ends in one transaction
 		// with the row, so look for it before the row is read. One that a crash left
 		// RUNNING is ended by endpoint, and then the next pass gets here.
-		op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, approval.KindUpdateEndpoint)
+		op, err := m.d.Store.RunningClusterOperation(ctx, cl.Name, store.KindUpdateEndpoint)
 		if err != nil || op != nil {
 			return err
 		}

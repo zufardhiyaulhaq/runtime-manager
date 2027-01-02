@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adaptercheck"
 )
@@ -17,7 +16,7 @@ const adapterCheckUsage = `Check a service that you built for runtime-manager ag
 Usage:
   runtime-manager adapter-check KIND --url URL [flags]
 
-KIND is inventory, approval, events or catalog.
+KIND is inventory, events or catalog.
 
 Flags:
   --url URL            The url that you set in the config of runtime-manager.
@@ -29,18 +28,11 @@ Flags:
                        for its kubeconfig. Only for inventory.
   --secret-env NAME    The environment variable that holds the secret for the
                        signature. events needs it.
-  --create-ticket      Allow the check to open one test ticket. approval needs it.
-  --wait DURATION      How long to wait for a decision on the test ticket, for
-                       example 5m. Only for approval. Approve or reject the
-                       ticket in your service during this time.
 
 Run it against a test instance of your service:
   inventory  With --kubeconfig-of, it gets a real admin kubeconfig from your
              service. It stays in memory only, and it is not used to call the
              cluster.
-  approval   It opens one ticket, of the kind install for the cluster
-             adapter-check. A service that fails the check same-ref opens 2. It
-             does not close them.
   events     It sends exactly 4 events of the type adapter.check: 2 good ones,
              one with a bad signature and one with an old timestamp. When your
              service does not take the first one, it sends no other.
@@ -58,8 +50,6 @@ func flagError(err error) string {
 	switch msg := err.Error(); {
 	case strings.HasPrefix(msg, "flag needs an argument: "): // and the name of one of our flags
 		return msg
-	case strings.HasPrefix(msg, "invalid boolean value "): // there is only one
-		return "--create-ticket takes no value"
 	}
 	return "unknown flag"
 }
@@ -100,8 +90,6 @@ func adapterCheck(args []string, env func(string) (string, bool), out, errOut io
 	tokenEnv := flags.String("token-env", "", "")
 	secretEnv := flags.String("secret-env", "", "")
 	flags.StringVar(&o.KubeconfigOf, "kubeconfig-of", "", "")
-	flags.BoolVar(&o.CreateTicket, "create-ticket", false, "")
-	wait := flags.String("wait", "", "")
 	err := flags.Parse(args)
 	given := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
@@ -116,14 +104,6 @@ func adapterCheck(args []string, env func(string) (string, bool), out, errOut io
 		return 2
 	case flags.NArg() > 0:
 		return usageError("unexpected argument: the kind comes first, then only flags")
-	}
-	if given["wait"] {
-		if o.Wait, err = time.ParseDuration(*wait); err != nil {
-			return usageError("--wait: not a duration, use for example 5m")
-		}
-		if o.Wait <= 0 {
-			return usageError("--wait must be more than 0")
-		}
 	}
 	if o.URL == "" {
 		return usageError("--url is required")

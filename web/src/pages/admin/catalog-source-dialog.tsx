@@ -282,7 +282,7 @@ export function SourceDialog({ name = '', onClose }: { name?: string; onClose: (
             disabled={!urlReady}
             running={test.running}
             error={test.error}
-            what="source"
+            doing="Reading the source"
             onTest={() => void runTest()}
           >
             {test.result && <TestResult result={test.result} />}

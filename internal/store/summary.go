@@ -4,9 +4,8 @@ import "context"
 
 // OperationCounts are the Operation numbers of the overview page.
 type OperationCounts struct {
-	Running         int64 `json:"running"`
-	WaitingApproval int64 `json:"waiting_approval"`
-	Failed24h       int64 `json:"failed_24h"`
+	Running   int64 `json:"running"`
+	Failed24h int64 `json:"failed_24h"`
 }
 
 // Summary is what the overview page shows: counts only.
@@ -36,9 +35,8 @@ func (s *Store) Summary(ctx context.Context) (Summary, error) {
 	}
 	err := s.pool.QueryRow(ctx, `SELECT
 		count(*) FILTER (WHERE state = 'RUNNING'),
-		count(*) FILTER (WHERE state = 'WAITING_APPROVAL'),
 		count(*) FILTER (WHERE state = 'FAILED' AND finished_at > now() - interval '24 hours')
-		FROM operations`).Scan(&out.Operations.Running, &out.Operations.WaitingApproval, &out.Operations.Failed24h)
+		FROM operations`).Scan(&out.Operations.Running, &out.Operations.Failed24h)
 	if err != nil {
 		return Summary{}, err
 	}

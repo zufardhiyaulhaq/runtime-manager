@@ -36,25 +36,23 @@ func adopted(t *testing.T, labels map[string]string) *harness {
 }
 
 // refusedLogin sends a login change to the adopted cluster c1, READY and
-// ONBOARDING, gated or not. It must answer 409 and leave nothing behind.
+// ONBOARDING. It must answer 409 and leave nothing behind.
 func refusedLogin(t *testing.T, method, path string, bodies ...map[string]any) {
 	for _, state := range []string{store.ClusterReady, store.ClusterOnboarding} {
-		for _, labels := range []map[string]string{{"env": "prod"}, gatedLabels} {
-			h := adopted(t, labels)
-			h.setState("c1", state)
-			before, audits := h.cluster("c1"), h.count(`SELECT count(*) FROM audit_log`)
-			for _, body := range bodies {
-				r := h.do(method, path, body, "If-Match", etag(h.do("GET", "/v1/clusters/c1", nil)))
-				wantError(t, r, 409, adoptedMsg)
-			}
-			h.noClusterWrite()
-			h.recordKept("c1", ownerServer)
-			if n := opsCount(h); n != 0 || len(h.gate.seen()) != 0 {
-				t.Errorf("%s %v: %d Operations and %d approval requests, want none", state, labels, n, len(h.gate.seen()))
-			}
-			if n := h.count(`SELECT count(*) FROM audit_log`); n != audits || h.cluster("c1").RV != before.RV {
-				t.Errorf("%s %v: the refused call wrote an audit row or the cluster", state, labels)
-			}
+		h := adopted(t, map[string]string{"env": "prod"})
+		h.setState("c1", state)
+		before, audits := h.cluster("c1"), h.count(`SELECT count(*) FROM audit_log`)
+		for _, body := range bodies {
+			r := h.do(method, path, body, "If-Match", etag(h.do("GET", "/v1/clusters/c1", nil)))
+			wantError(t, r, 409, adoptedMsg)
+		}
+		h.noClusterWrite()
+		h.recordKept("c1", ownerServer)
+		if n := opsCount(h); n != 0 {
+			t.Errorf("%s: %d Operations, want none", state, n)
+		}
+		if n := h.count(`SELECT count(*) FROM audit_log`); n != audits || h.cluster("c1").RV != before.RV {
+			t.Errorf("%s: the refused call wrote an audit row or the cluster", state)
 		}
 	}
 }
@@ -97,48 +95,23 @@ func TestAdoptedWithStrategy409(t *testing.T) {
 	h.recordKept("c1", ownerServer)
 }
 
-// endpointOp stores an update-endpoint Operation of c1, as a bug or an old
-// version could have left it.
-func (h *harness) endpointOp(state string) store.Operation {
-	h.t.Helper()
-	c := h.cluster("c1")
-	var id string
-	err := h.store.Pool().QueryRow(h.t.Context(), `INSERT INTO operations (kind, cluster, state, actor, gate, gate_ref, params)
-		VALUES ('update-endpoint', 'c1', $1, 'token:admin', $2, 'ref-1',
-			jsonb_build_object('rv', $3::bigint, 'request', jsonb_build_object('from', jsonb_build_object('server', $4::text), 'to', jsonb_build_object('server', $5::text))))
-		RETURNING id::text`, state, testGateName, c.RV, c.Endpoint.Server, newServer).Scan(&id)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	return h.op(id)
-}
-
-// An endpoint change that passes every other check still never runs on an
-// adopted cluster: not when it is approved, and not when it is RUNNING.
-func TestAdoptedEndpointOperationRefused(t *testing.T) {
+// An endpoint change that is RUNNING on an adopted cluster, as a bug or an old version
+// could have left it, ends and sends nothing.
+func TestAdoptedEndpointOperationEnds(t *testing.T) {
 	h := adopted(t, map[string]string{"env": "prod"})
-	waits := h.endpointOp(store.OpWaitingApproval)
-	h.decide(adapter.ApprovalApproved, "")
-	h.wantFailed(waits.ID, adoptedMsg)
-	runs := h.endpointOp(store.OpRunning)
+	id := h.directMove()
 	h.startReconciler(config.Reconcile{})
-	h.waitOp(runs.ID, store.OpFailed)
-	h.wantFailed(runs.ID, adoptedMsg)
+	h.waitOp(id, store.OpFailed)
+	h.wantFailed(id, cutMoveMsg)
 	h.noClusterWrite()
 	h.recordKept("c1", ownerServer)
 }
 
-// Changes of an earlier, onboarded life of the name never reach the record of
-// the adopted cluster.
+// A change of an earlier, onboarded life of the name never reaches the record of the
+// adopted cluster.
 func TestAdoptedIgnoresEarlierLife(t *testing.T) {
-	h := gatedCluster(t)
-	waitingOff := h.offboardOp(h.offboard("c1", "uninstall"))
-	h.waitingOp(waitingOff, "offboard")
-	runningEP := h.requestEndpoint()
-	waitingEP := h.endpointOp(store.OpWaitingApproval)
-	storetest.Exec(t, h.store, `UPDATE operations SET state = 'RUNNING' WHERE id::text = $1`, runningEP.ID)
-	// The approval rule no longer matches, so this offboard starts at once.
-	storetest.Exec(t, h.store, `UPDATE clusters SET labels = '{"env":"prod"}' WHERE name = 'c1'`)
+	h := tokenCluster(t)
+	move := h.directMove()
 	off := h.offboardOp(h.offboard("c1", ""))
 	h.startReconciler(config.Reconcile{})
 	h.waitOp(off, store.OpSucceeded)
@@ -148,13 +121,8 @@ func TestAdoptedIgnoresEarlierLife(t *testing.T) {
 		t.Fatalf("adopt: %d %s", r.Code, r.Body)
 	}
 	writes := len(h.clusterCall("POST ")) + len(h.clusterCall("DELETE "))
-	h.decide(adapter.ApprovalApproved, "")
 	h.passes(3)
-	for _, id := range []string{waitingOff, runningEP.ID, waitingEP.ID} {
-		if o := h.op(id); o.State != store.OpFailed {
-			t.Errorf("%s of the earlier life is %s (%s), want FAILED", o.Kind, o.State, o.Message)
-		}
-	}
+	h.wantFailed(move, offboardedMsg)
 	if c := h.cluster("c1"); c.State != store.ClusterReady {
 		t.Errorf("cluster is %s, want READY", c.State)
 	}
@@ -307,33 +275,6 @@ func TestReleaseRetry(t *testing.T) {
 	h.recordKept("c1", ownerServer)
 }
 
-func TestReleaseGated(t *testing.T) {
-	h := adopted(t, gatedLabels)
-	h.startReconciler(config.Reconcile{})
-	id := h.offboardOp(h.offboard("c1", "uninstall"))
-	h.waitingOp(id, "offboard")
-	if reqs := h.gate.seen(); len(reqs) != 1 || reqs[0].Summary != "release cluster c1 (mode uninstall); its ArgoCD cluster record and login stay" {
-		t.Errorf("gate requests = %+v", reqs)
-	}
-	if acts := h.auditActions("cluster/c1"); !slices.Contains(acts, "release-requested") {
-		t.Errorf("audit actions = %v", acts)
-	}
-	if c := h.cluster("c1"); c.State != store.ClusterReady {
-		t.Errorf("cluster while waiting = %s", c.State)
-	}
-	// The gate lost the request: the poller asks again, also for a release.
-	storetest.Exec(t, h.store, `UPDATE operations SET gate_ref = '', created_at = now() - interval '1 hour' WHERE id::text = $1`, id)
-	if err := h.approval.Poll(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if reqs := h.gate.seen(); len(reqs) != 2 || reqs[1].Summary != "release of cluster c1; its ArgoCD cluster record and login stay" {
-		t.Errorf("gate requests = %+v", reqs)
-	}
-	h.decide(adapter.ApprovalApproved, "")
-	h.checkReleased(id, releasedMsg)
-	h.recordKept("c1", ownerServer)
-}
-
 // A release ends the other changes of the cluster, and says why.
 func TestReleaseEndsClusterChanges(t *testing.T) {
 	h := adopted(t, map[string]string{"env": "prod"})
@@ -342,16 +283,16 @@ func TestReleaseEndsClusterChanges(t *testing.T) {
 		t.Fatalf("install: %d %s", r.Code, r.Body)
 	}
 	install := r.json(t)["operation"].(map[string]any)["id"].(string)
-	ep := h.endpointOp(store.OpRunning)
+	move := h.directMove()
 	h.offboardOp(h.offboard("c1", ""))
-	h.wantFailed(ep.ID, "the cluster is being released")
+	h.wantFailed(move, "the cluster is being released")
 	if op := h.op(install); op.State != store.OpSuperseded || op.Message != "the cluster is being released" {
 		t.Errorf("install = %s %q", op.State, op.Message)
 	}
 }
 
 // DELETE is the way out of an adopt that cannot be finished because its record
-// is gone. No approval is needed. Then the name is free for both calls.
+// is gone. Then the name is free for both calls.
 func TestReleaseHalfAdopted(t *testing.T) {
 	for next, again := range map[string]func(h *harness) resp{
 		"adopt": func(h *harness) resp {
@@ -368,7 +309,7 @@ func TestReleaseHalfAdopted(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				h := newHarness(t)
 				h.seedArgoCD("a1")
-				h.argo.PutCluster(owned("c1", ownerServer, gatedLabels))
+				h.argo.PutCluster(owned("c1", ownerServer, map[string]string{"env": "prod"}))
 				h.argo.FailNext("POST /api/v1/projects", 500)
 				wantError(t, h.adopt("c1", map[string]any{"argocd_instance": "a1"}), 502)
 				if project {
@@ -387,8 +328,8 @@ func TestReleaseHalfAdopted(t *testing.T) {
 				if got := h.argo.ClusterCalls()[calls:]; len(got) != 0 {
 					t.Errorf("the release asked for records: %v", got)
 				}
-				if len(h.gate.seen()) != 0 || len(h.argo.Projects()) != 0 {
-					t.Errorf("%d approval requests, %d projects, want none", len(h.gate.seen()), len(h.argo.Projects()))
+				if len(h.argo.Projects()) != 0 {
+					t.Errorf("%d projects, want none", len(h.argo.Projects()))
 				}
 				if ev := h.events("c1"); !reflect.DeepEqual(ev, []string{"cluster.released"}) {
 					t.Errorf("events = %v", ev)

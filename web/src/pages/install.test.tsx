@@ -419,21 +419,6 @@ describe('Install a new addon', () => {
     expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled()
   })
 
-  it('goes to the waiting Operation on a 202', async () => {
-    show('/clusters/c1/install', {
-      put: () =>
-        HttpResponse.json(
-          { operation: { id: 'op-w', state: 'WAITING_APPROVAL', kind: 'install' } },
-          { status: 202 },
-        ),
-    })
-    const user = userEvent.setup()
-    await pickAddon(user)
-    await screen.findByLabelText('Replicas')
-    await user.click(screen.getByRole('button', { name: 'Install' }))
-    expect(await screen.findByText('operation op-w')).toBeInTheDocument()
-  })
-
   it('stays and says so when nothing changed', async () => {
     show('/clusters/c1/install', {
       put: () => HttpResponse.json({ instance, operation: null }, { status: 200 }),

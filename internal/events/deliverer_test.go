@@ -79,10 +79,16 @@ func (c *clock) add(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
+// fixed are sinks that do not change.
+type fixed map[string]adapter.EventSink
+
+func (f fixed) Sinks(context.Context) (map[string]adapter.EventSink, error) { return f, nil }
+
 func newDeliverer(s *store.Store, c *clock, m *metrics.M, sinks ...*fakeSink) *events.Deliverer {
-	d := &events.Deliverer{Store: s, Sinks: map[string]adapter.EventSink{}, Now: c.now, Metrics: m}
+	all := fixed{}
+	d := &events.Deliverer{Store: s, Sinks: all, Now: c.now, Metrics: m}
 	for _, k := range sinks {
-		d.Sinks[k.name] = k
+		all[k.name] = k
 		d.Filters = append(d.Filters, store.SinkFilter{Name: k.name})
 	}
 	return d
@@ -293,7 +299,7 @@ func TestFilterByTypePrefix(t *testing.T) {
 	s := storetest.New(t)
 	c := newClock()
 	ops := &fakeSink{name: "ops"}
-	d := &events.Deliverer{Store: s, Now: c.now, Sinks: map[string]adapter.EventSink{"ops": ops},
+	d := &events.Deliverer{Store: s, Now: c.now, Sinks: fixed{"ops": ops},
 		Filters: []store.SinkFilter{{Name: "ops", Types: []string{"operation."}}}}
 	addEvents(t, s, 2, "operation.failed")
 	addEvents(t, s, 2, "cluster.onboarded")
@@ -350,7 +356,7 @@ func TestNoSinksStillFansOut(t *testing.T) {
 	s := storetest.New(t)
 	c := newClock()
 	addEvents(t, s, 2, "x.y")
-	pass(t, &events.Deliverer{Store: s, Now: c.now})
+	pass(t, &events.Deliverer{Store: s, Now: c.now, Sinks: fixed{}})
 	var n int
 	if err := s.Pool().QueryRow(bg, `SELECT count(*) FROM events WHERE NOT fanned_out`).Scan(&n); err != nil {
 		t.Fatal(err)
@@ -401,7 +407,7 @@ func TestSlowSinkDoesNotStarveOthers(t *testing.T) {
 	a := &heldSink{release: make(chan struct{}), end: sync.OnceFunc(func() { c.add(31 * time.Second) })}
 	b := &countedSink{fakeSink: fakeSink{name: "b"}, n: 10, all: make(chan struct{})}
 	d := &events.Deliverer{Store: s, Now: c.now, SendBudget: 30 * time.Second,
-		Sinks:   map[string]adapter.EventSink{"a": a, "b": b},
+		Sinks:   fixed{"a": a, "b": b},
 		Filters: []store.SinkFilter{{Name: "a", Types: []string{"a."}}, {Name: "b", Types: []string{"b."}}}}
 	// 600 events for a first (lower seq), then 10 for b. One FanOut gives
 	// them all the same next_at, so a's rows sort first.
@@ -431,5 +437,95 @@ func TestSlowSinkDoesNotStarveOthers(t *testing.T) {
 	// The 4 sends in flight, and the one that waited for a free place.
 	if tried < 1 || tried > events.InFlight+1 {
 		t.Errorf("sink a tried %d sends in one pass, want 1 to %d: its budget was used", tried, events.InFlight+1)
+	}
+}
+
+// changing are sinks that can change, or fail to be read, between 2 passes.
+type changing struct {
+	now fixed
+	err error
+}
+
+func (c *changing) Sinks(context.Context) (map[string]adapter.EventSink, error) { return c.now, c.err }
+
+// A webhook of the database needs no restart, and a failed read of the sinks loses no
+// event.
+func TestStoredSinkChangesBetweenPasses(t *testing.T) {
+	s, c, m := storetest.New(t), newClock(), newMetrics()
+	conf, hook := &fakeSink{name: "conf"}, &fakeSink{name: "hook"}
+	sinks := &changing{now: fixed{"conf": conf}}
+	d := &events.Deliverer{Store: s, Sinks: sinks, Filters: []store.SinkFilter{{Name: "conf"}}, Now: c.now, Metrics: m}
+	addEvents(t, s, 1, "old.event")
+	pass(t, d)
+
+	var row store.EventSink
+	if err := s.InTx(bg, func(tx *store.Tx) (err error) {
+		row, err = tx.CreateEventSink(store.EventSink{Name: "hook", URL: "https://h.example.com", SecretRef: "db://x"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	addEvents(t, s, 2, "new.event")
+	sinks.err = errors.New("database is down")
+	if err := d.Pass(bg); !errors.Is(err, sinks.err) {
+		t.Fatalf("Pass = %v, want the error of the sinks", err)
+	}
+	if n := len(conf.received()); n != 1 {
+		t.Errorf("the config sink got %d events, want only the old one", n)
+	}
+	sinks.now, sinks.err = fixed{"conf": conf, "hook": hook}, nil
+	pass(t, d)
+	if a, b := len(conf.received()), len(hook.received()); a != 3 || b != 2 {
+		t.Errorf("the sinks got %d and %d events, want 3 and 2", a, b)
+	}
+	if n := testutil.CollectAndCount(m.EventDeliveriesPending); n != 2 {
+		t.Errorf("pending gauges = %d, want 2", n)
+	}
+
+	// Deleted: no more events, no gauge.
+	if err := s.InTx(bg, func(tx *store.Tx) error { return tx.DeleteEventSink("hook", row.RV) }); err != nil {
+		t.Fatal(err)
+	}
+	sinks.now = fixed{"conf": conf}
+	addEvents(t, s, 1, "last.event")
+	pass(t, d)
+	if a, b := len(conf.received()), len(hook.received()); a != 4 || b != 2 {
+		t.Errorf("after the delete the sinks have %d and %d events, want 4 and 2", a, b)
+	}
+	if n := testutil.CollectAndCount(m.EventDeliveriesPending); n != 1 {
+		t.Errorf("pending gauges after the delete = %d, want 1", n)
+	}
+}
+
+// deletedSink is deleted while an event is on its way to it.
+type deletedSink struct{ del func() }
+
+func (deletedSink) Name() string { return "hook" }
+
+func (s deletedSink) Send(context.Context, adapter.Event) error { s.del(); return errors.New("down") }
+
+func TestSinkDeletedDuringSend(t *testing.T) {
+	s, c := storetest.New(t), newClock()
+	var row store.EventSink
+	if err := s.InTx(bg, func(tx *store.Tx) (err error) {
+		row, err = tx.CreateEventSink(store.EventSink{Name: "hook", URL: "https://h.example.com", SecretRef: "db://x"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	addEvents(t, s, 1, "x.y")
+	sink := deletedSink{func() {
+		if err := s.InTx(bg, func(tx *store.Tx) error {
+			if err := tx.DeleteEventSink("hook", row.RV); err != nil {
+				return err
+			}
+			return tx.DeleteDeliveries("hook")
+		}); err != nil {
+			t.Error(err)
+		}
+	}}
+	pass(t, &events.Deliverer{Store: s, Now: c.now, Sinks: fixed{"hook": sink}})
+	if got := deliveries(t, s, "hook"); len(got) != 0 {
+		t.Errorf("deliveries of the deleted webhook = %v", got)
 	}
 }

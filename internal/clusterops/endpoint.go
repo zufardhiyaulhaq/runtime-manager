@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sync"
 
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterlogin"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/onboard"
@@ -101,19 +99,13 @@ func checkServer(tx *store.Tx, cl store.Cluster, server string) error {
 // any other server it stays, the change succeeds, and last_error names it.
 //
 // A server that another live cluster uses is 409, and no Operation is made.
-//
-// When an approval rule matches, the checks that need no network run, the
-// cluster row does not change, and the Operation is WAITING_APPROVAL. The
-// change runs later from its params, so it must log in from refs only: the
-// request may carry no material and no kubeconfig.
 func (s *Service) MoveEndpoint(ctx context.Context, actor, cluster string, ifMatch int64, req EndpointRequest) (store.Cluster, store.Operation, error) {
 	var op store.Operation
 	cl, unlock, err := s.target(ctx, cluster, ifMatch)
 	if err != nil {
 		return cl, op, err
 	}
-	release := sync.OnceFunc(unlock)
-	defer release()
+	defer unlock()
 	ctx, cancel := s.detach(ctx)
 	defer cancel()
 	next, err := mergeEndpoint(cl.Endpoint, req.ArgoCDEndpoint)
@@ -136,26 +128,6 @@ func (s *Service) MoveEndpoint(ctx context.Context, actor, cluster string, ifMat
 	if err != nil {
 		return cl, op, err
 	}
-	if gate := s.gateFor(approval.KindUpdateEndpoint, cl); gate != "" {
-		// A request does not take the server: ApplyEndpoint checks again.
-		if err := s.Store.InTx(ctx, func(tx *store.Tx) error { return checkServer(tx, cl, next.Server) }); err != nil {
-			return cl, op, err
-		}
-		if err := s.Login.ValidateConfig(cl.AuthStrategy, cl.AuthConfig); err != nil {
-			return cl, op, loginErr(err)
-		}
-		if !isNull(req.Material) || req.Access.Kubeconfig != "" {
-			return cl, op, fail(http.StatusUnprocessableEntity, "a gated endpoint change needs a login built from refs")
-		}
-		change := endpointChange{From: cl.Endpoint, To: next}
-		op, err := s.requestGated(ctx, actor, approval.KindUpdateEndpoint, gate, cl, endpointRequest{Request: change, RV: cl.RV}, change)
-		if err != nil {
-			return cl, op, err
-		}
-		release() // the gate call below needs no lock
-		summary := fmt.Sprintf("change the ArgoCD endpoint of cluster %s from %s to %s", cl.Name, validate.ShownURL(cl.Endpoint.Server), validate.ShownURL(next.Server))
-		return cl, s.requested(ctx, op, summary), nil
-	}
 	in, err := DecodeInput(req.Material, req.Access.Kubeconfig)
 	if err != nil {
 		return cl, op, err
@@ -168,7 +140,7 @@ func (s *Service) MoveEndpoint(ctx context.Context, actor, cluster string, ifMat
 		if err != nil {
 			return err
 		}
-		if op, err = tx.CreateOperation(store.Operation{Kind: approval.KindUpdateEndpoint, Cluster: cl.Name, Actor: actor, Params: params}); err != nil {
+		if op, err = tx.CreateOperation(store.Operation{Kind: store.KindUpdateEndpoint, Cluster: cl.Name, Actor: actor, Params: params}); err != nil {
 			return err
 		}
 		return tx.Audit(store.AuditEntry{Actor: actor, Action: "update-endpoint", ObjectKind: "cluster", ObjectKey: cl.Name, After: json.RawMessage(params)})
@@ -176,27 +148,8 @@ func (s *Service) MoveEndpoint(ctx context.Context, actor, cluster string, ifMat
 	if err != nil {
 		return cl, op, err
 	}
-	out, op, err := s.runEndpoint(ctx, actor, ac, cl, next, in, op)
-	var np *notPushed
-	if errors.As(err, &np) {
-		// The caller can send it again, so this Operation ends.
-		status := http.StatusInternalServerError
-		var le *clusterlogin.Error
-		if errors.As(err, &le) {
-			status = le.Status
-		}
-		return cl, op, s.failOp(ctx, op, status, err.Error())
-	}
-	return out, op, err
+	return s.runEndpoint(ctx, actor, ac, cl, next, in, op)
 }
-
-// notPushed is the error of runEndpoint when it could not check, or found changed,
-// the url of the ArgoCD instance right before the push. Nothing changed in ArgoCD,
-// and the Operation still runs: the caller decides.
-type notPushed struct{ err error }
-
-func (e *notPushed) Error() string { return e.err.Error() }
-func (e *notPushed) Unwrap() error { return e.err }
 
 // failOp ends op FAILED with msg and returns the *Error for it. The work before it
 // may have used up the deadline of ctx, and an Operation left RUNNING never ends,
@@ -213,8 +166,7 @@ func (s *Service) failOp(ctx context.Context, op store.Operation, status int, ms
 // runEndpoint moves the cluster cl to endpoint next: the login, the ArgoCD
 // record and the cluster row, and it ends the running Operation op. The
 // caller holds the cluster lock. actor is who asked for the change, and ac is
-// the ArgoCD of cl. An error that ended op is an *Error with OperationID, and
-// after a *notPushed op still runs. MoveEndpoint and RunEndpoint both use it.
+// the ArgoCD of cl. An error that ended op is an *Error with OperationID.
 func (s *Service) runEndpoint(ctx context.Context, actor string, ac *argocd.Client, cl store.Cluster, next adapter.Endpoint, in clusterlogin.Input, op store.Operation) (store.Cluster, store.Operation, error) {
 	// The work below finishes its records even if the caller went away
 	// (ctx is detached).
@@ -229,7 +181,13 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, ac *argocd.Clie
 		return cl, op, failOp(http.StatusBadGateway, err.Error())
 	}
 	if err := clusterlogin.CheckURLNow(ctx, s.Store, ac); err != nil {
-		return cl, op, &notPushed{err}
+		// Nothing changed in ArgoCD yet, so the caller can send it again.
+		status := http.StatusInternalServerError
+		var le *clusterlogin.Error
+		if errors.As(err, &le) {
+			status = le.Status
+		}
+		return cl, op, failOp(status, err.Error())
 	}
 	left, err := clusterlogin.Push(ctx, ac, cl, next.Server, res.Config, clusterlogin.MineOf(ctx, s.Store, cl))
 	switch {
@@ -302,4 +260,29 @@ func (s *Service) runEndpoint(ctx context.Context, actor string, ac *argocd.Clie
 		return out, op, &Error{Status: status, Msg: msg, OperationID: op.ID}
 	}
 	return out, op, nil
+}
+
+// EndEndpoint ends an endpoint change that is still RUNNING in no call: the server
+// stopped or lost its database while the change ran. MoveEndpoint holds the cluster
+// lock until it ends its Operation, so with the lock held here that call is gone, and
+// its login material too. When another operation holds the lock, EndEndpoint returns an
+// error that wraps store.ErrBusy and changes nothing.
+func (s *Service) EndEndpoint(ctx context.Context, op store.Operation) error {
+	release, err := s.Store.LockCluster(ctx, op.Cluster)
+	if err != nil {
+		return err
+	}
+	defer release()
+	ctx, cancel := s.detach(ctx)
+	defer cancel()
+	cur, err := s.Store.GetOperation(ctx, op.ID)
+	if err != nil {
+		return err
+	}
+	if cur.State != store.OpRunning {
+		return nil // it ended while this pass waited for the lock
+	}
+	return s.Store.FinishOperation(ctx, op.ID, store.OpFailed,
+		"this change did not finish, because runtime-manager stopped or lost its database while it ran; "+
+			"it did not change the cluster in runtime-manager, but ArgoCD can have the new record: send the change again")
 }

@@ -125,21 +125,6 @@ func TestMoveRemovesStoredServerPassword(t *testing.T) {
 	}
 }
 
-func TestGatedMoveRefusesBadURLs(t *testing.T) {
-	h := gatedCluster(t)
-	h.refused("gated move", h.gatedPatch(map[string]any{"argocd_endpoint": map[string]any{"proxy_url": badProxy}}), "argocd_endpoint.proxy_url")
-	if n := len(h.gate.seen()); n != 0 {
-		t.Errorf("the gate got %d requests", n)
-	}
-	// One that waits from before this check ends when it is approved.
-	op := h.requestEndpoint()
-	storetest.Exec(t, h.store, `UPDATE operations SET params = jsonb_set(params::jsonb, '{request,to,proxy_url}', to_jsonb($1::text)) WHERE id::text = $2`, badProxy, op.ID)
-	h.decide(adapter.ApprovalApproved, "")
-	if got := h.op(op.ID); got.State != store.OpFailed || !strings.Contains(got.Message, "argocd_endpoint.proxy_url must not") || strings.Contains(got.Message, "CANARY") {
-		t.Errorf("operation = %+v", got)
-	}
-}
-
 // Everything but a change of the endpoint goes on for a cluster that has a
 // password in a URL already.
 func TestStoredBadURLsKeepWorking(t *testing.T) {
@@ -240,19 +225,6 @@ func TestAdoptRefusesBadServers(t *testing.T) {
 	h.noCanary("the list", h.do("GET", "/v1/argocd-instances/a1/unmanaged-clusters", nil).Body.String())
 }
 
-// The approval system gets no password of the stored server.
-func TestGatedMoveSummaryHidesPassword(t *testing.T) {
-	h := gatedCluster(t)
-	h.storeEndpoint(`{"server": "` + badServer + `"}`)
-	if r := h.gatedPatch(map[string]any{"argocd_endpoint": map[string]any{"server": newServer}}); r.Code != 202 {
-		t.Fatalf("patch: %d %s", r.Code, r.Body)
-	}
-	seen := h.gate.seen()
-	if len(seen) != 1 || seen[0].Summary != "change the ArgoCD endpoint of cluster c1 from "+argoServer+" to "+newServer {
-		t.Errorf("requests = %+v", seen)
-	}
-}
-
 // storeBadServer makes c1 a cluster of an older build whose own record and
 // server have a password.
 func (h *harness) storeBadServer() {
@@ -298,22 +270,4 @@ func TestOffboardHidesPasswordOfRecord(t *testing.T) {
 		return strings.Contains(h.op(id).Message, "delete the record at "+argoServer)
 	})
 	h.noCanary("the offboard", h.op(id).Message)
-}
-
-// A move that was approved before the URLs were checked ends FAILED, and ArgoCD
-// gets nothing.
-func TestApprovedMoveWithBadURLFails(t *testing.T) {
-	h := gatedCluster(t)
-	op := h.approveEndpoint()
-	storetest.Exec(t, h.store, `UPDATE operations SET params = jsonb_set(params::jsonb, '{request,to,proxy_url}', to_jsonb($1::text)) WHERE id::text = $2`, badProxy, op.ID)
-	n := h.upserts()
-	h.startReconciler(config.Reconcile{})
-	got := h.waitOp(op.ID, store.OpFailed)
-	if !strings.Contains(got.Message, "argocd_endpoint.proxy_url must not") {
-		t.Errorf("message = %q", got.Message)
-	}
-	h.noCanary("the Operation", got.Message)
-	if h.upserts() != n || h.cluster("c1").Endpoint.Server != argoServer {
-		t.Errorf("%d new writes to ArgoCD, endpoint %+v", h.upserts()-n, h.cluster("c1").Endpoint)
-	}
 }

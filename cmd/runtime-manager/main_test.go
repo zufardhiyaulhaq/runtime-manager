@@ -65,7 +65,7 @@ func TestAdapterCheckCommand(t *testing.T) {
 	}{
 		"good":             {[]string{"inventory", "--url", srv.URL + "/good", "--token-env", "TOKEN"}, 0, "PASS list\n", ""},
 		"bad":              {[]string{"inventory", "--url", srv.URL + "/bad"}, 1, "FAIL list: /clusters: required\n", ""},
-		"unknown kind":     {[]string{"dns", "--url", srv.URL}, 2, "", "unknown kind, use one of: approval, catalog, events, inventory"},
+		"unknown kind":     {[]string{"dns", "--url", srv.URL}, 2, "", "unknown kind, use one of: catalog, events, inventory"},
 		"no kind":          {nil, 2, "", "Usage:"},
 		"flag first":       {[]string{"--url", srv.URL, "inventory"}, 2, "", "Usage:"},
 		"2 kinds":          {[]string{"inventory", "--url", srv.URL, "events"}, 2, "", "unexpected argument"},
@@ -78,8 +78,6 @@ func TestAdapterCheckCommand(t *testing.T) {
 		"secret as name":           {[]string{"inventory", "--url", srv.URL, "--secret-env", "SECRET+/="}, 2, "", "--secret-env" + notSet},
 		"token with an underscore": {[]string{"inventory", "--url", srv.URL, "--token-env", "ghp_SECRET0123"}, 2, "", "--token-env" + notSet},
 		"long name is allowed":     {[]string{"inventory", "--url", srv.URL + "/good", "--token-env", "LONGNAMEWITHNOUNDERSCORE"}, 0, "PASS list\n", ""},
-		"approval with no ticket":  {[]string{"approval", "--url", srv.URL}, 2, "", "--create-ticket"},
-		"approval":                 {[]string{"approval", "--url", srv.URL, "--create-ticket", "--wait", "1s"}, 1, "SKIP decision: needs request\n", ""},
 		"events with no secret":    {[]string{"events", "--url", srv.URL}, 2, "", "--secret-env"},
 		"events":                   {[]string{"events", "--url", srv.URL, "--secret-env", "TOKEN"}, 1, "FAIL signed: ", ""},
 		"no kubeconfig name":       {[]string{"inventory", "--url", srv.URL, "--kubeconfig-of", ""}, 2, "", "--kubeconfig-of: the flag is given with an empty name"},
@@ -91,15 +89,11 @@ func TestAdapterCheckCommand(t *testing.T) {
 		"token as a flag":      {[]string{"inventory", "-SECRET"}, 2, "", "unknown flag"},
 		"token as a bad flag":  {[]string{"inventory", "---SECRET"}, 2, "", "unknown flag"},
 		"token as a bad flag=": {[]string{"inventory", "-=SECRET"}, 2, "", "unknown flag"},
-		"token as --wait":      {[]string{"approval", "--wait", "SECRET"}, 2, "", "--wait: not a duration"},
-		"token as a bool":      {[]string{"approval", "--create-ticket=SECRET"}, 2, "", "--create-ticket takes no value"},
 		"no value":             {[]string{"inventory", "--url"}, 2, "", "flag needs an argument: -url"},
 		// An unset variable in quotes.
 		"empty token name":  {[]string{"inventory", "--url", srv.URL, "--token-env", ""}, 2, "", "--token-env: the flag is given with an empty name"},
-		"empty secret name": {[]string{"approval", "--url", srv.URL, "--create-ticket", "--secret-env="}, 2, "", "--secret-env: the flag is given with an empty name"},
-		"zero --wait":       {[]string{"approval", "--url", srv.URL, "--create-ticket", "--wait", "0s"}, 2, "", "--wait must be more than 0"},
-		"negative --wait":   {[]string{"approval", "--url", srv.URL, "--create-ticket", "--wait", "-5m"}, 2, "", "--wait must be more than 0"},
-		"help":              {[]string{"-h"}, 0, "--create-ticket", ""},
+		"empty secret name": {[]string{"events", "--url", srv.URL, "--secret-env="}, 2, "", "--secret-env: the flag is given with an empty name"},
+		"help":              {[]string{"-h"}, 0, "--kubeconfig-of", ""},
 		"help of a kind":    {[]string{"inventory", "-h"}, 0, "--secret-env", ""},
 	} {
 		t.Run(name, func(t *testing.T) {

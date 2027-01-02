@@ -3,11 +3,9 @@ package instances
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 )
 
@@ -51,11 +49,8 @@ func (r AdoptRequest) check() error {
 // of kind adopt. The reconciler then compares the live objects with the
 // chart and turns auto-sync on only when they match.
 //
-// A gated adopt changes no row: the Operation is WAITING_APPROVAL, and the
-// generation moves on only when the gate approves it (Apply).
-//
 // The previous Applications of ar are stored in the Operation's params
-// ("previous_applications"), gated or not, for the reconciler to read.
+// ("previous_applications"), for the reconciler to read.
 func (s *Service) Adopt(ctx context.Context, actor, cluster, name string, ifMatch int64, ar AdoptRequest) (*store.Operation, error) {
 	if err := ar.check(); err != nil {
 		return nil, err
@@ -79,15 +74,6 @@ func (s *Service) Adopt(ctx context.Context, actor, cluster, name string, ifMatc
 	if pl.existing.RV != ifMatch {
 		return nil, store.ErrConflict
 	}
-	if gate := s.gateFor(false, approval.KindAdopt, pl.cluster, pl.addon); gate != "" {
-		summary := fmt.Sprintf("adopt %s %s (instance %s) on cluster %s", pl.addon.Name, pl.version.Version, name, cluster)
-		params := map[string]any{"request": req}
-		if prev := ar.PreviousApplications; len(prev) > 0 {
-			summary += ", after removing " + strings.Join(prev, ", ")
-			params["previous_applications"] = prev
-		}
-		return s.requestGated(ctx, actor, approval.KindAdopt, gate, cluster, name, pl.existing, params, "", summary)
-	}
 	var params json.RawMessage
 	if len(ar.PreviousApplications) > 0 {
 		if params, err = json.Marshal(map[string]any{"previous_applications": ar.PreviousApplications}); err != nil {
@@ -96,11 +82,11 @@ func (s *Service) Adopt(ctx context.Context, actor, cluster, name string, ifMatc
 	}
 	var op store.Operation
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
-		inst, err := s.commitPut(tx, actor, approval.KindAdopt, pl, "")
+		inst, err := s.commitPut(tx, actor, store.KindAdopt, pl)
 		if err != nil {
 			return err
 		}
-		op, err = tx.CreateOperation(store.Operation{Kind: approval.KindAdopt, Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, Actor: actor, Params: params})
+		op, err = tx.CreateOperation(store.Operation{Kind: store.KindAdopt, Cluster: cluster, Instance: name, TargetGeneration: inst.Generation, Actor: actor, Params: params})
 		return err
 	})
 	if err != nil {
@@ -125,28 +111,4 @@ func (s *Service) adoptRules(ctx context.Context, req PutRequest, cluster, name 
 		return nil, fail(http.StatusConflict, "instance is not imported")
 	}
 	return pl, nil
-}
-
-// applyAdopt runs the adopt rules again on today's catalog and moves the
-// generation on. The row must still be the IMPORTED row the request saw. It returns the new
-// generation.
-func (s *Service) applyAdopt(ctx context.Context, tx *store.Tx, op store.Operation, raw json.RawMessage, want *store.Instance) (int64, error) {
-	if want == nil || want.ManagementMode != "IMPORTED" {
-		return 0, &approval.Refused{Msg: changedWhileWaiting}
-	}
-	var req PutRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return 0, &approval.Refused{Msg: "the Operation request cannot be read: " + err.Error()}
-	}
-	pl, err := s.adoptRules(ctx, req, op.Cluster, op.Instance)
-	if err != nil {
-		return 0, err
-	}
-	// The rules read the row outside tx. It is locked now, so it must be the
-	// same row.
-	if pl.existing.RV != want.RV {
-		return 0, &approval.Refused{Msg: changedWhileWaiting}
-	}
-	inst, err := s.commitPut(tx, op.Actor, approval.KindAdopt, pl, op.ID)
-	return inst.Generation, err
 }

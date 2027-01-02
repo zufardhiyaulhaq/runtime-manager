@@ -52,8 +52,8 @@ func TestEventTypesMatchDocs(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := docEventTypes(t)
-	if len(want) != 18 {
-		t.Errorf("the docs name %d types, want 17 and adapter.check: %v", len(want), want)
+	if len(want) != 16 {
+		t.Errorf("the docs name %d types, want 15 and adapter.check: %v", len(want), want)
 	}
 	slices.Sort(got)
 	slices.Sort(want)

@@ -248,7 +248,7 @@ func (e *env) uninstall(cluster, name string) *store.Operation {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	_, op, err := e.svc.Delete(bg, admin, cluster, name, i.RV)
+	op, err := e.svc.Delete(bg, admin, cluster, name, i.RV)
 	if err != nil {
 		e.t.Fatal(err)
 	}

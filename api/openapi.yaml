@@ -313,7 +313,7 @@ paths:
         uninstall cannot end. mode=orphan also ends the deletes that an uninstall before it left in ArgoCD. Namespaces always stay. The AppProject is deleted only when it has runtime-manager's
         label; a project without it stays, and the final message says so. On an
         OFFBOARDING cluster the call returns the running offboard (409 if it runs with another mode), or starts
-        a new one when the last one failed. An ONBOARDING cluster can be removed too, with no approval: it is the way
+        a new one when the last one failed. An ONBOARDING cluster can be removed too: it is the way
         out of an onboarding or an adopt that cannot be finished. When the onboarding made no ArgoCD record, the
         call does not use ArgoCD, and the Operation in the answer is SUCCEEDED already. The same is true when a new
         url of the ArgoCD instance made runtime-manager forget the records; the message then says where to look for
@@ -321,8 +321,6 @@ paths:
         the cluster runs, the answer is 409. Other states return 409. Applications that no instance owns, or that
         have no runtime-manager label, are never deleted; when the project has the label, the offboard waits
         until they are gone.
-        When an approval rule matches a READY cluster, the cluster does not change: the 202 Operation is
-        WAITING_APPROVAL, and the offboard starts only when the gate approves it.
         A release does the same steps, but it never reads, changes or deletes an ArgoCD cluster record, and it
         touches nothing that the login uses on the cluster: both belong to the record's owner, and the final
         message says so. The release of an ONBOARDING cluster needs no record in ArgoCD. After a release the name can be adopted
@@ -333,8 +331,8 @@ paths:
       responses:
         "202":
           description: >-
-            The offboard Operation. The status is 202 when the offboard runs, when it waits for approval, and when
-            it ended in this call: read operation.state, RUNNING, WAITING_APPROVAL or SUCCEEDED, to tell them apart.
+            The offboard Operation. The status is 202 when the offboard runs and when it ended in this
+            call: read state, RUNNING or SUCCEEDED, to tell them apart.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Operation'}
@@ -366,8 +364,7 @@ paths:
         update-endpoint. Each field named in argocd_endpoint replaces the current one; an empty object changes
         nothing and still runs the whole flow. ArgoCD checks the new server before it saves, so a server it
         cannot reach changes nothing (502, the Operation ends FAILED). A server that another live
-        cluster uses, or moves to now, is 409 and no Operation is made. This is checked again when a gated change is
-        approved and when it runs: then the Operation ends FAILED. A server that has an ArgoCD record with another
+        cluster uses, or moves to now, is 409 and no Operation is made. A server that has an ArgoCD record with another
         name, or one with this cluster's name that runtime-manager did not make, is 409, and the Operation ends
         FAILED. A record with this cluster's name that someone else has at any other server stays: the Operation
         is SUCCEEDED, and last_error says where the record is.
@@ -376,9 +373,6 @@ paths:
         to the new endpoint, the Operation ends FAILED, and the call returns 502 with operation_id: send the same
         PATCH again to finish the cleanup. Material and kubeconfig are used in memory only. A trailing '/' on
         server is removed, as ArgoCD does.
-        When an approval rule matches, the answer is 202 with the cluster, unchanged, and the WAITING_APPROVAL
-        Operation; the reconciler runs the change once the gate approves it. A gated change runs later, so it
-        must log in from refs only: material or access.kubeconfig in the body is 422.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       requestBody:
         required: true
@@ -405,7 +399,6 @@ paths:
                     kubeconfig: {type: string, writeOnly: true, description: 'Base64 kubeconfig with its login inline; used in memory only, never stored. One that names a file or a command is 422.'}
       responses:
         "200": {$ref: '#/components/responses/ClusterOperation'}
-        "202": {$ref: '#/components/responses/ClusterOperation'}
         "422": {$ref: '#/components/responses/Problem'}
         default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}:rotate-token:
@@ -516,19 +509,8 @@ paths:
       tags: [namespaces]
       description: >-
         Stops managing the namespace (desired becomes false). The row stays, and the namespace stays on the cluster.
-        When an approval rule matches, the answer is 202 with the WAITING_APPROVAL Operation and the row does not
-        change until the gate approves it.
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       responses:
-        "202":
-          description: The delete waits for approval
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [operation]
-                properties:
-                  operation: {$ref: '#/components/schemas/Operation'}
         "204": {description: Done}
         default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}/capabilities:
@@ -585,36 +567,25 @@ paths:
       tags: [instances]
       description: >-
         Creates or changes an instance. A changed spec returns an Operation; the same spec returns 200 with no Operation.
-        When an approval rule matches, the answer is 202: the instance row does not change and the Operation is
-        WAITING_APPROVAL until the gate decides.
       parameters: [{$ref: '#/components/parameters/ifMatchOptional'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/InstancePut'}}}}
       responses:
         "200": {$ref: '#/components/responses/InstanceWrite'}
         "201": {$ref: '#/components/responses/InstanceWrite'}
-        "202": {$ref: '#/components/responses/InstanceWaiting'}
         default: {$ref: '#/components/responses/Problem'}
     delete:
       operationId: deleteInstance
       tags: [instances]
       description: >-
-        Disables an instance and starts its uninstall Operation (202 with the Operation). When an approval rule
-        matches, the 202 body is the current instance row, unchanged, and the WAITING_APPROVAL Operation.
+        Disables an instance and starts its uninstall Operation (202 with the Operation).
       parameters: [{$ref: '#/components/parameters/ifMatch'}]
       responses:
         "202":
-          description: >-
-            The status is 202 both when the uninstall runs and when it waits for approval, and the body has 2
-            shapes. Not gated: the uninstall Operation itself, with state RUNNING. Gated: an object with the
-            current instance row, unchanged, and the Operation, with state WAITING_APPROVAL. Read the state of
-            the Operation to tell them apart.
+          description: The uninstall Operation
           headers: {ETag: {$ref: '#/components/headers/ETag'}}
           content:
             application/json:
-              schema:
-                anyOf:
-                  - $ref: '#/components/schemas/Operation'
-                  - $ref: '#/components/schemas/InstanceWaiting'
+              schema: {$ref: '#/components/schemas/Operation'}
         default: {$ref: '#/components/responses/Problem'}
   /v1/clusters/{c}/instances/{n}:preview:
     parameters:
@@ -670,8 +641,7 @@ paths:
         chart, ignoring the tracking label and annotation. Only when they match does it turn auto-sync on and make
         the instance MANAGED. Any difference, a missing object or a SharedResourceWarning ends the Operation FAILED
         ("adopt stopped: ..."); the instance stays IMPORTED and the Application stays with auto-sync off. Fix it by
-        a new import with the right values, then adopt again. A MANAGED instance is 409. When an approval rule
-        matches, the Operation is WAITING_APPROVAL and the instance does not change until the gate approves it.
+        a new import with the right values, then adopt again. A MANAGED instance is 409.
         An Application deleted with cascade=false leaves its tracking-id on the objects, so ArgoCD reports a
         SharedResourceWarning; name it in previous_applications and a warning is accounted for when every live
         object is tracked by the new Application or by one in the list. An Application in the list that can still
@@ -685,9 +655,7 @@ paths:
             schema: {$ref: '#/components/schemas/InstanceAdopt'}
       responses:
         "202":
-          description: >-
-            The adopt Operation. The status is 202 both when the adopt runs and when it waits for approval:
-            read operation.state, RUNNING or WAITING_APPROVAL, to tell them apart.
+          description: The adopt Operation
           content:
             application/json:
               schema:
@@ -716,54 +684,6 @@ paths:
       responses:
         "200": {$ref: '#/components/responses/Operation'}
         default: {$ref: '#/components/responses/Problem'}
-  /v1/operations/{id}:cancel:
-    parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
-    post:
-      operationId: cancelOperation
-      tags: [operations]
-      description: >-
-        Ends a WAITING_APPROVAL Operation CANCELLED, so the change it holds is never applied. An
-        Operation that is not waiting is 409; to undo a running change, PUT the older version. Answers the
-        cancelled Operation.
-      responses:
-        "200": {$ref: '#/components/responses/Operation'}
-        default: {$ref: '#/components/responses/Problem'}
-  /v1/operations/{id}:approval-callback:
-    parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
-    post:
-      operationId: approvalCallback
-      tags: [operations]
-      security: []
-      description: >-
-        An approval gate sends its decision here. It needs no bearer token: the gate of the Operation checks
-        the signature, and the ref in the body must be the Operation's gate ref. The headers and body below are
-        those of the built-in http gate; another gate may check other headers. The body is at most 64 KiB (413).
-        A bad or missing signature is 401 with a fixed message. An unknown Operation is 404. An Operation that is
-        no longer waiting (approved, rejected, cancelled or superseded) is 409. A pending decision changes nothing
-        and is 204. When the decision cannot be applied now (too many decisions at once, a busy cluster, a
-        database error) the answer is 503 with Retry-After; send the callback again.
-      parameters:
-        - {name: X-Approval-Timestamp, in: header, description: 'Unix seconds; at most 5 minutes from the server clock', schema: {type: string}}
-        - {name: X-Approval-Signature, in: header, description: 'sha256=<hex HMAC-SHA256 of "<timestamp>.<body>" with the gate secret>', schema: {type: string}}
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [ref, state]
-              properties:
-                ref: {type: string, description: The ref the gate returned for the request}
-                state: {type: string, enum: [pending, approved, rejected]}
-                message: {type: [string, "null"]}
-      responses:
-        "204": {description: The decision is taken}
-        "503":
-          description: The decision could not be applied now; send it again
-          headers:
-            Retry-After: {description: Seconds to wait, schema: {type: string}}
-          content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
-        default: {$ref: '#/components/responses/Problem'}
   /v1/audit:
     get:
       operationId: listAudit
@@ -791,6 +711,73 @@ paths:
         - {name: argocd_instance, in: query, schema: {type: string}}
       responses:
         "200": {$ref: '#/components/responses/OrphanList'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/event-sinks:
+    get:
+      operationId: listEventSinks
+      tags: [events]
+      description: >-
+        Where events go: the sinks of the server config (managed_in config) and the webhooks of the API (managed_in
+        api), with what was sent to each. When both have the same name, the one of the config is used and the other
+        is hidden. The leader reads the webhooks before each pass, every 5 seconds by default, so a change needs no
+        restart. Events are deleted after 7 days, so the counts look back at most that long.
+      responses:
+        "200": {$ref: '#/components/responses/EventSinkList'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createEventSink
+      tags: [events]
+      description: >-
+        Adds a webhook. It gets the events that come after it was added. The secret signs each call, is stored
+        encrypted and is never returned. 409 when the name is taken, also by a sink of the server config. 422 when
+        an entry of types matches no event type.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EventSinkCreate'}}}}
+      responses:
+        "201": {$ref: '#/components/responses/EventSink'}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/event-sinks:test:
+    post:
+      operationId: testEventSink
+      tags: [events]
+      description: >-
+        Sends one signed event of the type adapter.check to a webhook and answers with the status code of the
+        service. It saves nothing. With a name and no secret (or null), the stored secret of that webhook signs the
+        event. 422 when the service did not take the event. 3 tests run at a time on a replica: the next one is 429.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EventSinkTest'}}}}
+      responses:
+        "200":
+          description: The service took the event
+          content: {application/json: {schema: {$ref: '#/components/schemas/EventSinkTestResult'}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /v1/event-sinks/{s}:
+    parameters: [{name: s, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: getEventSink
+      tags: [events]
+      description: One sink. The webhook of the API when the server config has the same name. No ETag for a sink of the config.
+      responses:
+        "200": {$ref: '#/components/responses/EventSink'}
+        default: {$ref: '#/components/responses/Problem'}
+    patch:
+      operationId: updateEventSink
+      tags: [events]
+      description: >-
+        Changes url, types or secret. name cannot change. A new url keeps the secret, because the secret is never
+        sent. No secret (or null) changes nothing, and an empty one is 422. An event that waits goes to the new url;
+        new types count only for new events. 409 for a sink of the server config. 412 when the webhook changed since
+        If-Match.
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EventSinkUpdate'}}}}
+      responses:
+        "200": {$ref: '#/components/responses/EventSink'}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: deleteEventSink
+      tags: [events]
+      description: Deletes a webhook of the API, its secret and its events that were not sent. 409 for a sink of the server config.
+      parameters: [{$ref: '#/components/parameters/ifMatch'}]
+      responses:
+        "204": {description: Deleted}
         default: {$ref: '#/components/responses/Problem'}
   /v1/inventories:
     get:
@@ -978,7 +965,7 @@ paths:
         Counts for the overview page. clusters counts every cluster by state (OFFBOARDED too). instances counts
         the instances of every cluster by health. An instance in state UNKNOWN counts as "unknown", whatever its
         last health was, and so does an empty health. An instance whose uninstall ended does not count.
-        operations counts the Operations in state RUNNING and WAITING_APPROVAL, and the FAILED ones that
+        operations counts the Operations in state RUNNING, and the FAILED ones that
         finished in the last 24 hours (database clock). Both maps are {} when there is nothing to count.
       responses:
         "200":
@@ -1137,10 +1124,6 @@ components:
       description: The instance and the Operation that applies it (null when nothing changed)
       headers: {ETag: {$ref: '#/components/headers/ETag'}}
       content: {application/json: {schema: {$ref: '#/components/schemas/InstanceWrite'}}}
-    InstanceWaiting:
-      description: The write waits for approval. The instance is the current row, unchanged; it is absent for a new install.
-      headers: {ETag: {$ref: '#/components/headers/ETag'}}
-      content: {application/json: {schema: {$ref: '#/components/schemas/InstanceWaiting'}}}
     InstanceList:
       description: Instances
       content: {application/json: {schema: {$ref: '#/components/schemas/InstanceList'}}}
@@ -1167,6 +1150,13 @@ components:
     InventoryList:
       description: Inventories
       content: {application/json: {schema: {$ref: '#/components/schemas/InventoryList'}}}
+    EventSink:
+      description: Event sink
+      headers: {ETag: {$ref: '#/components/headers/ETag'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/EventSinkStatus'}}}
+    EventSinkList:
+      description: Event sinks
+      content: {application/json: {schema: {$ref: '#/components/schemas/EventSinkList'}}}
     CatalogSource:
       description: Catalog source
       headers: {ETag: {$ref: '#/components/headers/ETag'}}
@@ -1199,11 +1189,10 @@ components:
           additionalProperties: {type: integer, format: int64}
         operations:
           type: object
-          required: [running, waiting_approval, failed_24h]
+          required: [running, failed_24h]
           additionalProperties: false
           properties:
             running: {type: integer, format: int64}
-            waiting_approval: {type: integer, format: int64}
             failed_24h: {type: integer, format: int64}
     Problem:
       type: object
@@ -1433,7 +1422,6 @@ components:
         version: {type: string, description: Defaults to the addon's default version}
         namespace: {type: string, description: Defaults to the addon's target namespace}
         values: {$ref: '#/components/schemas/Values'}
-        approval_ref: {type: string}
     InstanceImport:
       type: object
       required: [addon, version, namespace]
@@ -1502,12 +1490,6 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Operation'
             - type: "null"
-    InstanceWaiting:
-      type: object
-      required: [operation]
-      properties:
-        instance: {$ref: '#/components/schemas/Instance'}
-        operation: {$ref: '#/components/schemas/Operation'}
     Preview:
       type: object
       properties:
@@ -1518,26 +1500,23 @@ components:
         values_error:
           type: string
           description: Why a write of these values is refused. Only with allow_invalid=true, and only when the values do not match the schema
-    OperationState: {type: string, enum: [RUNNING, WAITING_APPROVAL, SUCCEEDED, FAILED, SUPERSEDED, CANCELLED]}
+    OperationState: {type: string, enum: [RUNNING, SUCCEEDED, FAILED, SUPERSEDED]}
     Operation:
       type: object
       properties:
         id: {type: string, format: uuid}
-        kind: {type: string, enum: [install, update, uninstall, update-endpoint, offboard, adopt, namespace-delete]}
+        kind: {type: string, enum: [install, update, uninstall, update-endpoint, offboard, adopt, namespace-delete], description: 'namespace-delete is only on an Operation that a version before 0.9.0 made'}
         cluster: {type: string}
         instance: {type: string}
         target_generation: {type: integer}
         state: {$ref: '#/components/schemas/OperationState'}
-        approval_ref: {type: string}
         message: {type: string}
         actor: {type: string}
         params: {type: object, additionalProperties: true}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         finished_at: {type: [string, "null"], format: date-time}
-        started_at: {type: [string, "null"], format: date-time, description: 'When the Operation began to run; null while it waits for approval'}
-        gate: {type: string, description: 'The approval gate that holds the Operation, empty when none'}
-        gate_ref: {type: string, description: 'The approval system reference, empty when none'}
+        started_at: {type: [string, "null"], format: date-time, description: When the Operation began to run}
     AuditEntry:
       type: object
       properties:
@@ -1559,6 +1538,56 @@ components:
         name: {type: string, description: The Application name}
         first_seen: {type: string, format: date-time}
         last_seen: {type: string, format: date-time}
+    EventSinkCreate:
+      type: object
+      required: [name, url, secret]
+      properties:
+        name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}
+        url: {type: string, description: An http or https url. Each event is one POST to it.}
+        secret: {type: string, minLength: 16, writeOnly: true, description: Signs each call. Your service needs the same one.}
+        types: {$ref: '#/components/schemas/EventTypes'}
+    EventSinkUpdate:
+      type: object
+      properties:
+        url: {type: string}
+        secret: {type: [string, "null"], minLength: 16, writeOnly: true}
+        types: {$ref: '#/components/schemas/EventTypes'}
+    EventSinkTest:
+      type: object
+      required: [url]
+      properties:
+        name: {type: string, description: The webhook that you edit; leave it out for a new one}
+        url: {type: string}
+        secret: {type: [string, "null"], minLength: 16, writeOnly: true}
+    EventSinkTestResult:
+      type: object
+      required: [status]
+      properties:
+        status: {type: integer, description: The status code that the service answered}
+    EventTypes:
+      type: array
+      description: 'Each entry is an event type or the start of one, such as operation.failed or cluster. (with the dot). An empty list means every event.'
+      items: {type: string}
+    EventSinkStatus:
+      type: object
+      required: [name, type, managed_in, hidden, url, types, pending, dead, failing, last_error, last_delivered]
+      properties:
+        name: {type: string}
+        type: {type: string, description: 'webhook, or the name of a sink a private build added'}
+        managed_in: {type: string, enum: [config, api], description: 'config: it is in the server config and cannot change here'}
+        hidden: {type: boolean, description: 'true: it gets nothing, because the server config has a sink with the same name'}
+        url: {type: string, description: Empty for a sink that a private build added}
+        types: {$ref: '#/components/schemas/EventTypes'}
+        pending: {type: integer, description: Events that wait for their first or their next send}
+        dead: {type: integer, description: Events that were given up 24 hours after they happened}
+        failing: {type: boolean, description: 'true: an event waits after a failed send'}
+        last_error: {type: string, description: Why the last send of an event that waits or was given up failed. Empty when none failed.}
+        last_delivered: {type: [string, "null"], format: date-time, description: The time of the newest event that was sent}
+    EventSinkList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/EventSinkStatus'}}
     InventoryCreate:
       type: object
       required: [name, url]

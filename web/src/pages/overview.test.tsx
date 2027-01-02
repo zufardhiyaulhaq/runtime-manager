@@ -10,7 +10,7 @@ vi.mock('../api/redirect', () => ({ redirectToLogin: vi.fn() }))
 const summary = {
   clusters: { READY: 4, ONBOARDING: 1 },
   instances: { healthy: 10, degraded: 2, unknown: 1 },
-  operations: { running: 3, waiting_approval: 2, failed_24h: 7 },
+  operations: { running: 3, failed_24h: 7 },
 }
 const ops = [
   {
@@ -86,10 +86,6 @@ describe('Overview', () => {
       .getByText('Running operations')
       .closest('[data-slot="card"]') as HTMLElement
     expect(within(running).getByText('3')).toBeInTheDocument()
-    const waiting = screen
-      .getByText('Waiting for approval')
-      .closest('[data-slot="card"]') as HTMLElement
-    expect(within(waiting).getByText('2')).toBeInTheDocument()
     const failed = screen
       .getByText('Failed in 24 hours')
       .closest('[data-slot="card"]') as HTMLElement
@@ -137,7 +133,7 @@ describe('Overview', () => {
       summary: {
         clusters: {},
         instances: {},
-        operations: { running: 0, waiting_approval: 0, failed_24h: 0 },
+        operations: { running: 0, failed_24h: 0 },
       },
     })
     renderWithProviders(<Overview />)

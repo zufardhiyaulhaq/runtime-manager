@@ -31,7 +31,7 @@ func failedOnboard(t *testing.T, strategy string) *harness {
 	h := newHarness(t)
 	h.seedArgoCD("a1")
 	b := onboardAt(argoServer)
-	b["labels"] = map[string]string{"env": "prod", "approval": "required"} // a gate for an offboard
+	b["labels"] = map[string]string{"env": "prod"}
 	b["auth"] = map[string]any{"strategy": strategy}
 	h.argo.RejectServer(argoServer)
 	if r := h.do("POST", "/v1/clusters", b); r.Code != 502 && r.Code != 422 {
@@ -91,9 +91,6 @@ func TestRemoveOnboardingWithoutRecord(t *testing.T) {
 				if n, _ := h.argo.Total(); n != calls {
 					t.Errorf("%d requests to ArgoCD", n-calls)
 				}
-				if n := len(h.gate.seen()); n != 0 {
-					t.Errorf("%d approval requests", n)
-				}
 				// The same rows as for an offboard that the reconciler ends.
 				if ev := h.events("c1"); !slices.Equal(ev, []string{"cluster.offboarded"}) {
 					t.Errorf("cluster events = %v", ev)
@@ -147,14 +144,14 @@ func TestRemoveOnboardingFreesNameAndServer(t *testing.T) {
 }
 
 // With a record of ours, the reconciler removes it, our project, and what the
-// login made on the cluster. No approval is asked.
+// login made on the cluster.
 func TestRemoveOnboardingWithRecord(t *testing.T) {
 	for _, reach := range []bool{true, false} {
 		t.Run(fmt.Sprintf("cluster reachable %v", reach), func(t *testing.T) {
 			h := newHarness(t)
 			h.seedArgoCD("a1")
 			b := onboardAt(argoServer)
-			b["labels"] = map[string]string{"approval": "required"}
+			b["labels"] = map[string]string{"env": "prod"}
 			if reach {
 				if err := h.creds.Put(t.Context(), "db://kubeconfigs/c1", []byte("admin-kubeconfig")); err != nil {
 					t.Fatal(err)
@@ -184,9 +181,6 @@ func TestRemoveOnboardingWithRecord(t *testing.T) {
 			}
 			if n := len(h.tokenSecrets(t)); (n == 0) != reach {
 				t.Errorf("%d token Secrets on the cluster", n)
-			}
-			if n := len(h.gate.seen()); n != 0 {
-				t.Errorf("%d approval requests", n)
 			}
 			if got := h.auditActions("cluster/c1"); !slices.Equal(got, []string{"offboard", "offboard-start", "onboard-start"}) {
 				t.Errorf("audit = %v", got)

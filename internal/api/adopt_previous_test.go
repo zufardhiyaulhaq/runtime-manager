@@ -8,7 +8,6 @@ import (
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	argoapi "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
 
@@ -178,30 +177,6 @@ func TestAdoptBadPreviousApps(t *testing.T) {
 	if r := adoptWith(h, "legacy", etag(imp), map[string]any{"previous_applications": []string{}}); r.Code != 202 {
 		t.Errorf("empty list: %d %s", r.Code, r.Body)
 	}
-}
-
-// A gated adopt keeps the list in its params through the approval, and the
-// gate summary names it.
-func TestGatedAdoptKeepsPreviousApps(t *testing.T) {
-	h := gatedReady(t)
-	r := importInst(h, "admin-token", "legacy", map[string]any{"addon": gatedAddon, "version": "1.0.0", "namespace": "demo"})
-	op := waiting(h, adoptWith(h, "legacy", etag(r), map[string]any{"previous_applications": []string{"old-app"}}), "adopt")
-	if reqs := h.gate.seen(); len(reqs) != 1 || !strings.Contains(reqs[0].Summary, "after removing old-app") {
-		t.Errorf("gate requests = %+v", reqs)
-	}
-	h.decide(adapter.ApprovalApproved, "")
-	run := h.op(op.ID)
-	if got := prevApps(t, run); run.State != store.OpRunning || len(got) != 1 || got[0] != "old-app" {
-		t.Fatalf("operation %+v, previous_applications %v", run, got)
-	}
-	h.startReconciler(config.Reconcile{})
-	h.appCreated("c1-legacy")
-	h.argo.SetConditions("c1-legacy", []argoapi.Condition{{Type: "SharedResourceWarning", Message: sharedMsg}})
-	h.argo.SetManagedResources("c1-legacy", deployDiff(
-		deployState("1", "old-app:apps/Deployment:demo/legacy", ""),
-		deployState("1", "c1-legacy:apps/Deployment:demo/legacy", "")))
-	h.compared("c1-legacy", "Synced")
-	h.waitOp(op.ID, store.OpSucceeded)
 }
 
 // sharedPrev sets up the warning and the objects of a clean adopt whose

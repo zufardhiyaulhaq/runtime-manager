@@ -23,26 +23,26 @@ func TestBuildSinks(t *testing.T) {
 	var o options
 	WithEventSink(fakeSink("private-bus"))(&o)
 	WithEventSink(fakeSink("unused"))(&o)
-	sinks, filters, err := buildSinks(cfg, o.sinks)
+	sinks, err := buildSinks(cfg, o.sinks)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(sinks) != 2 {
 		t.Fatalf("sinks = %v, want hook and bus only", sinks)
 	}
-	if _, ok := sinks["hook"].(*webhook.Sink); !ok {
+	if _, ok := sinks["hook"].Sink.(*webhook.Sink); !ok {
 		t.Errorf("hook = %T, want *webhook.Sink", sinks["hook"])
 	}
-	if sinks["bus"] != fakeSink("private-bus") {
+	if sinks["bus"].Sink != fakeSink("private-bus") {
 		t.Errorf("bus = %v, want the added sink", sinks["bus"])
 	}
-	if len(filters) != 2 || filters[0].Name != "hook" || filters[0].Types[0] != "operation." || filters[1].Name != "bus" || len(filters[1].Types) != 0 {
-		t.Errorf("filters = %+v", filters)
+	if h, b := sinks["hook"], sinks["bus"]; h.Type != "webhook" || h.URL != "https://hooks.example.com" || len(h.Types) != 1 || b.Type != "private-bus" || len(b.Types) != 0 {
+		t.Errorf("sinks = %+v", sinks)
 	}
 
-	none, nf, err := buildSinks(config.Events{}, nil)
-	if err != nil || len(none) != 0 || len(nf) != 0 {
-		t.Errorf("no config = %v %v %v", none, nf, err)
+	none, err := buildSinks(config.Events{}, nil)
+	if err != nil || len(none) != 0 {
+		t.Errorf("no config = %v %v", none, err)
 	}
 
 	for name, c := range map[string]struct {
@@ -55,7 +55,7 @@ func TestBuildSinks(t *testing.T) {
 		"added webhook": {config.Events{}, []adapter.EventSink{fakeSink("webhook")}, "webhook"},
 		"bad url":       {config.Events{Sinks: []config.EventSink{{Name: "hook", Type: "webhook", URL: "ftp://x", Secret: []byte("s")}}}, nil, "hook"},
 	} {
-		if _, _, err := buildSinks(c.cfg, c.added); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := buildSinks(c.cfg, c.added); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, c.want)
 		}
 	}

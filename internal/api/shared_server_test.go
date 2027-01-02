@@ -16,7 +16,6 @@ import (
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/config"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/store/storetest"
-	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter"
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/adapter/authstrategy/satoken"
 	argoapi "github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
 )
@@ -531,59 +530,11 @@ func TestMoveAndOnboardOneServer(t *testing.T) {
 	}
 }
 
-// A gated move is checked when it is requested, when it is approved and when it
-// runs. Only an approved one holds the server.
-func TestGatedMoveToServerOfAnotherCluster(t *testing.T) {
-	want := usedBy(newServer, "other", "a2")
-	t.Run("request", func(t *testing.T) {
-		h := gatedCluster(t)
-		h.seedArgoCD("a2")
-		h.putRow("other", "a2", newServer, store.ClusterReady)
-		ops := opsCount(h)
-		wantError(t, h.gatedPatch(map[string]any{"argocd_endpoint": map[string]any{"server": newServer}}), 409, want)
-		if opsCount(h) != ops || len(h.gate.seen()) != 0 {
-			t.Error("a refused request made an Operation or asked the gate")
-		}
-	})
-	t.Run("approval", func(t *testing.T) {
-		h := gatedCluster(t)
-		h.seedArgoCD("a2")
-		op := h.requestEndpoint()
-		h.putRow("other", "a2", newServer, store.ClusterReady)
-		h.decide(adapter.ApprovalApproved, "")
-		h.wantFailed(op.ID, want)
-	})
-	t.Run("run", func(t *testing.T) {
-		h := gatedCluster(t)
-		h.seedArgoCD("a2")
-		op := h.approveEndpoint()
-		h.putRow("other", "a2", newServer, store.ClusterReady)
-		writes := h.upserts()
-		h.startReconciler(config.Reconcile{})
-		h.waitOp(op.ID, store.OpFailed)
-		h.wantFailed(op.ID, want)
-		if h.upserts() != writes {
-			t.Error("the move wrote to ArgoCD")
-		}
-	})
-	t.Run("an approved move holds the server", func(t *testing.T) {
-		h := gatedCluster(t)
-		h.seedArgoCD("a2")
-		h.requestEndpoint()
-		if r := h.do("POST", "/v1/clusters", onboardOn("c2", "a2", "https://10.0.0.12:6443")); r.Code != 201 {
-			t.Fatalf("onboard c2: %d %s", r.Code, r.Body)
-		}
-		h.decide(adapter.ApprovalApproved, "")
-		wantError(t, h.do("POST", "/v1/clusters", onboardOn("c3", "a2", newServer)), 409, usedBy(newServer, "c1", "a1"))
-		h.nothingStored("c3")
-	})
-}
-
 // Adopt follows the same rule as the 2 others, in its list and in its call.
 func TestAdoptServerThatAMoveTakes409(t *testing.T) {
-	h := gatedCluster(t)
+	h := tokenCluster(t)
 	h.seedArgoCD("a2")
-	h.approveEndpoint()
+	h.directMove()
 	h.argo.PutCluster(owned("c9", newServer, nil))
 	want := usedBy(newServer, "c1", "a1") + "; an endpoint change of c1 to this server runs now"
 	if got := h.unmanaged("a2")["c9@"+newServer]; got["adoptable"] != false || got["reason"] != want {

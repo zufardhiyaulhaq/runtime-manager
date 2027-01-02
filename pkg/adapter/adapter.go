@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"time"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/pkg/argocd"
@@ -191,54 +190,6 @@ type Driver interface {
 	// Application builds the Application. Its error is shown in the UI and can be
 	// stored, so it must hold nothing of in.Values.
 	Application(in DriverInput) (argocd.Application, error)
-}
-
-// ApprovalRequest is what a gate gets when a change needs approval. ApprovalRef
-// is the approval_ref that the caller sent with the change, and is empty when
-// there is none. CallbackURL is empty when the server has no callback_base_url.
-type ApprovalRequest struct {
-	OperationID, Kind, Cluster, Instance, Actor, ApprovalRef, Summary, CallbackURL string
-}
-
-// ApprovalState is the answer of a gate.
-type ApprovalState string
-
-const (
-	ApprovalPending  ApprovalState = "pending"
-	ApprovalApproved ApprovalState = "approved"
-	ApprovalRejected ApprovalState = "rejected"
-)
-
-// ApprovalDecision is a gate's answer for one ref.
-type ApprovalDecision struct {
-	State   ApprovalState
-	Message string
-}
-
-// ApprovalGate asks an outside system whether a change may go ahead. Request
-// returns the gate's own ref for the ticket. Status asks for the decision.
-//
-// Request can come more than once for the same OperationID: after a call that
-// timed out or lost its answer, and from 2 replicas at the same time. It must
-// then return the ref of the first ticket and open no second one, also when the
-// ticket is already decided. The core keeps only the first ref that it stored,
-// so a decision on another ticket has no effect.
-//
-// A call has 10 seconds and must stop when ctx ends. The calls of one gate in a
-// poll come one after another, and the first one that times out ends them until
-// the next poll.
-type ApprovalGate interface {
-	Name() string
-	Request(ctx context.Context, r ApprovalRequest) (ref string, err error)
-	Status(ctx context.Context, ref string) (ApprovalDecision, error)
-}
-
-// CallbackVerifier is optional: a gate that takes callbacks checks them.
-// VerifyCallback checks the headers and body of a callback and returns the ref
-// and the decision in it. It must fail when the signature is wrong or now is
-// too far from the timestamp.
-type CallbackVerifier interface {
-	VerifyCallback(header http.Header, body []byte, now time.Time) (ref string, d ApprovalDecision, err error)
 }
 
 // Event is one thing that happened in runtime-manager. Data holds ids, names,

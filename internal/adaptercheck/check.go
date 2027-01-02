@@ -40,10 +40,6 @@ type Options struct {
 	// KubeconfigOf is a cluster whose kubeconfig the check of an inventory asks
 	// for. Empty: it asks for none.
 	KubeconfigOf string
-	// CreateTicket allows the check of an approval gate to open a ticket.
-	CreateTicket bool
-	// Wait is how long to wait for a decision on that ticket.
-	Wait time.Duration
 	// Client is optional. Its Timeout is the limit of one call. When it is 0,
 	// the limit is the one of the server.
 	Client *http.Client
@@ -54,7 +50,6 @@ type Options struct {
 // kinds holds the checks of each kind. One returns an error only when it
 // cannot start.
 var kinds = map[string]func(context.Context, *checker) error{
-	"approval":  checkApproval,
 	"catalog":   checkCatalog,
 	"events":    checkEvents,
 	"inventory": checkInventory,
@@ -94,23 +89,13 @@ const (
 	maxReasons = 10
 )
 
-// randomUUID is a new id for a test ticket or a test event: a random UUID, as
+// randomUUID is a new id for a test event: a random UUID, as
 // the server sends.
 func randomUUID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b) // it never fails
 	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
-}
-
-// pause waits for d, or until ctx ends.
-func pause(ctx context.Context, d time.Duration) {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-	case <-t.C:
-	}
 }
 
 // checker is one run.
@@ -397,4 +382,14 @@ func (c *checker) notFound(line string, err, unknown error) {
 		reasons = []string{c.text(err)}
 	}
 	c.result(line, reasons)
+}
+
+// pause waits for d, or until ctx ends.
+func pause(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
 }

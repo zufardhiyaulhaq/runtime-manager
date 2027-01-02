@@ -10,10 +10,10 @@ import (
 	"strconv"
 
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/adopt"
-	"github.com/zufardhiyaulhaq/runtime-manager/internal/approval"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/argocd"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/catalog"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/clusterops"
+	"github.com/zufardhiyaulhaq/runtime-manager/internal/eventsink"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/instances"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/inventory"
 	"github.com/zufardhiyaulhaq/runtime-manager/internal/login"
@@ -43,7 +43,7 @@ type Services struct {
 	Instances  *instances.Service
 	ClusterOps *clusterops.Service
 	Namespaces *namespaces.Service
-	Approval   *approval.Service
+	Events     *eventsink.Service
 	Inventory  *inventory.Service
 	// Catalog lists the catalog sources; the leader runs their syncs.
 	Catalog *catalog.Syncer
@@ -99,8 +99,12 @@ func (s *Server) handlers() map[string]http.HandlerFunc {
 		"deleteNamespace":       s.deleteNamespace,
 		"listOperations":        s.listOperations,
 		"getOperation":          s.getOperation,
-		"cancelOperation":       s.cancelOperation,
-		"approvalCallback":      s.approvalCallback,
+		"listEventSinks":        s.listEventSinks,
+		"createEventSink":       s.createEventSink,
+		"testEventSink":         s.testEventSink,
+		"getEventSink":          s.getEventSink,
+		"updateEventSink":       s.updateEventSink,
+		"deleteEventSink":       s.deleteEventSink,
 		"listInventories":       s.listInventories,
 		"createInventory":       s.createInventory,
 		"testInventory":         s.testInventory,

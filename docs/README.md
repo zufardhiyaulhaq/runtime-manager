@@ -18,7 +18,6 @@
 - [Git catalog](concepts/git-catalog.md): keep the catalog in a git repository.
 - [HTTP catalog](concepts/http-catalog.md): fill the catalog from your own service.
 - [Inventories](concepts/inventories.md): onboard clusters from your own list or CMDB.
-- [Approval](concepts/approval.md): hold changes until they are approved.
 - [Events](concepts/events.md): send changes to a webhook.
 - [Import and adopt](concepts/import-and-adopt.md): take over addons that already run, after you adopt the cluster.
 - [UI](concepts/ui.md): the web UI and its pages.
@@ -28,7 +27,7 @@
 
 - [Configuration](reference/configuration.md): every config key, and the OpenTelemetry env vars.
 - [adapter-check](reference/adapter-check.md): test an adapter service that you built.
-- Contracts for an adapter service (OpenAPI): [inventory](../api/adapters/inventory.yaml), [approval](../api/adapters/approval.yaml), [events](../api/adapters/events.yaml), [catalog](../api/adapters/catalog.yaml). Start with [Write an adapter service](concepts/adapters.md#write-an-adapter-service).
+- Contracts for an adapter service (OpenAPI): [inventory](../api/adapters/inventory.yaml), [events](../api/adapters/events.yaml), [catalog](../api/adapters/catalog.yaml). Start with [Write an adapter service](concepts/adapters.md#write-an-adapter-service).
 - [Upgrading](upgrading.md): the upgrade policy, release notes and release recovery.
 - [HTTP API (OpenAPI)](../api/openapi.yaml)
 - [Design](design/2026-12-08-runtime-manager-design.md)
