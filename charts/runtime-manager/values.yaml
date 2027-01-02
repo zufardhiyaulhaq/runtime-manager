@@ -2,7 +2,7 @@ image:
   # -- Image repository.
   repository: ghcr.io/zufardhiyaulhaq/runtime-manager
   # -- Image tag. A released chart pins its own release. Empty means the chart appVersion.
-  tag: v0.8.0
+  tag: v0.9.0
   # -- Image pull policy.
   pullPolicy: IfNotPresent
 
