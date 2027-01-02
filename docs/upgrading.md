@@ -42,7 +42,7 @@ After a migration, `helm rollback` alone is not enough, unless the entry of the 
 
 5. Check that the pods run the older image and are Ready.
 
-## Unreleased
+## 0.9.0
 
 **Approval is gone (breaking).** Every change starts when you send it. **Event webhooks are in the UI:** add, test, edit and delete one in **Admin > Events**, with no restart. See [Events](concepts/events.md).
 
